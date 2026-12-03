@@ -1,6 +1,7 @@
 import { readRequestBody } from '../common/request.js';
 import { admitSameSiteRequest } from '../../../src/localRequestGate.mjs';
 import {
+  codespacesOptionsFromEnv,
   isAllowedHost,
   resolveAllowedHosts,
 } from '../../../build/allowedHosts.js';
@@ -10,6 +11,7 @@ export function isGeminiRequestOriginAllowed(
   req,
   configuredHost = '',
   configuredAllowedHosts,
+  env = process.env,
 ) {
   const host = req.headers?.host;
   const origin = req.headers?.origin;
@@ -22,6 +24,10 @@ export function isGeminiRequestOriginAllowed(
   )
     return false;
   const protocol = req.socket?.encrypted ? 'https:' : 'http:';
+  const effectiveEnv =
+    configuredAllowedHosts !== undefined
+      ? { ...env, GEV_ALLOWED_HOSTS: configuredAllowedHosts }
+      : env;
   if (
     !admitSameSiteRequest({
       hostHeader: host,
@@ -29,6 +35,7 @@ export function isGeminiRequestOriginAllowed(
       origin,
       secFetchSite: req.headers?.['sec-fetch-site'],
       proxyHeaders: req.headers || {},
+      env: effectiveEnv,
     }).ok
   )
     return false;
@@ -37,9 +44,14 @@ export function isGeminiRequestOriginAllowed(
   const boundHost = String(configuredHost || '')
     .trim()
     .toLowerCase();
-  return isAllowedHost(host, resolveAllowedHosts(configuredAllowedHosts), [
-    boundHost,
-  ]);
+  return isAllowedHost(
+    host,
+    resolveAllowedHosts(
+      configuredAllowedHosts,
+      codespacesOptionsFromEnv(effectiveEnv),
+    ),
+    [boundHost],
+  );
 }
 
 /** Admit only the existing input gesture; callers cannot supply model/setup. */

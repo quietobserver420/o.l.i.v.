@@ -11,21 +11,73 @@ import { isIP } from 'node:net';
 
 export const DEFAULT_ALLOWED_HOSTS = Object.freeze(['localhost', '127.0.0.1']);
 
+const CODESPACES_HOST_SUFFIXES = Object.freeze([
+  '.app.github.dev',
+  '.github.dev',
+]);
+const SAFE_CODESPACES_DOMAIN = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
+
+function normalizeCodespacesSuffix(domain) {
+  const cleaned = String(domain ?? '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\.+/, '');
+  return SAFE_CODESPACES_DOMAIN.test(cleaned) ? `.${cleaned}` : '';
+}
+
+/**
+ * Extract GitHub Codespaces forwarding options from an environment object.
+ * Kept separate from `resolveAllowedHosts` so `resolveAllowedHosts()` remains
+ * pure and reads no environment on its own.
+ *
+ * @param {Record<string, string|undefined>} [env]
+ * @returns {{ codespaces: boolean, codespacesDomain: string }}
+ */
+export function codespacesOptionsFromEnv(env = {}) {
+  const codespaces =
+    String(env?.CODESPACES ?? '')
+      .trim()
+      .toLowerCase() === 'true';
+  const codespacesDomain = String(
+    env?.GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN ?? '',
+  ).trim();
+  return { codespaces, codespacesDomain };
+}
+
 /**
  * Resolve Vite's allowedHosts setting from an optional comma-separated list.
- * Empty entries and suffix/wildcard entries are ignored; repeated names keep
- * their first occurrence. Vite treats leading-dot values as suffix wildcards,
- * which would defeat an explicit host policy.
+ * Empty entries and arbitrary suffix/wildcard entries are ignored; repeated
+ * names keep their first occurrence. Only explicit GitHub Codespaces
+ * port-forwarding suffixes (`.app.github.dev`, `.github.dev`, or the
+ * configured `GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN`) are admitted as
+ * suffix entries when explicitly configured or when Codespaces mode is enabled.
  *
  * @param {string|undefined|null} configuredHosts
+ * @param {{ codespaces?: boolean, codespacesDomain?: string }} [options]
  * @returns {string[]}
  */
-export function resolveAllowedHosts(configuredHosts) {
+export function resolveAllowedHosts(configuredHosts, options = {}) {
+  const customSuffix = normalizeCodespacesSuffix(options?.codespacesDomain);
+  const allowedSuffixes = new Set([
+    ...CODESPACES_HOST_SUFFIXES,
+    ...(customSuffix ? [customSuffix] : []),
+  ]);
   const hosts = String(configuredHosts ?? '')
     .split(',')
     .map((host) => host.trim())
-    .filter((host) => host && !host.startsWith('.') && !host.includes('*'));
-  return [...new Set([...DEFAULT_ALLOWED_HOSTS, ...hosts])];
+    .filter((host) => {
+      if (!host || host.includes('*')) return false;
+      if (host.startsWith('.')) return allowedSuffixes.has(host.toLowerCase());
+      return true;
+    })
+    .map((host) => (host.startsWith('.') ? host.toLowerCase() : host));
+  const codespacesAutoHosts =
+    options?.codespaces === true || customSuffix
+      ? [...CODESPACES_HOST_SUFFIXES, ...(customSuffix ? [customSuffix] : [])]
+      : [];
+  return [
+    ...new Set([...DEFAULT_ALLOWED_HOSTS, ...hosts, ...codespacesAutoHosts]),
+  ];
 }
 
 /**

@@ -92,12 +92,122 @@ export function isExactOrigin(parsedOrigin, authority) {
   );
 }
 
+const CODESPACES_DOMAIN_PATTERN = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
+const CODESPACES_ALLOWED_PROXY_HEADERS = Object.freeze(
+  new Set([
+    'forwarded',
+    'via',
+    'x-forwarded-for',
+    'x-forwarded-host',
+    'x-forwarded-port',
+    'x-forwarded-proto',
+    'x-real-ip',
+  ]),
+);
+
+function extractHostname(hostHeader) {
+  const raw = String(hostHeader || '')
+    .trim()
+    .toLowerCase();
+  if (!raw || /[\s/?#@\\]/.test(raw) || raw.startsWith('[')) return null;
+  const colon = raw.indexOf(':');
+  return colon === -1 ? raw : raw.slice(0, colon);
+}
+
+function codespacesSuffixes(env = {}) {
+  const suffixes = ['.app.github.dev', '.github.dev'];
+  const configured = String(env?.GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN || '')
+    .trim()
+    .toLowerCase()
+    .replace(/^\.+/, '');
+  if (
+    configured &&
+    CODESPACES_DOMAIN_PATTERN.test(configured) &&
+    !suffixes.includes(`.${configured}`)
+  ) {
+    suffixes.push(`.${configured}`);
+  }
+  return suffixes;
+}
+
+/**
+ * Whether GitHub Codespaces reverse-proxy admission is enabled by environment
+ * (`CODESPACES=true`, `GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN`, or
+ * `.app.github.dev` / `.github.dev` in `GEV_ALLOWED_HOSTS`).
+ */
+export function isCodespacesProxyEnabled(env = {}) {
+  if (
+    String(env?.CODESPACES || '')
+      .trim()
+      .toLowerCase() === 'true'
+  ) {
+    return true;
+  }
+  const forwardingDomain = String(
+    env?.GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN || '',
+  )
+    .trim()
+    .replace(/^\.+/, '');
+  if (forwardingDomain && CODESPACES_DOMAIN_PATTERN.test(forwardingDomain)) {
+    return true;
+  }
+  return String(env?.GEV_ALLOWED_HOSTS || '')
+    .split(',')
+    .some((entry) => {
+      const host = entry.trim().toLowerCase();
+      return (
+        host === '.app.github.dev' ||
+        host === '.github.dev' ||
+        host.endsWith('.app.github.dev') ||
+        host.endsWith('.github.dev')
+      );
+    });
+}
+
+/**
+ * Whether a Host header names a GitHub Codespaces forwarded hostname.
+ */
+export function isCodespacesHost(hostHeader, env = {}) {
+  const hostname = extractHostname(hostHeader);
+  if (!hostname) return false;
+  return codespacesSuffixes(env).some(
+    (suffix) => hostname.endsWith(suffix) && hostname.length > suffix.length,
+  );
+}
+
+function isTrustedCodespacesProxyRequest({
+  hostHeader,
+  proxyHeaders = {},
+  env = {},
+}) {
+  if (!isCodespacesProxyEnabled(env) || !isCodespacesHost(hostHeader, env)) {
+    return false;
+  }
+  for (const name of PROXY_SIGNALS) {
+    if (
+      String(proxyHeaders[name] || '').trim() !== '' &&
+      !CODESPACES_ALLOWED_PROXY_HEADERS.has(name)
+    ) {
+      return false;
+    }
+  }
+  const forwardedHost = String(proxyHeaders['x-forwarded-host'] || '').trim();
+  if (forwardedHost) {
+    const reqHost = extractHostname(hostHeader);
+    const fwdHost = extractHostname(forwardedHost);
+    if (!reqHost || !fwdHost || reqHost !== fwdHost) return false;
+  }
+  return true;
+}
+
 /**
  * Decide whether a request to a cost-bearing/log endpoint is same-site enough
  * to admit. Pure: no I/O, no globals.
  *
  * Policy, in order:
- *  1. any reverse-proxy / CDN signal header present (PROXY_SIGNALS) → 403;
+ *  1. any reverse-proxy / CDN signal header present (PROXY_SIGNALS) → 403
+ *     (unless arriving over an explicitly enabled GitHub Codespaces
+ *     port-forwarding hostname with matching forwarded host);
  *  2. `Sec-Fetch-Site` present and not `same-origin` / `none` → 403 (this is
  *     what blocks `<img src=...>` and cross-site navigation, which carry no
  *     Origin but do carry `Sec-Fetch-Site: cross-site`);
@@ -108,7 +218,7 @@ export function isExactOrigin(parsedOrigin, authority) {
  *  4. otherwise ok. Non-browser loopback tools and the LAN opt-in (which may
  *     carry neither `Origin` nor `Sec-Fetch-Site`) pass here.
  *
- * @param {{hostHeader?: string, protocol?: string, origin?: string, secFetchSite?: string, proxyHeaders?: Record<string,string>}} req
+ * @param {{hostHeader?: string, protocol?: string, origin?: string, secFetchSite?: string, proxyHeaders?: Record<string,string>, env?: Record<string,string|undefined>}} req
  * @returns {{ok: true} | {ok: false, status: 403, error: string}}
  */
 export function admitSameSiteRequest({
@@ -117,10 +227,20 @@ export function admitSameSiteRequest({
   origin,
   secFetchSite,
   proxyHeaders = {},
+  env,
 } = {}) {
+  const runtimeEnv =
+    env ??
+    (typeof globalThis.process === 'object' ? globalThis.process.env : {});
+  const codespacesProxy = isTrustedCodespacesProxyRequest({
+    hostHeader,
+    proxyHeaders,
+    env: runtimeEnv,
+  });
+
   // (1) A request carrying reverse-proxy / CDN forwarding headers did not
   // originate on this machine, whatever its socket says.
-  if (hasProxySignals(proxyHeaders)) {
+  if (hasProxySignals(proxyHeaders) && !codespacesProxy) {
     return {
       ok: false,
       status: 403,
@@ -149,7 +269,13 @@ export function admitSameSiteRequest({
         error: 'Opaque origins are not accepted',
       };
     }
-    const authority = requestAuthority(hostHeader, protocol);
+    const forwardedProto = codespacesProxy
+      ? String(proxyHeaders['x-forwarded-proto'] || '')
+          .trim()
+          .toLowerCase()
+      : '';
+    const effectiveProtocol = forwardedProto === 'https' ? 'https:' : protocol;
+    const authority = requestAuthority(hostHeader, effectiveProtocol);
     let parsedOrigin;
     try {
       parsedOrigin = new URL(String(origin));
