@@ -1,0 +1,269 @@
+name: Gated Upstream Sync
+
+on:
+  schedule:
+    # Every Monday at 04:00 UTC (~14:30 ACST Adelaide)
+    - cron: '0 4 * * 1'
+  workflow_dispatch:
+    inputs:
+      upstream_ref:
+        description: 'Upstream branch or ref to sync from bilawalsidhu/gods-eye-view'
+        required: false
+        default: 'main'
+        type: string
+
+permissions:
+  contents: write
+  pull-requests: write
+
+concurrency:
+  group: oliv-upstream-sync
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    name: Stage upstream sync PR (Node 24)
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PUPPETEER_SKIP_DOWNLOAD: '1'
+      GEV_REQUIRE_ALLOCATION_GATE: '1'
+      UPSTREAM_URL: 'https://github.com/bilawalsidhu/gods-eye-view.git'
+      STAGING_BRANCH: 'upstream-sync'
+    steps:
+      - name: Check out main branch
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Use Node.js 24
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Fetch upstream and evaluate delta
+        id: fetch
+        run: |
+          set -euo pipefail
+          UPSTREAM_REF="${{ inputs.upstream_ref || 'main' }}"
+          git remote remove upstream 2>/dev/null || true
+          git remote add upstream "$UPSTREAM_URL"
+          git fetch --no-tags upstream "$UPSTREAM_REF"
+          git fetch --no-tags origin main
+
+          UPSTREAM_SHA="$(git rev-parse FETCH_HEAD)"
+          UPSTREAM_SHORT="$(git rev-parse --short FETCH_HEAD)"
+          MAIN_SHA="$(git rev-parse origin/main)"
+
+          echo "upstream_ref=${UPSTREAM_REF}" >> "$GITHUB_OUTPUT"
+          echo "upstream_sha=${UPSTREAM_SHA}" >> "$GITHUB_OUTPUT"
+          echo "upstream_short=${UPSTREAM_SHORT}" >> "$GITHUB_OUTPUT"
+          echo "main_sha=${MAIN_SHA}" >> "$GITHUB_OUTPUT"
+
+          if git merge-base --is-ancestor "$UPSTREAM_SHA" origin/main; then
+            echo "has_updates=false" >> "$GITHUB_OUTPUT"
+            echo "Upstream ${UPSTREAM_REF} (${UPSTREAM_SHORT}) is already merged into main."
+            exit 0
+          fi
+
+          COMMIT_COUNT="$(git rev-list --count "origin/main..${UPSTREAM_SHA}")"
+          echo "has_updates=true" >> "$GITHUB_OUTPUT"
+          echo "commit_count=${COMMIT_COUNT}" >> "$GITHUB_OUTPUT"
+
+          git log --oneline -n 25 "origin/main..${UPSTREAM_SHA}" > /tmp/upstream-commits.txt
+
+      - name: Merge upstream into staging branch (never touching main)
+        id: merge
+        if: steps.fetch.outputs.has_updates == 'true'
+        run: |
+          set -euo pipefail
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+          UPSTREAM_SHA="${{ steps.fetch.outputs.upstream_sha }}"
+          UPSTREAM_SHORT="${{ steps.fetch.outputs.upstream_short }}"
+
+          STAGING_RESET="false"
+          if git ls-remote --exit-code --heads origin "$STAGING_BRANCH" >/dev/null 2>&1; then
+            git fetch --no-tags origin "$STAGING_BRANCH"
+            git checkout -B "$STAGING_BRANCH" "origin/${STAGING_BRANCH}"
+            if ! git merge --no-edit origin/main; then
+              git merge --abort || true
+              git checkout -B "$STAGING_BRANCH" origin/main
+              STAGING_RESET="true"
+            fi
+          else
+            git checkout -b "$STAGING_BRANCH" origin/main
+          fi
+          echo "staging_reset=${STAGING_RESET}" >> "$GITHUB_OUTPUT"
+
+          if git merge --no-edit --no-ff "$UPSTREAM_SHA"; then
+            echo "conflict_status=clean" >> "$GITHUB_OUTPUT"
+            : > /tmp/conflict-files.txt
+          else
+            git diff --name-only --diff-filter=U | sort > /tmp/conflict-files.txt || true
+            git merge --abort || true
+            echo "conflict_status=conflicts" >> "$GITHUB_OUTPUT"
+            # Create a clean empty tracking commit on the staging branch so a
+            # Draft PR can be opened/updated with the exact conflict manifest
+            # without committing broken conflict markers or touching main.
+            git commit --allow-empty -m "chore(sync): upstream sync conflict report (${UPSTREAM_SHORT})"
+          fi
+
+      - name: Run gated verification (npm ci && npm run build && npm test)
+        id: verify
+        if: steps.fetch.outputs.has_updates == 'true' && steps.merge.outputs.conflict_status == 'clean'
+        run: |
+          set -uo pipefail
+          INSTALL_STATUS="skipped"
+          FORMAT_STATUS="skipped"
+          BOUNDARIES_STATUS="skipped"
+          BUILD_STATUS="skipped"
+          TEST_STATUS="skipped"
+
+          if npm ci; then
+            INSTALL_STATUS="passed"
+          else
+            INSTALL_STATUS="failed"
+          fi
+
+          if [ "$INSTALL_STATUS" = "passed" ]; then
+            if npm run format:check; then
+              FORMAT_STATUS="passed"
+            else
+              FORMAT_STATUS="failed"
+            fi
+
+            if npm run check:boundaries; then
+              BOUNDARIES_STATUS="passed"
+            else
+              BOUNDARIES_STATUS="failed"
+            fi
+
+            if npm run build; then
+              BUILD_STATUS="passed"
+            else
+              BUILD_STATUS="failed"
+            fi
+
+            if npm test; then
+              TEST_STATUS="passed"
+            else
+              TEST_STATUS="failed"
+            fi
+          fi
+
+          echo "install_status=${INSTALL_STATUS}" >> "$GITHUB_OUTPUT"
+          echo "format_status=${FORMAT_STATUS}" >> "$GITHUB_OUTPUT"
+          echo "boundaries_status=${BOUNDARIES_STATUS}" >> "$GITHUB_OUTPUT"
+          echo "build_status=${BUILD_STATUS}" >> "$GITHUB_OUTPUT"
+          echo "test_status=${TEST_STATUS}" >> "$GITHUB_OUTPUT"
+
+          if [ "$INSTALL_STATUS" = "passed" ] && [ "$BUILD_STATUS" = "passed" ] && [ "$TEST_STATUS" = "passed" ]; then
+            echo "overall_status=passed" >> "$GITHUB_OUTPUT"
+          else
+            echo "overall_status=failed" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Push staging branch (never force-pushing or touching main)
+        if: steps.fetch.outputs.has_updates == 'true'
+        run: |
+          set -euo pipefail
+          CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
+          if [ "$CURRENT_BRANCH" != "$STAGING_BRANCH" ] || [ "$CURRENT_BRANCH" = "main" ]; then
+            echo "Refusing to push unexpected branch: ${CURRENT_BRANCH}" >&2
+            exit 1
+          fi
+          if [ "${{ steps.merge.outputs.staging_reset }}" = "true" ]; then
+            git push --force-with-lease origin "HEAD:refs/heads/${STAGING_BRANCH}"
+          else
+            git push origin "HEAD:refs/heads/${STAGING_BRANCH}"
+          fi
+
+      - name: Open or update gated Pull Request against main
+        if: steps.fetch.outputs.has_updates == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          set -euo pipefail
+          UPSTREAM_REF="${{ steps.fetch.outputs.upstream_ref }}"
+          UPSTREAM_SHA="${{ steps.fetch.outputs.upstream_sha }}"
+          UPSTREAM_SHORT="${{ steps.fetch.outputs.upstream_short }}"
+          COMMIT_COUNT="${{ steps.fetch.outputs.commit_count }}"
+          CONFLICT_STATUS="${{ steps.merge.outputs.conflict_status }}"
+          OVERALL_STATUS="${{ steps.verify.outputs.overall_status || 'blocked' }}"
+          INSTALL_STATUS="${{ steps.verify.outputs.install_status || 'skipped' }}"
+          FORMAT_STATUS="${{ steps.verify.outputs.format_status || 'skipped' }}"
+          BOUNDARIES_STATUS="${{ steps.verify.outputs.boundaries_status || 'skipped' }}"
+          BUILD_STATUS="${{ steps.verify.outputs.build_status || 'skipped' }}"
+          TEST_STATUS="${{ steps.verify.outputs.test_status || 'skipped' }}"
+
+          {
+            echo "## Gated Upstream Sync — \`bilawalsidhu/gods-eye-view:${UPSTREAM_REF}\`"
+            echo ""
+            echo "- **Upstream Commit:** \`${UPSTREAM_SHA}\` (\`${UPSTREAM_SHORT}\`)"
+            echo "- **Incoming Commits:** ${COMMIT_COUNT}"
+            echo "- **Merge Status:** \`${CONFLICT_STATUS}\`"
+            echo "- **Verification Gate:** \`${OVERALL_STATUS}\`"
+            echo "- **Auto-Merge:** Disabled by O.L.I.V. v3.2 policy (human review required)"
+            echo ""
+            echo "### Verification Summary (Node 24)"
+            echo ""
+            echo "| Check | Status |"
+            echo "| :--- | :--- |"
+            echo "| \`git merge upstream/${UPSTREAM_REF}\` | ${CONFLICT_STATUS} |"
+            echo "| \`npm ci\` | ${INSTALL_STATUS} |"
+            echo "| \`npm run format:check\` | ${FORMAT_STATUS} |"
+            echo "| \`npm run check:boundaries\` | ${BOUNDARIES_STATUS} |"
+            echo "| \`npm run build\` | ${BUILD_STATUS} |"
+            echo "| \`npm test\` | ${TEST_STATUS} |"
+            echo ""
+            if [ "$CONFLICT_STATUS" != "clean" ]; then
+              echo "### Merge Conflicts Requiring Manual Resolution"
+              echo ""
+              echo '```text'
+              cat /tmp/conflict-files.txt
+              echo '```'
+              echo ""
+              echo "Resolve locally without force-pushing \`main\`:"
+              echo '```bash'
+              echo "git fetch origin && git fetch ${UPSTREAM_URL} ${UPSTREAM_REF}"
+              echo "git checkout -B ${STAGING_BRANCH} origin/main"
+              echo "git merge --no-ff FETCH_HEAD"
+              echo "# Resolve conflicts while keeping O.L.I.V. isolation in src/oliv/ and server/oliv/"
+              echo "npm ci && npm run build && npm test"
+              echo "git push origin ${STAGING_BRANCH}"
+              echo '```'
+              echo ""
+            fi
+            echo "### Incoming Upstream Commits (up to 25)"
+            echo ""
+            echo '```text'
+            cat /tmp/upstream-commits.txt
+            echo '```'
+          } > /tmp/pr-body.md
+
+          cat /tmp/pr-body.md >> "$GITHUB_STEP_SUMMARY"
+
+          PR_TITLE="chore(sync): upstream gods-eye-view sync (${UPSTREAM_SHORT})"
+          EXISTING_PR="$(gh pr list --base main --head "$STAGING_BRANCH" --state open --json number --jq '.[0].number // empty')"
+
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --title "$PR_TITLE" --body-file /tmp/pr-body.md
+            echo "Updated existing Pull Request #${EXISTING_PR}."
+          else
+            if [ "$CONFLICT_STATUS" != "clean" ] || [ "$OVERALL_STATUS" != "passed" ]; then
+              gh pr create --base main --head "$STAGING_BRANCH" --title "$PR_TITLE" --body-file /tmp/pr-body.md --draft
+            else
+              gh pr create --base main --head "$STAGING_BRANCH" --title "$PR_TITLE" --body-file /tmp/pr-body.md
+            fi
+          fi
+
+      - name: Enforce workflow check outcome
+        if: steps.fetch.outputs.has_updates == 'true' && (steps.merge.outputs.conflict_status != 'clean' || steps.verify.outputs.overall_status != 'passed')
+        run: |
+          echo "Upstream sync PR was created/updated in draft/needs-attention state because merge conflicts or verification failures occurred."
+          exit 1
