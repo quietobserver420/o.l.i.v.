@@ -180,7 +180,10 @@ export function rewriteOsmTiles(code, id, options = {}) {
       : options.tileUrl || CARTO_VOYAGER_TILE_URL;
   let next = code;
 
-  if (normalized.endsWith('/src/maps/globeEngine.js')) {
+  if (
+    normalized.endsWith('/src/maps/attribution.js') ||
+    normalized.endsWith('/src/maps/globeEngine.js')
+  ) {
     next = next.replace(
       /['"]https:\/\/tile\.openstreetmap\.org\/\{z\}\/\{x\}\/\{y\}\.png['"]/g,
       JSON.stringify(tileUrl),

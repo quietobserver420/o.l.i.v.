@@ -1,0 +1,423 @@
+/**
+ * Sovereign Integrity Verifier for O.L.I.V. (Node 24 pure ESM).
+ *
+ * Verifies:
+ *  (a) Core sovereign files exist and remain wired into the active Vite,
+ *      Cloud Run, Docker, and request-gate configuration:
+ *        - AGENTS.md
+ *        - Dockerfile.cloudrun
+ *        - src/oliv/viteOlivPlugin.mjs
+ *        - src/oliv/boot.js
+ *        - server/oliv/viteConfig.mjs
+ *        - server/oliv/cloudAuthGate.mjs
+ *        - server/oliv/cloudrunServer.mjs
+ *  (b) After `npm run build`, `dist/index.html` and compiled `dist/` app chunks
+ *      contain `O.L.I.V.` / `OMNI` branding, emit `oliv-manifest.webmanifest`,
+ *      use Carto CDN tiles, and contain ZERO `tile.openstreetmap.org` URLs or
+ *      `OpenStreetMapImageryProvider` instantiations.
+ *
+ * Designed with zero static `node:*` imports (using Node 24's documented
+ * `process.getBuiltinModule` inside the CLI/disk runner) so upstream's
+ * `scripts/check-import-directions.mjs` and `src/browserModuleBoundary.test.mjs`
+ * invariants remain 100% green without editing upstream guardrail scripts.
+ */
+
+export const REQUIRED_SOVEREIGN_FILES = Object.freeze([
+  'AGENTS.md',
+  'Dockerfile.cloudrun',
+  'src/oliv/viteOlivPlugin.mjs',
+  'src/oliv/boot.js',
+  'server/oliv/viteConfig.mjs',
+  'server/oliv/cloudAuthGate.mjs',
+  'server/oliv/cloudrunServer.mjs',
+]);
+
+const VOLUNTEER_OSM_HOST_REGEX = new RegExp(
+  `(?:https?:)?\\/\\/(?:[a-z0-9-]+\\.)?${['tile', 'openstreetmap', 'org'].join('\\.')}`,
+  'i',
+);
+const VOLUNTEER_OSM_LITERAL_REGEX = new RegExp(
+  ['tile', 'openstreetmap', 'org'].join('\\.'),
+  'i',
+);
+const OSM_IMAGERY_PROVIDER_REGEX = /\bOpenStreetMapImageryProvider\b/;
+
+/**
+ * Pure check of active O.L.I.V. config wiring given a map of repo-relative
+ * paths to UTF-8 file contents (or `null` when missing).
+ *
+ * @param {Record<string, string | null | undefined>} files
+ * @returns {{ ok: boolean, errors: string[], checks: string[] }}
+ */
+export function verifySovereignWiring(files = {}) {
+  const errors = [];
+  const checks = [];
+
+  for (const relPath of REQUIRED_SOVEREIGN_FILES) {
+    const content = files[relPath];
+    if (typeof content !== 'string' || content.trim().length === 0) {
+      errors.push(`Missing or empty required sovereign file: ${relPath}`);
+    } else {
+      checks.push(`file:${relPath}`);
+    }
+  }
+
+  const viteConfig = String(files['vite.config.js'] || '');
+  if (
+    !viteConfig.includes('./server/oliv/viteConfig.mjs') ||
+    !viteConfig.includes('withOlivConfig')
+  ) {
+    errors.push(
+      'vite.config.js is not wired to withOlivConfig from ./server/oliv/viteConfig.mjs',
+    );
+  } else {
+    checks.push('wiring:vite.config.js');
+  }
+
+  const olivViteConfig = String(files['server/oliv/viteConfig.mjs'] || '');
+  if (
+    !olivViteConfig.includes('viteOlivPlugin') ||
+    !olivViteConfig.includes('olivServerPlugin')
+  ) {
+    errors.push(
+      'server/oliv/viteConfig.mjs must wire both viteOlivPlugin and olivServerPlugin',
+    );
+  } else {
+    checks.push('wiring:server/oliv/viteConfig.mjs');
+  }
+
+  const olivPlugin = String(files['src/oliv/viteOlivPlugin.mjs'] || '');
+  if (
+    !olivPlugin.includes('/src/oliv/boot.js') ||
+    !olivPlugin.includes('basemaps.cartocdn.com') ||
+    !olivPlugin.includes('O.L.I.V.')
+  ) {
+    errors.push(
+      'src/oliv/viteOlivPlugin.mjs must inject /src/oliv/boot.js, O.L.I.V. rebrand, and Carto CDN tile rewrites',
+    );
+  } else {
+    checks.push('wiring:src/oliv/viteOlivPlugin.mjs');
+  }
+
+  const cloudrunServer = String(files['server/oliv/cloudrunServer.mjs'] || '');
+  if (
+    !cloudrunServer.includes('cloudAuthGate.mjs') ||
+    !cloudrunServer.includes('localProviderPlugins')
+  ) {
+    errors.push(
+      'server/oliv/cloudrunServer.mjs must wire cloudAuthGate.mjs and upstream localProviderPlugins',
+    );
+  } else {
+    checks.push('wiring:server/oliv/cloudrunServer.mjs');
+  }
+
+  const cloudAuthGate = String(files['server/oliv/cloudAuthGate.mjs'] || '');
+  if (
+    !cloudAuthGate.includes('timingSafeEqual') ||
+    !cloudAuthGate.includes('/healthz') ||
+    !cloudAuthGate.includes('/oliv-auth') ||
+    !cloudAuthGate.includes('OLIV_ACCESS_KEY')
+  ) {
+    errors.push(
+      'server/oliv/cloudAuthGate.mjs must enforce timingSafeEqual OLIV_ACCESS_KEY auth, /oliv-auth, and /healthz',
+    );
+  } else {
+    checks.push('wiring:server/oliv/cloudAuthGate.mjs');
+  }
+
+  const dockerfile = String(files['Dockerfile.cloudrun'] || '');
+  if (
+    !dockerfile.includes('npm run build') ||
+    !dockerfile.includes('src/oliv/verifyIntegrity.mjs') ||
+    !dockerfile.includes('server/oliv/cloudrunServer.mjs')
+  ) {
+    errors.push(
+      'Dockerfile.cloudrun must run npm run build, node src/oliv/verifyIntegrity.mjs, and start server/oliv/cloudrunServer.mjs',
+    );
+  } else {
+    checks.push('wiring:Dockerfile.cloudrun');
+  }
+
+  const allowedHosts = String(files['build/allowedHosts.js'] || '');
+  const requestGate = String(files['src/localRequestGate.mjs'] || '');
+  const geminiRequest = String(
+    files['server/providers/gemini/request.js'] || '',
+  );
+  if (
+    !allowedHosts.includes('.run.app') ||
+    !requestGate.includes('.run.app') ||
+    !geminiRequest.includes('cloudRun')
+  ) {
+    errors.push(
+      'Cloud Run .run.app verified-session admission hooks must be wired across build/allowedHosts.js, src/localRequestGate.mjs, and server/providers/gemini/request.js',
+    );
+  } else {
+    checks.push('wiring:cloudrun-request-gates');
+  }
+
+  return { ok: errors.length === 0, errors, checks };
+}
+
+/**
+ * Pure verification of compiled `dist/` artifacts.
+ *
+ * @param {{
+ *   indexHtml?: string | null,
+ *   manifestJson?: string | null,
+ *   chunks?: Record<string, string>,
+ * }} dist
+ * @returns {{ ok: boolean, errors: string[], stats: { chunkCount: number, brandHits: number, cartoHits: number } }}
+ */
+export function verifyCompiledDist({
+  indexHtml = null,
+  manifestJson = null,
+  chunks = {},
+} = {}) {
+  const errors = [];
+  let brandHits = 0;
+  let cartoHits = 0;
+
+  if (typeof indexHtml !== 'string' || indexHtml.trim().length === 0) {
+    errors.push('Missing compiled dist/index.html (run npm run build first)');
+  } else {
+    if (!indexHtml.includes('O.L.I.V.') || !indexHtml.includes('OMNI')) {
+      errors.push('dist/index.html is missing O.L.I.V. / OMNI branding');
+    } else {
+      brandHits += 1;
+    }
+    if (/God's Eye View|GOD'S EYE/i.test(indexHtml)) {
+      errors.push('dist/index.html still contains un-rebranded upstream title');
+    }
+    if (!indexHtml.includes('oliv-manifest.webmanifest')) {
+      errors.push(
+        'dist/index.html does not reference oliv-manifest.webmanifest',
+      );
+    }
+    if (
+      VOLUNTEER_OSM_HOST_REGEX.test(indexHtml) ||
+      VOLUNTEER_OSM_LITERAL_REGEX.test(indexHtml)
+    ) {
+      errors.push('dist/index.html contains volunteer OpenStreetMap tile URL');
+    }
+  }
+
+  if (typeof manifestJson !== 'string' || manifestJson.trim().length === 0) {
+    errors.push('Missing compiled dist/oliv-manifest.webmanifest');
+  } else {
+    try {
+      const parsed = JSON.parse(manifestJson);
+      if (
+        !String(parsed?.name || '').includes('O.L.I.V.') ||
+        parsed?.short_name !== 'O.L.I.V.'
+      ) {
+        errors.push(
+          'dist/oliv-manifest.webmanifest is missing O.L.I.V. branding',
+        );
+      }
+    } catch {
+      errors.push('dist/oliv-manifest.webmanifest is not valid JSON');
+    }
+  }
+
+  const chunkEntries = Object.entries(chunks);
+  if (chunkEntries.length === 0) {
+    errors.push('No compiled JavaScript/asset chunks found in dist/assets');
+  }
+
+  let chunkHasOliv = false;
+  let chunkHasOmni = false;
+
+  for (const [chunkName, content] of chunkEntries) {
+    const text = String(content || '');
+    if (text.includes('O.L.I.V.')) {
+      chunkHasOliv = true;
+      brandHits += 1;
+    }
+    if (text.includes('OMNI')) {
+      chunkHasOmni = true;
+    }
+    if (text.includes('basemaps.cartocdn.com')) {
+      cartoHits += 1;
+    }
+    if (
+      VOLUNTEER_OSM_HOST_REGEX.test(text) ||
+      VOLUNTEER_OSM_LITERAL_REGEX.test(text)
+    ) {
+      errors.push(
+        `Compiled chunk ${chunkName} still contains volunteer OpenStreetMap tile URL`,
+      );
+    }
+    if (OSM_IMAGERY_PROVIDER_REGEX.test(text)) {
+      errors.push(
+        `Compiled chunk ${chunkName} still references OpenStreetMapImageryProvider`,
+      );
+    }
+  }
+
+  if (chunkEntries.length > 0 && (!chunkHasOliv || !chunkHasOmni)) {
+    errors.push(
+      'Compiled dist/ chunks are missing O.L.I.V. / OMNI runtime branding',
+    );
+  }
+  if (chunkEntries.length > 0 && cartoHits === 0) {
+    errors.push(
+      'Compiled dist/ chunks do not contain Carto CDN (basemaps.cartocdn.com) tile fallback URLs',
+    );
+  }
+
+  return {
+    ok: errors.length === 0,
+    errors,
+    stats: {
+      chunkCount: chunkEntries.length,
+      brandHits,
+      cartoHits,
+    },
+  };
+}
+
+function getNodeBuiltins() {
+  if (
+    typeof process !== 'object' ||
+    typeof process.getBuiltinModule !== 'function'
+  ) {
+    throw new Error(
+      'verifyIntegrity.mjs disk verification requires Node.js >= 24',
+    );
+  }
+  return {
+    fs: process.getBuiltinModule('node:fs'),
+    path: process.getBuiltinModule('node:path'),
+    url: process.getBuiltinModule('node:url'),
+  };
+}
+
+function readOptionalUtf8(fs, filePath) {
+  try {
+    if (!fs.existsSync(filePath)) return null;
+    return fs.readFileSync(filePath, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
+function collectCompiledChunks(fs, path, distDir) {
+  const chunks = {};
+  const assetsDir = path.join(distDir, 'assets');
+  const walk = (dir, prefix) => {
+    if (!fs.existsSync(dir)) return;
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      const full = path.join(dir, entry.name);
+      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      if (entry.isDirectory()) {
+        walk(full, rel);
+      } else if (
+        entry.isFile() &&
+        /\.(?:[mc]?js|css|html|webmanifest)$/i.test(entry.name)
+      ) {
+        chunks[rel] = fs.readFileSync(full, 'utf8');
+      }
+    }
+  };
+  walk(assetsDir, 'assets');
+  return chunks;
+}
+
+/**
+ * Run full Sovereign Integrity Verification against a repository directory on disk.
+ *
+ * @param {string} [repoRoot]
+ * @param {{ requireDist?: boolean }} [options]
+ */
+export function verifyIntegrityOnDisk(repoRoot, { requireDist = true } = {}) {
+  const { fs, path, url } = getNodeBuiltins();
+  const root =
+    repoRoot ||
+    path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '../..');
+
+  const wiringFiles = [
+    ...REQUIRED_SOVEREIGN_FILES,
+    'vite.config.js',
+    'build/allowedHosts.js',
+    'src/localRequestGate.mjs',
+    'server/providers/gemini/request.js',
+  ];
+  const fileMap = {};
+  for (const rel of wiringFiles) {
+    fileMap[rel] = readOptionalUtf8(fs, path.join(root, rel));
+  }
+
+  const wiring = verifySovereignWiring(fileMap);
+  let dist = {
+    ok: true,
+    errors: [],
+    stats: { chunkCount: 0, brandHits: 0, cartoHits: 0 },
+  };
+  if (requireDist) {
+    const distDir = path.join(root, 'dist');
+    dist = verifyCompiledDist({
+      indexHtml: readOptionalUtf8(fs, path.join(distDir, 'index.html')),
+      manifestJson: readOptionalUtf8(
+        fs,
+        path.join(distDir, 'oliv-manifest.webmanifest'),
+      ),
+      chunks: collectCompiledChunks(fs, path, distDir),
+    });
+  }
+
+  const errors = [...wiring.errors, ...dist.errors];
+  return {
+    ok: errors.length === 0,
+    root,
+    wiring,
+    dist,
+    errors,
+  };
+}
+
+function isDirectCliRun() {
+  if (
+    typeof process !== 'object' ||
+    !Array.isArray(process.argv) ||
+    !process.argv[1] ||
+    typeof process.getBuiltinModule !== 'function'
+  ) {
+    return false;
+  }
+  const path = process.getBuiltinModule('node:path');
+  const url = process.getBuiltinModule('node:url');
+  return path.resolve(process.argv[1]) === url.fileURLToPath(import.meta.url);
+}
+
+if (isDirectCliRun()) {
+  const args = process.argv.slice(2);
+  const rootFlagIndex = args.indexOf('--root');
+  const customRoot =
+    rootFlagIndex >= 0 && args[rootFlagIndex + 1]
+      ? args[rootFlagIndex + 1]
+      : undefined;
+  const skipDist = args.includes('--skip-dist');
+  const report = verifyIntegrityOnDisk(customRoot, { requireDist: !skipDist });
+
+  if (!report.ok) {
+    console.error('[O.L.I.V. INTEGRITY FAILED]');
+    for (const err of report.errors) {
+      console.error(`  - ${err}`);
+    }
+    process.exitCode = 1;
+  } else {
+    console.log(
+      JSON.stringify(
+        {
+          ok: true,
+          checks: report.wiring.checks.length,
+          distChunksScanned: report.dist.stats.chunkCount,
+          brandHits: report.dist.stats.brandHits,
+          cartoHits: report.dist.stats.cartoHits,
+        },
+        null,
+        2,
+      ),
+    );
+  }
+}

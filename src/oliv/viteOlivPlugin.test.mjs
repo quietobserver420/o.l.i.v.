@@ -14,9 +14,17 @@ import {
   viteOlivPlugin,
 } from './viteOlivPlugin.mjs';
 
+import {
+  verifyCompiledDist,
+  verifyIntegrityOnDisk,
+  verifySovereignWiring,
+} from './verifyIntegrity.mjs';
+
 globalThis.__OLIV_DISABLE_AUTOBOOT__ = true;
 const {
+  SPLASH_WATCHDOG_MS,
   installOlivFetchGuard,
+  installSplashWatchdog,
   normalizeAirplanesLivePointToOpenSky,
   rebrandDomTree,
   rewriteVolunteerOsmUrl,
@@ -97,12 +105,20 @@ test('rebrandSource transforms Vue views and JS strings while preserving CSS cla
 });
 
 test('rewriteOsmTiles replaces volunteer OSM tiles with Carto CDN while preserving Ion, Google, and Esri', () => {
+  const attribution = rewriteOsmTiles(
+    readRepo('src/maps/attribution.js'),
+    '/repo/src/maps/attribution.js',
+  );
+  assert.ok(!attribution.includes('tile.openstreetmap.org'));
+  assert.ok(attribution.includes(CARTO_VOYAGER_TILE_URL));
+  assert.ok(attribution.includes('World_Imagery'));
+
   const globeEngine = rewriteOsmTiles(
     readRepo('src/maps/globeEngine.js'),
     '/repo/src/maps/globeEngine.js',
   );
   assert.ok(!globeEngine.includes('tile.openstreetmap.org'));
-  assert.ok(globeEngine.includes(CARTO_VOYAGER_TILE_URL));
+  assert.ok(globeEngine.includes('© CARTO'));
   assert.ok(globeEngine.includes('World_Imagery'));
 
   const mapImagery = rewriteOsmTiles(
@@ -289,4 +305,137 @@ test('boot.js rewrites runtime OSM URLs, rebrands DOM split spans, and falls bac
   const seeded = await seedGeminiDefaultProvider(fakeWindow);
   assert.equal(seeded, 'gemini');
   assert.equal(fakeWindow.localStorage.getItem('gev.voice.provider'), 'gemini');
+});
+
+test('boot.js 6-second mobile splash watchdog clears stalled overlays and shows 1-tap reload pill on WebGL failure', async () => {
+  assert.equal(SPLASH_WATCHDOG_MS, 6000);
+
+  // 1. Healthy fast startup: splash already hidden -> watchdog does nothing
+  {
+    const win = new Window();
+    win.document.body.innerHTML = `
+      <div class="cesium-widget"><canvas></canvas></div>
+      <div id="loading-screen" class="hidden"><p class="loader-status">Ready</p></div>
+    `;
+    const handle = installSplashWatchdog(win, { timeoutMs: 25, force: true });
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(win.document.getElementById('oliv-reload-pill'), null);
+    assert.equal(
+      win.document.getElementById('loading-screen').getAttribute('data-oliv-watchdog-cleared'),
+      null,
+    );
+    handle.disconnect();
+  }
+
+  // 2. Feed stall with mounted canvas: clears splash gracefully without alarm pill
+  {
+    const win = new Window();
+    win.document.documentElement.setAttribute('data-locale-pending', '');
+    win.document.body.innerHTML = `
+      <div class="cesium-widget"><canvas></canvas></div>
+      <div id="loading-screen"><p class="loader-status">Initializing...</p></div>
+    `;
+    const handle = installSplashWatchdog(win, { timeoutMs: 25, force: true });
+    await new Promise((r) => setTimeout(r, 60));
+    const splash = win.document.getElementById('loading-screen');
+    assert.equal(splash.classList.contains('hidden'), true);
+    assert.equal(splash.getAttribute('data-oliv-watchdog-cleared'), 'true');
+    assert.equal(
+      win.document.documentElement.hasAttribute('data-locale-pending'),
+      false,
+    );
+    assert.equal(win.document.getElementById('oliv-reload-pill'), null);
+    handle.disconnect();
+  }
+
+  // 3. Stalled startup with no WebGL canvas mounted: clears splash + mounts 1-tap reload pill
+  {
+    const win = new Window();
+    let reloadCount = 0;
+    win.document.body.innerHTML = `
+      <div id="loading-screen"><p class="loader-status">Error: WebGL context failed</p></div>
+    `;
+    const handle = installSplashWatchdog(win, {
+      timeoutMs: 25,
+      force: true,
+      onReload: () => {
+        reloadCount += 1;
+      },
+    });
+    await new Promise((r) => setTimeout(r, 60));
+    assert.equal(
+      win.document.getElementById('loading-screen').classList.contains('hidden'),
+      true,
+    );
+    const pill = win.document.getElementById('oliv-reload-pill');
+    assert.ok(pill, '1-tap reload pill rendered');
+    pill.querySelector('[data-oliv-reload-action="reload"]').click();
+    assert.equal(reloadCount, 1);
+    pill.querySelector('[data-oliv-reload-action="dismiss"]').click();
+    assert.equal(win.document.getElementById('oliv-reload-pill'), null);
+    handle.disconnect();
+  }
+
+  // 4. Immediate WebGL context loss / restore lifecycle
+  {
+    const win = new Window();
+    win.document.body.innerHTML = `
+      <div class="cesium-widget"><canvas id="globe-canvas"></canvas></div>
+      <div id="loading-screen"></div>
+    `;
+    const handle = installSplashWatchdog(win, { timeoutMs: 5000, force: true });
+    const canvas = win.document.getElementById('globe-canvas');
+    canvas.dispatchEvent(new win.Event('webglcontextlost', { bubbles: true }));
+    assert.equal(
+      win.document.getElementById('loading-screen').classList.contains('hidden'),
+      true,
+    );
+    assert.ok(win.document.getElementById('oliv-reload-pill'));
+    canvas.dispatchEvent(new win.Event('webglcontextrestored', { bubbles: true }));
+    assert.equal(win.document.getElementById('oliv-reload-pill'), null);
+    handle.disconnect();
+  }
+});
+
+test('verifyIntegrity.mjs validates sovereign wiring and compiled dist invariants', () => {
+  // Real repository wiring passes cleanly (even without requiring dist)
+  const diskWiring = verifyIntegrityOnDisk(REPO_ROOT, { requireDist: false });
+  assert.equal(diskWiring.ok, true, diskWiring.errors.join('; '));
+
+  // Missing required sovereign file fails cleanly
+  const missingReport = verifySovereignWiring({ 'AGENTS.md': '# ok' });
+  assert.equal(missingReport.ok, false);
+  assert.ok(
+    missingReport.errors.some((e) => e.includes('Dockerfile.cloudrun')),
+  );
+
+  // Clean compiled dist passes
+  const cleanDist = verifyCompiledDist({
+    indexHtml:
+      '<!doctype html><title>O.L.I.V. — Omni Live Intelligence View</title><link rel="manifest" href="/oliv-manifest.webmanifest" /><h2>O.L.I.V. <span class="title-accent">OMNI</span></h2>',
+    manifestJson: JSON.stringify(OLIV_MANIFEST),
+    chunks: {
+      'assets/index-123456.js':
+        'const brand="O.L.I.V. OMNI"; const tiles="https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png";',
+    },
+  });
+  assert.equal(cleanDist.ok, true, cleanDist.errors.join('; '));
+
+  // Volunteer OSM URL or OpenStreetMapImageryProvider in compiled chunk fails
+  const pollutedDist = verifyCompiledDist({
+    indexHtml:
+      '<!doctype html><title>O.L.I.V.</title><link rel="manifest" href="/oliv-manifest.webmanifest" /><span>OMNI</span>',
+    manifestJson: JSON.stringify(OLIV_MANIFEST),
+    chunks: {
+      'assets/bad-chunk.js':
+        'const x = new Cesium.OpenStreetMapImageryProvider({ url: "https://tile.openstreetmap.org/" });',
+    },
+  });
+  assert.equal(pollutedDist.ok, false);
+  assert.ok(
+    pollutedDist.errors.some((e) => e.includes('volunteer OpenStreetMap')),
+  );
+  assert.ok(
+    pollutedDist.errors.some((e) => e.includes('OpenStreetMapImageryProvider')),
+  );
 });

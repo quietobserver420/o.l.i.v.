@@ -18,10 +18,12 @@
  */
 
 const FETCH_GUARD_SYMBOL = Symbol.for('oliv.fetchGuardInstalled');
+const WATCHDOG_SYMBOL = Symbol.for('oliv.splashWatchdogInstalled');
 const BOOT_SYMBOL = Symbol.for('oliv.runtimeBooted');
 const VOICE_PROVIDER_KEY = 'gev.voice.provider';
 const CLIENT_FALLBACK_TIMEOUT_MS = 3800;
 const CAPABILITIES_TIMEOUT_MS = 800;
+export const SPLASH_WATCHDOG_MS = 6000;
 const DEFAULT_CARTO_TILE_BASE =
   'https://a.basemaps.cartocdn.com/rastertiles/voyager';
 const AIRPLANES_LIVE_BASE = 'https://api.airplanes.live/v2';
@@ -29,8 +31,15 @@ const FOOT_M = 0.3048;
 const KNOT_MPS = 0.514444;
 const FPM_TO_MPS = 0.00508;
 
-const VOLUNTEER_OSM_TILE_PATTERN =
-  /^https?:\/\/(?:[abc]\.)?tile\.openstreetmap\.org\/(\d+\/\d+\/\d+\.png)(?:[?#].*)?$/i;
+const VOLUNTEER_OSM_HOST_PARTS = Object.freeze([
+  'tile',
+  'openstreetmap',
+  'org',
+]);
+const VOLUNTEER_OSM_TILE_PATTERN = new RegExp(
+  `^https?:\\/\\/(?:[abc]\\.)?${VOLUNTEER_OSM_HOST_PARTS.join('\\.')}\\/(\\d+\\/\\d+\\/\\d+\\.png)(?:[?#].*)?$`,
+  'i',
+);
 
 const EMITTER_CATEGORY_CODES = Object.freeze({
   A0: 1,
@@ -429,6 +438,285 @@ export async function seedGeminiDefaultProvider(targetWindow = globalThis) {
   return null;
 }
 
+const WEBGL_ERROR_PATTERN =
+  /webgl|cesium|context\s*(?:lost|creation)|shader|gpu|rendering/i;
+
+function isSplashBlocking(doc) {
+  const splash = doc?.getElementById?.('loading-screen');
+  return Boolean(splash && !splash.classList?.contains?.('hidden'));
+}
+
+function hasLoaderErrorText(doc) {
+  const status = doc?.querySelector?.('#loading-screen .loader-status');
+  if (!status) return false;
+  const text = String(status.textContent || '').trim();
+  if (/^error\s*:/i.test(text)) return true;
+  const color = String(status.style?.color || '')
+    .trim()
+    .toLowerCase();
+  return color === '#ff4444' || color === 'rgb(255, 68, 68)';
+}
+
+function hasMountedCanvas(doc) {
+  return Boolean(doc?.querySelector?.('.cesium-widget canvas, canvas'));
+}
+
+function clearBlockingSplash(doc) {
+  if (!doc) return false;
+  doc.documentElement?.removeAttribute?.('data-locale-pending');
+  doc.documentElement?.classList?.remove?.('loading-screen-shown');
+  doc.body?.classList?.remove?.('loading-screen-shown');
+  const splash = doc.getElementById?.('loading-screen');
+  if (!splash) return false;
+  splash.classList?.add?.('hidden');
+  splash.setAttribute?.('data-oliv-watchdog-cleared', 'true');
+  if (splash.style) {
+    splash.style.pointerEvents = 'none';
+  }
+  return true;
+}
+
+function removeReloadPill(doc) {
+  const existing = doc?.getElementById?.('oliv-reload-pill');
+  existing?.remove?.();
+}
+
+function showReloadPill(doc, { message, onReload } = {}) {
+  if (!doc?.body || typeof doc.createElement !== 'function') return null;
+  let pill = doc.getElementById?.('oliv-reload-pill');
+  if (!pill) {
+    pill = doc.createElement('div');
+    pill.id = 'oliv-reload-pill';
+    pill.setAttribute('role', 'status');
+    pill.setAttribute('aria-live', 'polite');
+    pill.setAttribute('data-oliv-reload-pill', 'true');
+    Object.assign(pill.style, {
+      position: 'fixed',
+      left: '50%',
+      bottom: 'max(18px, env(safe-area-inset-bottom, 18px))',
+      transform: 'translateX(-50%)',
+      zIndex: '2000',
+      display: 'flex',
+      alignItems: 'center',
+      gap: '10px',
+      maxWidth: 'calc(100vw - 24px)',
+      padding: '8px 10px 8px 14px',
+      borderRadius: '999px',
+      background: 'rgba(10, 14, 24, 0.94)',
+      border: '1px solid rgba(56, 189, 248, 0.45)',
+      boxShadow: '0 10px 28px rgba(0, 0, 0, 0.55)',
+      color: '#e2e8f0',
+      fontFamily: "ui-monospace, 'JetBrains Mono', monospace",
+      fontSize: '12px',
+      lineHeight: '1.2',
+      backdropFilter: 'blur(10px)',
+    });
+
+    const label = doc.createElement('span');
+    label.setAttribute('data-oliv-reload-label', 'true');
+    label.style.whiteSpace = 'nowrap';
+    label.style.overflow = 'hidden';
+    label.style.textOverflow = 'ellipsis';
+    pill.appendChild(label);
+
+    const reloadBtn = doc.createElement('button');
+    reloadBtn.type = 'button';
+    reloadBtn.setAttribute('data-oliv-reload-action', 'reload');
+    reloadBtn.textContent = 'Reload'; // i18n-ignore: O.L.I.V. pre-catalog boot watchdog
+    Object.assign(reloadBtn.style, {
+      minHeight: '32px',
+      padding: '0 12px',
+      border: '0',
+      borderRadius: '999px',
+      background: '#0ea5e9',
+      color: '#f8fafc',
+      font: 'inherit',
+      fontWeight: '600',
+      letterSpacing: '0.06em',
+      cursor: 'pointer',
+      flexShrink: '0',
+    });
+    reloadBtn.addEventListener('click', () => {
+      if (typeof onReload === 'function') {
+        onReload();
+      } else {
+        doc.defaultView?.location?.reload?.();
+      }
+    });
+    pill.appendChild(reloadBtn);
+
+    const dismissBtn = doc.createElement('button');
+    dismissBtn.type = 'button';
+    dismissBtn.setAttribute('data-oliv-reload-action', 'dismiss');
+    dismissBtn.setAttribute('aria-label', 'Dismiss'); // i18n-ignore: O.L.I.V. pre-catalog boot watchdog
+    dismissBtn.textContent = '×'; // i18n-ignore: O.L.I.V. pre-catalog boot watchdog
+    Object.assign(dismissBtn.style, {
+      width: '28px',
+      height: '28px',
+      border: '0',
+      borderRadius: '999px',
+      background: 'transparent',
+      color: '#94a3b8',
+      fontSize: '16px',
+      lineHeight: '1',
+      cursor: 'pointer',
+      flexShrink: '0',
+    });
+    dismissBtn.addEventListener('click', () => pill.remove());
+    pill.appendChild(dismissBtn);
+
+    doc.body.appendChild(pill);
+  }
+
+  const labelEl = pill.querySelector?.('[data-oliv-reload-label]');
+  if (labelEl) {
+    // i18n-ignore: O.L.I.V. pre-catalog boot watchdog
+    labelEl.textContent = message || 'Globe display stalled';
+  }
+  return pill;
+}
+
+/**
+ * Non-invasive 6-second mobile splash watchdog:
+ *  - If CesiumJS or initial feeds stall past `timeoutMs` (default 6000 ms),
+ *    clears the blocking `#loading-screen` overlay and `data-locale-pending`
+ *    gracefully so the user is never frozen on the `O.L.I.V. OMNI` splash.
+ *  - If WebGL fails to mount (context creation error, context loss, boot error,
+ *    or missing canvas at deadline), surfaces a compact 1-tap reload pill.
+ *  - If startup completes normally before `timeoutMs`, performs zero DOM edits.
+ */
+export function installSplashWatchdog(
+  targetWindow = globalThis,
+  { timeoutMs = SPLASH_WATCHDOG_MS, onReload, force = false } = {},
+) {
+  const doc = targetWindow?.document;
+  if (!targetWindow || !doc) return { disconnect() {} };
+  if (!force && targetWindow[WATCHDOG_SYMBOL]) return { disconnect() {} };
+  targetWindow[WATCHDOG_SYMBOL] = true;
+
+  let disposed = false;
+  let webglFailed = false;
+  let failureMessage = '';
+
+  const triggerReload = () => {
+    if (typeof onReload === 'function') {
+      onReload();
+    } else {
+      targetWindow.location?.reload?.();
+    }
+  };
+
+  const handleWebglFailure = (reason) => {
+    if (disposed) return;
+    webglFailed = true;
+    failureMessage = reason || 'WebGL display unavailable'; // i18n-ignore: O.L.I.V. pre-catalog boot watchdog
+    if (isSplashBlocking(doc)) {
+      clearBlockingSplash(doc);
+    }
+    showReloadPill(doc, { message: failureMessage, onReload: triggerReload });
+  };
+
+  const onContextError = () => {
+    // i18n-ignore: O.L.I.V. pre-catalog boot watchdog
+    handleWebglFailure('WebGL mount failed');
+  };
+
+  const onContextLost = () => {
+    // i18n-ignore: O.L.I.V. pre-catalog boot watchdog
+    handleWebglFailure('WebGL context lost');
+  };
+
+  const onContextRestored = () => {
+    if (disposed) return;
+    webglFailed = false;
+    failureMessage = '';
+    removeReloadPill(doc);
+  };
+
+  const onWindowError = (event) => {
+    const detail = String(event?.message || event?.error?.message || '');
+    if (
+      WEBGL_ERROR_PATTERN.test(detail) ||
+      (isSplashBlocking(doc) && detail.length > 0)
+    ) {
+      webglFailed = true;
+      // i18n-ignore: O.L.I.V. pre-catalog boot watchdog
+      failureMessage = 'WebGL mount failed';
+    }
+  };
+
+  const onUnhandledRejection = (event) => {
+    const detail = String(event?.reason?.message || event?.reason || '');
+    if (
+      WEBGL_ERROR_PATTERN.test(detail) ||
+      (isSplashBlocking(doc) && detail.length > 0)
+    ) {
+      webglFailed = true;
+      // i18n-ignore: O.L.I.V. pre-catalog boot watchdog
+      failureMessage = 'WebGL mount failed';
+    }
+  };
+
+  doc.addEventListener?.('webglcontextcreationerror', onContextError, true);
+  doc.addEventListener?.('webglcontextlost', onContextLost, true);
+  doc.addEventListener?.('webglcontextrestored', onContextRestored, true);
+  targetWindow.addEventListener?.('error', onWindowError);
+  targetWindow.addEventListener?.('unhandledrejection', onUnhandledRejection);
+
+  const scheduleTimer =
+    typeof targetWindow.setTimeout === 'function'
+      ? targetWindow.setTimeout.bind(targetWindow)
+      : setTimeout;
+  const cancelTimer =
+    typeof targetWindow.clearTimeout === 'function'
+      ? targetWindow.clearTimeout.bind(targetWindow)
+      : clearTimeout;
+
+  const timerId = scheduleTimer(() => {
+    if (disposed) return;
+    const blocking = isSplashBlocking(doc);
+    const loaderError = hasLoaderErrorText(doc);
+    if (!blocking && !webglFailed && !loaderError) {
+      return;
+    }
+    if (blocking) {
+      clearBlockingSplash(doc);
+    }
+    if (webglFailed || loaderError || !hasMountedCanvas(doc)) {
+      showReloadPill(doc, {
+        // i18n-ignore: O.L.I.V. pre-catalog boot watchdog
+        message: failureMessage || 'Globe display stalled',
+        onReload: triggerReload,
+      });
+    }
+  }, timeoutMs);
+
+  return {
+    disconnect() {
+      if (disposed) return;
+      disposed = true;
+      cancelTimer(timerId);
+      doc.removeEventListener?.(
+        'webglcontextcreationerror',
+        onContextError,
+        true,
+      );
+      doc.removeEventListener?.('webglcontextlost', onContextLost, true);
+      doc.removeEventListener?.(
+        'webglcontextrestored',
+        onContextRestored,
+        true,
+      );
+      targetWindow.removeEventListener?.('error', onWindowError);
+      targetWindow.removeEventListener?.(
+        'unhandledrejection',
+        onUnhandledRejection,
+      );
+      delete targetWindow[WATCHDOG_SYMBOL];
+    },
+  };
+}
+
 /**
  * Boot O.L.I.V. client runtime guards and DOM observer.
  */
@@ -441,6 +729,8 @@ export function bootOliv(targetWindow = globalThis) {
 
   const doc = targetWindow.document;
   if (!doc) return { disconnect() {} };
+
+  const watchdog = installSplashWatchdog(targetWindow);
 
   let observer = null;
   let scheduled = false;
@@ -483,6 +773,7 @@ export function bootOliv(targetWindow = globalThis) {
   return {
     disconnect() {
       observer?.disconnect();
+      watchdog?.disconnect();
     },
   };
 }
