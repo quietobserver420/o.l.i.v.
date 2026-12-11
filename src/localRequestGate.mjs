@@ -50,6 +50,19 @@ export function hasProxySignals(headers = {}) {
   );
 }
 
+/** A listed proxy may add one X-Forwarded-For and one HTTP(S) scheme. */
+function isSingleHopForwarding(headers) {
+  const proto = String(headers['x-forwarded-proto'] || '')
+    .trim()
+    .toLowerCase();
+  if (String(headers['x-forwarded-for'] || '').includes(',')) return false;
+  if (proto !== '' && proto !== 'http' && proto !== 'https') return false;
+  const rest = { ...headers };
+  delete rest['x-forwarded-for'];
+  delete rest['x-forwarded-proto'];
+  return !hasProxySignals(rest);
+}
+
 /**
  * Compute a request's own authority (an origin string) from its protocol and
  * Host header. Unlike the credential-panel gate's localhost-restricted
@@ -205,9 +218,12 @@ function isTrustedCodespacesProxyRequest({
  * to admit. Pure: no I/O, no globals.
  *
  * Policy, in order:
- *  1. any reverse-proxy / CDN signal header present (PROXY_SIGNALS) → 403
- *     (unless arriving over an explicitly enabled GitHub Codespaces
- *     port-forwarding hostname with matching forwarded host);
+ *  1. any reverse-proxy / CDN signal header present (PROXY_SIGNALS) → 403,
+ *     except that a request the caller marks `isTrustedProxy` may carry one
+ *     X-Forwarded-For address and one X-Forwarded-Proto of http/https (the
+ *     caller passes the scheme as `protocol`), or a request arriving over an
+ *     explicitly enabled GitHub Codespaces port-forwarding hostname with
+ *     matching forwarded host;
  *  2. `Sec-Fetch-Site` present and not `same-origin` / `none` → 403 (this is
  *     what blocks `<img src=...>` and cross-site navigation, which carry no
  *     Origin but do carry `Sec-Fetch-Site: cross-site`);
@@ -218,7 +234,7 @@ function isTrustedCodespacesProxyRequest({
  *  4. otherwise ok. Non-browser loopback tools and the LAN opt-in (which may
  *     carry neither `Origin` nor `Sec-Fetch-Site`) pass here.
  *
- * @param {{hostHeader?: string, protocol?: string, origin?: string, secFetchSite?: string, proxyHeaders?: Record<string,string>, env?: Record<string,string|undefined>}} req
+ * @param {{hostHeader?: string, protocol?: string, origin?: string, secFetchSite?: string, proxyHeaders?: Record<string,string>, isTrustedProxy?: boolean, env?: Record<string,string|undefined>}} req
  * @returns {{ok: true} | {ok: false, status: 403, error: string}}
  */
 export function admitSameSiteRequest({
@@ -227,6 +243,7 @@ export function admitSameSiteRequest({
   origin,
   secFetchSite,
   proxyHeaders = {},
+  isTrustedProxy = false,
   env,
 } = {}) {
   const runtimeEnv =
@@ -239,14 +256,18 @@ export function admitSameSiteRequest({
   });
 
   // (1) A request carrying reverse-proxy / CDN forwarding headers did not
-  // originate on this machine, whatever its socket says.
-  if (hasProxySignals(proxyHeaders) && !codespacesProxy) {
+  // originate on this machine. Only a proxy the caller marks trusted may
+  // forward one hop (or an explicitly enabled Codespaces tunnel).
+  const proxyAllowed =
+    codespacesProxy || (isTrustedProxy && isSingleHopForwarding(proxyHeaders));
+  if (hasProxySignals(proxyHeaders) && !proxyAllowed) {
     return {
       ok: false,
       status: 403,
       error: 'Proxied requests are not accepted',
     };
   }
+
   // (2) The browser tells us when a request is cross-site. `none` is a typed
   // URL / bookmark; `same-origin` is the app itself. Anything else (cross-site,
   // same-site but cross-origin) is refused.

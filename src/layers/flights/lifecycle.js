@@ -1,8 +1,12 @@
 import { findCamera, findFrame } from '../../render/rendererOf.js';
 import { loadFleetModelSet } from '../../data/fleetModels.js';
-import { subscribeSpotlight } from '../../data/spotlight.js';
+import {
+  clearSpotlightLayerCount,
+  subscribeSpotlight,
+} from '../../data/spotlight.js';
 import { forgetPlacedAircraft } from './placed.js';
 import { flightThinTuning } from './thinTuning.js';
+import { subscribeStaticLayerPresence } from '../../data/staticLayerPresence.js';
 
 export function createLifecycle({
   flightState,
@@ -77,6 +81,7 @@ export function createLifecycle({
       flightState.feed._lastSource =
         flightState.feed._source.label || 'Aircraft';
       flightState.feed._lastCoverage = 'worldwide upstream snapshot';
+      flightState.feed._loadedCountArea = undefined;
       flightState._trackedIcao = null;
       parts.tracking._resetTrackedSelectionState();
       flightState._trackedEntity = null;
@@ -165,6 +170,7 @@ export function createLifecycle({
         flightState._spotlightUnsub = subscribeSpotlight(() => {
           flightState._thinningDirty = true;
           flightState._lastFleetTickMs = 0;
+          parts.icons?._syncSpotlightHidden?.();
           services.render?.governorRequestRender?.('flights-spotlight-thin');
         });
       }
@@ -177,6 +183,13 @@ export function createLifecycle({
             services.render?.governorRequestRender?.('flights-thin-tuning');
           },
         );
+      }
+      if (!flightState._staticPresenceUnsub) {
+        flightState._staticPresenceUnsub = subscribeStaticLayerPresence(() => {
+          flightState._thinningDirty = true;
+          flightState._lastFleetTickMs = 0;
+          services.render?.governorRequestRender?.('flights-subordination');
+        });
       }
       flightState._thinningDirty = true;
       flightState.timeline.start();
@@ -223,9 +236,14 @@ export function createLifecycle({
         flightState._spotlightUnsub();
         flightState._spotlightUnsub = null;
       }
+      clearSpotlightLayerCount('flights');
       if (flightState._thinTuningUnsub) {
         flightState._thinTuningUnsub();
         flightState._thinTuningUnsub = null;
+      }
+      if (flightState._staticPresenceUnsub) {
+        flightState._staticPresenceUnsub();
+        flightState._staticPresenceUnsub = null;
       }
       parts.thinning?.reset();
       flightState._thinningDirty = true;
@@ -280,9 +298,14 @@ export function createLifecycle({
         flightState._spotlightUnsub();
         flightState._spotlightUnsub = null;
       }
+      clearSpotlightLayerCount('flights');
       if (flightState._thinTuningUnsub) {
         flightState._thinTuningUnsub();
         flightState._thinTuningUnsub = null;
+      }
+      if (flightState._staticPresenceUnsub) {
+        flightState._staticPresenceUnsub();
+        flightState._staticPresenceUnsub = null;
       }
       parts.thinning?.reset();
       flightState._thinningHashes.clear();

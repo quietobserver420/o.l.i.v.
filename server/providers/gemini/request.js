@@ -1,4 +1,5 @@
 import { readRequestBody } from '../common/request.js';
+import { sameSiteGateInput } from '../common/same-site.js';
 import { admitSameSiteRequest } from '../../../src/localRequestGate.mjs';
 import {
   codespacesOptionsFromEnv,
@@ -23,24 +24,19 @@ export function isGeminiRequestOriginAllowed(
     /[\s/?#@\\]/.test(host)
   )
     return false;
-  const protocol = req.socket?.encrypted ? 'https:' : 'http:';
   const effectiveEnv =
     configuredAllowedHosts !== undefined
       ? { ...env, GEV_ALLOWED_HOSTS: configuredAllowedHosts }
       : env;
   if (
     !admitSameSiteRequest({
-      hostHeader: host,
-      protocol,
-      origin,
-      secFetchSite: req.headers?.['sec-fetch-site'],
-      proxyHeaders: req.headers || {},
+      ...sameSiteGateInput(req),
       env: effectiveEnv,
     }).ok
   )
     return false;
-  // The shared gate compares a present Origin exactly with this authority;
-  // this route also requires the Origin and an allowed Host.
+  // The shared gate checks a present Origin; this route also requires Origin
+  // and an allowed Host.
   const boundHost = String(configuredHost || '')
     .trim()
     .toLowerCase();
