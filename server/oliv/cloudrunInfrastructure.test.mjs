@@ -1,0 +1,507 @@
+import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { mkdtempSync, mkdirSync, rmSync, writeFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
+import os from 'node:os';
+import path from 'node:path';
+import test from 'node:test';
+import { gunzipSync } from 'node:zlib';
+import {
+  cloudRunOptionsFromEnv,
+  isAllowedHost,
+  resolveAllowedHosts,
+} from '../../build/allowedHosts.js';
+import {
+  admitSameSiteRequest,
+  CLOUD_RUN_AUTH_SYMBOL,
+  isCloudRunHost,
+  isCloudRunProxyEnabled,
+} from '../../src/localRequestGate.mjs';
+import { isGeminiRequestOriginAllowed } from '../providers/gemini/request.js';
+import {
+  buildSessionSetCookieHeader,
+  createSessionToken,
+  OLIV_SESSION_COOKIE_NAME,
+  OLIV_SESSION_MAX_AGE_SECONDS,
+  verifyPasscodeTimingSafe,
+  verifySessionToken,
+} from './cloudAuthGate.mjs';
+import { createCloudRunServer } from './cloudrunServer.mjs';
+
+function sendRawHttp({
+  port,
+  method = 'GET',
+  reqPath = '/',
+  headers = {},
+  body = '',
+}) {
+  return new Promise((resolve, reject) => {
+    const req = httpRequest(
+      {
+        hostname: '127.0.0.1',
+        port,
+        method,
+        path: reqPath,
+        headers,
+      },
+      (res) => {
+        const chunks = [];
+        res.on('data', (chunk) => chunks.push(chunk));
+        res.once('end', () => {
+          const rawBuffer = Buffer.concat(chunks);
+          const encoding = String(res.headers['content-encoding'] || '');
+          const decoded =
+            encoding === 'gzip'
+              ? gunzipSync(rawBuffer).toString('utf8')
+              : rawBuffer.toString('utf8');
+          resolve({
+            status: res.statusCode,
+            headers: res.headers,
+            body: decoded,
+            rawBuffer,
+          });
+        });
+        res.once('error', reject);
+      },
+    );
+    req.once('error', reject);
+    if (body) req.write(body);
+    req.end();
+  });
+}
+
+function makeTempDist(t) {
+  const dir = mkdtempSync(path.join(os.tmpdir(), 'oliv-cloudrun-dist-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(path.join(dir, 'assets'), { recursive: true });
+  writeFileSync(
+    path.join(dir, 'index.html'),
+    `<!doctype html><html><head><title>O.L.I.V. — Omni Live Intelligence View</title></head><body><h2>O.L.I.V. <span class="title-accent">OMNI</span></h2>${' '.repeat(1200)}</body></html>`,
+    'utf8',
+  );
+  writeFileSync(
+    path.join(dir, 'assets', 'app-abc12345.js'),
+    `console.log("O.L.I.V. OMNI"); // ${'x'.repeat(1400)}\n`,
+    'utf8',
+  );
+  return dir;
+}
+
+test('cloudAuthGate timing-safe passcode check and HMAC-signed 90-day session cookie', () => {
+  const secret = 'sovereign-mallala-key-2026!';
+  assert.equal(verifyPasscodeTimingSafe(secret, secret), true);
+  assert.equal(verifyPasscodeTimingSafe('wrong', secret), false);
+  assert.equal(verifyPasscodeTimingSafe(`${secret}x`, secret), false);
+  assert.equal(verifyPasscodeTimingSafe('', secret), false);
+  assert.equal(verifyPasscodeTimingSafe(secret, ''), false);
+
+  const nowSec = 1_796_000_000;
+  const token = createSessionToken(secret, { nowSec });
+  assert.equal(verifySessionToken(token, secret, { nowSec }), true);
+  assert.equal(
+    verifySessionToken(token, secret, {
+      nowSec: nowSec + OLIV_SESSION_MAX_AGE_SECONDS - 1,
+    }),
+    true,
+  );
+  // Expired after 90 days
+  assert.equal(
+    verifySessionToken(token, secret, {
+      nowSec: nowSec + OLIV_SESSION_MAX_AGE_SECONDS + 1,
+    }),
+    false,
+  );
+  // Rotating OLIV_ACCESS_KEY invalidates existing tokens immediately
+  assert.equal(verifySessionToken(token, 'rotated-key', { nowSec }), false);
+  // Tampered signature rejected
+  const tampered = `${token.slice(0, -2)}00`;
+  assert.equal(
+    verifySessionToken(tampered === token ? `${token.slice(0, -2)}ff` : tampered, secret, { nowSec }),
+    false,
+  );
+
+  const setCookie = buildSessionSetCookieHeader(token);
+  assert.match(setCookie, new RegExp(`^${OLIV_SESSION_COOKIE_NAME}=`));
+  assert.ok(setCookie.includes('Path=/'));
+  assert.ok(setCookie.includes('HttpOnly'));
+  assert.ok(setCookie.includes('Secure'));
+  assert.ok(setCookie.includes('SameSite=Lax'));
+  assert.ok(setCookie.includes('Max-Age=7776000'));
+});
+
+test('Cloud Run .run.app admission requires verified OLIV_ACCESS_KEY session and stays locked down elsewhere', () => {
+  const runHost = 'oliv-sydney-77ab12-ts.a.run.app';
+  const accessKey = 'cloudrun-pass-420';
+  const cloudEnv = { K_SERVICE: 'oliv-omni', OLIV_ACCESS_KEY: accessKey };
+
+  // 1. Outside Cloud Run / without OLIV_ACCESS_KEY: .run.app is refused
+  assert.deepEqual(resolveAllowedHosts('.run.app'), ['localhost', '127.0.0.1']);
+  assert.equal(cloudRunOptionsFromEnv({}).cloudRun, false);
+  assert.equal(cloudRunOptionsFromEnv({ K_SERVICE: 'oliv-omni' }).cloudRun, false);
+  assert.equal(isCloudRunProxyEnabled({}), false);
+  assert.equal(isCloudRunProxyEnabled({ K_SERVICE: 'oliv-omni' }), false);
+
+  // 2. With K_SERVICE + OLIV_ACCESS_KEY: allowedHosts admits *.run.app only when cloudRun: true
+  assert.equal(cloudRunOptionsFromEnv(cloudEnv).cloudRun, true);
+  const runAllowed = resolveAllowedHosts('', cloudRunOptionsFromEnv(cloudEnv));
+  assert.equal(isAllowedHost(runHost, runAllowed), true);
+  assert.equal(isAllowedHost('run.app.evil.example', runAllowed), false);
+  assert.equal(isCloudRunHost(runHost), true);
+  assert.equal(isCloudRunHost('run.app'), false);
+
+  // 3. localRequestGate: unverified .run.app request is REFUSED even on Cloud Run
+  const proxiedBase = {
+    hostHeader: runHost,
+    protocol: 'http:',
+    origin: `https://${runHost}`,
+    secFetchSite: 'same-origin',
+    proxyHeaders: {
+      'x-forwarded-for': '203.0.113.44',
+      'x-forwarded-proto': 'https',
+      forwarded: 'for="203.0.113.44";proto=https',
+    },
+    env: cloudEnv,
+  };
+  assert.equal(admitSameSiteRequest(proxiedBase).ok, false);
+
+  // Verified session passes same-origin proxy admission
+  assert.equal(
+    admitSameSiteRequest({ ...proxiedBase, cloudRunSessionVerified: true }).ok,
+    true,
+  );
+  // Non-enumerable Symbol proof on proxyHeaders also passes (used by upstream same-site.js)
+  const stampedHeaders = { ...proxiedBase.proxyHeaders };
+  Object.defineProperty(stampedHeaders, CLOUD_RUN_AUTH_SYMBOL, {
+    value: true,
+    enumerable: false,
+  });
+  assert.equal(
+    admitSameSiteRequest({ ...proxiedBase, proxyHeaders: stampedHeaders }).ok,
+    true,
+  );
+
+  // Cross-origin, cross-site, or disallowed CDN header still REFUSED even with verified session
+  assert.equal(
+    admitSameSiteRequest({
+      ...proxiedBase,
+      cloudRunSessionVerified: true,
+      origin: 'https://evil.example',
+    }).ok,
+    false,
+  );
+  assert.equal(
+    admitSameSiteRequest({
+      ...proxiedBase,
+      cloudRunSessionVerified: true,
+      secFetchSite: 'cross-site',
+    }).ok,
+    false,
+  );
+  assert.equal(
+    admitSameSiteRequest({
+      ...proxiedBase,
+      cloudRunSessionVerified: true,
+      proxyHeaders: {
+        ...proxiedBase.proxyHeaders,
+        'cf-connecting-ip': '1.2.3.4',
+      },
+    }).ok,
+    false,
+  );
+
+  // 4. server/providers/gemini/request.js: admits .run.app with valid HMAC cookie, rejects without
+  const validToken = createSessionToken(accessKey);
+  const geminiReq = {
+    headers: {
+      host: runHost,
+      origin: `https://${runHost}`,
+      'sec-fetch-site': 'same-origin',
+      'x-forwarded-for': '203.0.113.44',
+      'x-forwarded-proto': 'https',
+      forwarded: 'for="203.0.113.44";proto=https',
+      cookie: `${OLIV_SESSION_COOKIE_NAME}=${validToken}`,
+    },
+    socket: { encrypted: false, remoteAddress: '169.254.1.1' },
+  };
+  assert.equal(isGeminiRequestOriginAllowed(geminiReq, '', '', cloudEnv), true);
+  // Missing cookie -> refused
+  assert.equal(
+    isGeminiRequestOriginAllowed(
+      { ...geminiReq, headers: { ...geminiReq.headers, cookie: '' } },
+      '',
+      '',
+      cloudEnv,
+    ),
+    false,
+  );
+  // Wrong/forged cookie -> refused
+  assert.equal(
+    isGeminiRequestOriginAllowed(
+      {
+        ...geminiReq,
+        headers: {
+          ...geminiReq.headers,
+          cookie: `${OLIV_SESSION_COOKIE_NAME}=v1.9999999999.aaaaaaaaaaaaaaaa.bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb`,
+        },
+      },
+      '',
+      '',
+      cloudEnv,
+    ),
+    false,
+  );
+  // Outside Cloud Run env -> refused even with cookie
+  assert.equal(isGeminiRequestOriginAllowed(geminiReq, '', '', {}), false);
+});
+
+test('cloudrunServer.mjs enforces fail-closed 503 when K_SERVICE is set without OLIV_ACCESS_KEY', async (t) => {
+  const distDir = makeTempDist(t);
+  const server = createCloudRunServer({
+    distDir,
+    env: () => ({ K_SERVICE: 'oliv-sydney' }),
+    includeProviders: false,
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const { port } = server.address();
+
+  // /healthz still returns 200 OK unauthenticated
+  const health = await sendRawHttp({ port, reqPath: '/healthz' });
+  assert.equal(health.status, 200);
+  const healthBody = JSON.parse(health.body);
+  assert.equal(healthBody.ok, true);
+  assert.equal(healthBody.authConfigured, false);
+
+  // /api/* fails closed with 503 JSON
+  const api = await sendRawHttp({ port, reqPath: '/api/oliv/capabilities' });
+  assert.equal(api.status, 503);
+  assert.match(JSON.parse(api.body).error, /OLIV_ACCESS_KEY/);
+
+  // Browser request gets 503 setup notice page
+  const page = await sendRawHttp({ port, reqPath: '/' });
+  assert.equal(page.status, 503);
+  assert.match(page.body, /O\.L\.I\.V\./);
+  assert.match(page.body, /OLIV_ACCESS_KEY/);
+});
+
+test('cloudrunServer.mjs full Cloud Run auth flow: healthz 200, unauth /api 401, login Set-Cookie, authed dist + /api admission', async (t) => {
+  const distDir = makeTempDist(t);
+  const accessKey = 'mallala-omni-passcode-99';
+  const geminiKey = 'fake-gemini-key-do-not-leak';
+  const runHost = 'oliv-prod-australia-southeast1.a.run.app';
+  const runtimeEnv = {
+    K_SERVICE: 'oliv-prod',
+    OLIV_ACCESS_KEY: accessKey,
+    GEMINI_API_KEY: geminiKey,
+  };
+
+  // Mirror process.env so upstream unmodified same-site.js / localRequestGate sees Cloud Run env
+  const saved = {
+    K_SERVICE: process.env.K_SERVICE,
+    OLIV_ACCESS_KEY: process.env.OLIV_ACCESS_KEY,
+    GEMINI_API_KEY: process.env.GEMINI_API_KEY,
+    OPENAI_API_KEY: process.env.OPENAI_API_KEY,
+  };
+  process.env.K_SERVICE = runtimeEnv.K_SERVICE;
+  process.env.OLIV_ACCESS_KEY = runtimeEnv.OLIV_ACCESS_KEY;
+  process.env.GEMINI_API_KEY = runtimeEnv.GEMINI_API_KEY;
+  delete process.env.OPENAI_API_KEY;
+  t.after(() => {
+    for (const [k, v] of Object.entries(saved)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  const nominatimStorageDir = mkdtempSync(
+    path.join(os.tmpdir(), 'oliv-cloudrun-nom-'),
+  );
+  t.after(() => rmSync(nominatimStorageDir, { recursive: true, force: true }));
+
+  const server = createCloudRunServer({
+    distDir,
+    env: () => runtimeEnv,
+    nominatimStorageDir,
+    layerCountWarmup: false,
+    includeProviders: true,
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((resolve) => server.close(resolve)));
+  const { port } = server.address();
+
+  // 1. Unauthenticated /healthz -> 200 OK JSON
+  const health = await sendRawHttp({ port, reqPath: '/healthz' });
+  assert.equal(health.status, 200);
+  assert.equal(JSON.parse(health.body).ok, true);
+  assert.equal(JSON.parse(health.body).authConfigured, true);
+
+  // 2. Unauthenticated /api/* -> immediate 401 Unauthorized JSON
+  for (const apiPath of [
+    '/api/oliv/capabilities',
+    '/api/gemini/chat',
+    '/api/flights',
+    '/api/does-not-exist',
+  ]) {
+    const res = await sendRawHttp({
+      port,
+      reqPath: apiPath,
+      headers: { host: runHost },
+    });
+    assert.equal(res.status, 401, apiPath);
+    assert.equal(JSON.parse(res.body).error, 'Unauthorized');
+  }
+
+  // 3. Unauthenticated browser request -> 401 dark O.L.I.V. OMNI passcode gate
+  const loginPage = await sendRawHttp({
+    port,
+    reqPath: '/',
+    headers: { host: runHost, accept: 'text/html' },
+  });
+  assert.equal(loginPage.status, 401);
+  assert.match(loginPage.body, /O\.L\.I\.V\./);
+  assert.match(loginPage.body, /OMNI/);
+  assert.match(loginPage.body, /action="\/oliv-auth"/);
+
+  // 4. Wrong passcode -> 401, no Set-Cookie
+  const badLogin = await sendRawHttp({
+    port,
+    method: 'POST',
+    reqPath: '/oliv-auth',
+    headers: {
+      host: runHost,
+      'content-type': 'application/x-www-form-urlencoded',
+      'sec-fetch-site': 'same-origin',
+    },
+    body: 'passcode=wrong-key',
+  });
+  assert.equal(badLogin.status, 401);
+  assert.equal(badLogin.headers['set-cookie'], undefined);
+
+  // 5. Valid passcode -> 303 redirect + 90-day HttpOnly Secure SameSite=Lax cookie
+  const goodLogin = await sendRawHttp({
+    port,
+    method: 'POST',
+    reqPath: '/oliv-auth',
+    headers: {
+      host: runHost,
+      'content-type': 'application/x-www-form-urlencoded',
+      'sec-fetch-site': 'same-origin',
+    },
+    body: `passcode=${encodeURIComponent(accessKey)}`,
+  });
+  assert.equal(goodLogin.status, 303);
+  assert.equal(goodLogin.headers.location, '/');
+  const setCookieHeader = Array.isArray(goodLogin.headers['set-cookie'])
+    ? goodLogin.headers['set-cookie'][0]
+    : goodLogin.headers['set-cookie'];
+  assert.ok(setCookieHeader, 'Set-Cookie returned on login');
+  assert.ok(setCookieHeader.includes('HttpOnly'));
+  assert.ok(setCookieHeader.includes('Secure'));
+  assert.ok(setCookieHeader.includes('SameSite=Lax'));
+  assert.ok(setCookieHeader.includes('Max-Age=7776000'));
+  const cookiePair = setCookieHeader.split(';', 1)[0];
+
+  const cloudRunHeaders = {
+    host: runHost,
+    origin: `https://${runHost}`,
+    'sec-fetch-site': 'same-origin',
+    'x-forwarded-for': '203.0.113.18',
+    'x-forwarded-proto': 'https',
+    forwarded: 'for="203.0.113.18";proto=https',
+    cookie: cookiePair,
+  };
+
+  // 6. Authenticated dist/index.html served compressed with security headers & Gemini default meta
+  const indexRes = await sendRawHttp({
+    port,
+    reqPath: '/',
+    headers: { ...cloudRunHeaders, 'accept-encoding': 'gzip' },
+  });
+  assert.equal(indexRes.status, 200);
+  assert.equal(indexRes.headers['content-encoding'], 'gzip');
+  assert.equal(indexRes.headers['x-frame-options'], 'DENY');
+  assert.ok(indexRes.headers['content-security-policy'].includes("default-src 'self'"));
+  assert.match(indexRes.body, /O\.L\.I\.V\./);
+  assert.match(indexRes.body, /name="oliv-default-provider" content="gemini"/);
+
+  // 7. Authenticated hashed static asset gets immutable caching & proper MIME
+  const assetRes = await sendRawHttp({
+    port,
+    reqPath: '/assets/app-abc12345.js',
+    headers: cloudRunHeaders,
+  });
+  assert.equal(assetRes.status, 200);
+  assert.match(assetRes.headers['content-type'], /application\/javascript/);
+  assert.match(assetRes.headers['cache-control'], /immutable/);
+
+  // 8. Authenticated manifest returns rebranded O.L.I.V. manifest
+  const manifestRes = await sendRawHttp({
+    port,
+    reqPath: '/oliv-manifest.webmanifest',
+    headers: cloudRunHeaders,
+  });
+  assert.equal(manifestRes.status, 200);
+  assert.equal(JSON.parse(manifestRes.body).short_name, 'O.L.I.V.');
+
+  // 9. Authenticated /api/oliv/capabilities passes same-site + Cloud Run proxy gate
+  const capsRes = await sendRawHttp({
+    port,
+    reqPath: '/api/oliv/capabilities',
+    headers: cloudRunHeaders,
+  });
+  assert.equal(capsRes.status, 200);
+  assert.equal(capsRes.body.includes(geminiKey), false);
+  assert.equal(capsRes.body.includes(accessKey), false);
+  assert.equal(JSON.parse(capsRes.body).defaultProvider, 'gemini');
+
+  // 10. Upstream preview API routes mounted (e.g. /api/overpass/status, /api/gemini/hud-summary/status, /api/does-not-exist)
+  const overpassStatus = await sendRawHttp({
+    port,
+    reqPath: '/api/overpass/status',
+    headers: cloudRunHeaders,
+  });
+  assert.equal(overpassStatus.status, 200);
+
+  const hudStatus = await sendRawHttp({
+    port,
+    reqPath: '/api/gemini/hud-summary/status',
+    headers: cloudRunHeaders,
+  });
+  assert.equal(hudStatus.status, 200);
+  assert.equal(JSON.parse(hudStatus.body).configured, true);
+
+  // Unknown API route returns 404 JSON
+  const unknownApi = await sendRawHttp({
+    port,
+    reqPath: '/api/does-not-exist',
+    headers: cloudRunHeaders,
+  });
+  assert.equal(unknownApi.status, 404);
+  assert.deepEqual(JSON.parse(unknownApi.body), { error: 'Unknown API route' });
+
+  // Dev-only /api/setup/status is NOT mounted in production
+  const setupRoute = await sendRawHttp({
+    port,
+    reqPath: '/api/setup/status',
+    headers: cloudRunHeaders,
+  });
+  assert.equal(setupRoute.status, 404);
+
+  // Foreign Host even with valid cookie is rejected with 403
+  const evilHost = await sendRawHttp({
+    port,
+    reqPath: '/api/oliv/capabilities',
+    headers: { ...cloudRunHeaders, host: 'evil.example' },
+  });
+  assert.equal(evilHost.status, 403);
+
+  // Path traversal blocked
+  const traversal = await sendRawHttp({
+    port,
+    reqPath: '/..%2fpackage.json',
+    headers: cloudRunHeaders,
+  });
+  assert.ok([400, 404].includes(traversal.status));
+});

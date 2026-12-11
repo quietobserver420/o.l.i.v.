@@ -15,6 +15,7 @@ const CODESPACES_HOST_SUFFIXES = Object.freeze([
   '.app.github.dev',
   '.github.dev',
 ]);
+const CLOUD_RUN_HOST_SUFFIX = '.run.app';
 const SAFE_CODESPACES_DOMAIN = /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/i;
 
 function normalizeCodespacesSuffix(domain) {
@@ -45,15 +46,38 @@ export function codespacesOptionsFromEnv(env = {}) {
 }
 
 /**
+ * Extract Google Cloud Run (`.run.app`) host-allowlist option from an
+ * environment object. Strictly disabled unless `OLIV_ACCESS_KEY` is configured
+ * alongside `K_SERVICE` (Cloud Run) or an explicit `.run.app` host entry.
+ *
+ * @param {Record<string, string|undefined>} [env]
+ * @returns {{ cloudRun: boolean }}
+ */
+export function cloudRunOptionsFromEnv(env = {}) {
+  const hasAccessKey = String(env?.OLIV_ACCESS_KEY ?? '').trim() !== '';
+  if (!hasAccessKey) return { cloudRun: false };
+  const isCloudRun = String(env?.K_SERVICE ?? '').trim() !== '';
+  const explicitRunApp = String(env?.GEV_ALLOWED_HOSTS ?? '')
+    .split(',')
+    .some((entry) => {
+      const host = entry.trim().toLowerCase();
+      return (
+        host === CLOUD_RUN_HOST_SUFFIX || host.endsWith(CLOUD_RUN_HOST_SUFFIX)
+      );
+    });
+  return { cloudRun: isCloudRun || explicitRunApp };
+}
+
+/**
  * Resolve Vite's allowedHosts setting from an optional comma-separated list.
  * Empty entries and arbitrary suffix/wildcard entries are ignored; repeated
  * names keep their first occurrence. Only explicit GitHub Codespaces
  * port-forwarding suffixes (`.app.github.dev`, `.github.dev`, or the
- * configured `GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN`) are admitted as
- * suffix entries when explicitly configured or when Codespaces mode is enabled.
+ * configured `GITHUB_CODESPACES_PORT_FORWARDING_DOMAIN`) or `.run.app` when
+ * explicitly enabled via `options.cloudRun` are admitted as suffix entries.
  *
  * @param {string|undefined|null} configuredHosts
- * @param {{ codespaces?: boolean, codespacesDomain?: string }} [options]
+ * @param {{ codespaces?: boolean, codespacesDomain?: string, cloudRun?: boolean }} [options]
  * @returns {string[]}
  */
 export function resolveAllowedHosts(configuredHosts, options = {}) {
@@ -61,6 +85,7 @@ export function resolveAllowedHosts(configuredHosts, options = {}) {
   const allowedSuffixes = new Set([
     ...CODESPACES_HOST_SUFFIXES,
     ...(customSuffix ? [customSuffix] : []),
+    ...(options?.cloudRun === true ? [CLOUD_RUN_HOST_SUFFIX] : []),
   ]);
   const hosts = String(configuredHosts ?? '')
     .split(',')
@@ -75,8 +100,15 @@ export function resolveAllowedHosts(configuredHosts, options = {}) {
     options?.codespaces === true || customSuffix
       ? [...CODESPACES_HOST_SUFFIXES, ...(customSuffix ? [customSuffix] : [])]
       : [];
+  const cloudRunAutoHosts =
+    options?.cloudRun === true ? [CLOUD_RUN_HOST_SUFFIX] : [];
   return [
-    ...new Set([...DEFAULT_ALLOWED_HOSTS, ...hosts, ...codespacesAutoHosts]),
+    ...new Set([
+      ...DEFAULT_ALLOWED_HOSTS,
+      ...hosts,
+      ...codespacesAutoHosts,
+      ...cloudRunAutoHosts,
+    ]),
   ];
 }
 

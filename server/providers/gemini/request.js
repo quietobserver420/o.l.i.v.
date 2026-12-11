@@ -1,11 +1,49 @@
+import { createHmac, timingSafeEqual } from 'node:crypto';
 import { readRequestBody } from '../common/request.js';
 import { sameSiteGateInput } from '../common/same-site.js';
-import { admitSameSiteRequest } from '../../../src/localRequestGate.mjs';
+import {
+  admitSameSiteRequest,
+  CLOUD_RUN_AUTH_SYMBOL,
+  isCloudRunHost,
+  isCloudRunProxyEnabled,
+} from '../../../src/localRequestGate.mjs';
 import {
   codespacesOptionsFromEnv,
   isAllowedHost,
   resolveAllowedHosts,
 } from '../../../build/allowedHosts.js';
+
+const OLIV_SESSION_COOKIE = 'oliv_session';
+const OLIV_SESSION_PATTERN =
+  /^v1\.(\d{10,13})\.([a-f0-9]{16,64})\.([a-f0-9]{64})$/;
+
+function hasValidOlivSessionCookie(cookieHeader, accessKey) {
+  const key = String(accessKey || '').trim();
+  if (!key || typeof cookieHeader !== 'string' || !cookieHeader) return false;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx === -1) continue;
+    if (part.slice(0, idx).trim() !== OLIV_SESSION_COOKIE) continue;
+    const value = part.slice(idx + 1).trim();
+    const match = OLIV_SESSION_PATTERN.exec(value);
+    if (!match) return false;
+    const expiresAtSec = Number(match[1]);
+    if (
+      !Number.isFinite(expiresAtSec) ||
+      expiresAtSec <= Math.floor(Date.now() / 1000)
+    ) {
+      return false;
+    }
+    const payload = `v1.${match[1]}.${match[2]}`;
+    const expected = createHmac('sha256', key)
+      .update(`oliv-session:${payload}`)
+      .digest();
+    const provided = Buffer.from(match[3], 'hex');
+    if (provided.length !== expected.length) return false;
+    return timingSafeEqual(provided, expected);
+  }
+  return false;
+}
 
 /** Use the app's Host and request policies, with a required browser Origin. */
 export function isGeminiRequestOriginAllowed(
@@ -28,9 +66,20 @@ export function isGeminiRequestOriginAllowed(
     configuredAllowedHosts !== undefined
       ? { ...env, GEV_ALLOWED_HOSTS: configuredAllowedHosts }
       : env;
+  const cloudRunSessionVerified =
+    isCloudRunHost(host) &&
+    isCloudRunProxyEnabled(effectiveEnv) &&
+    (Boolean(
+      req[CLOUD_RUN_AUTH_SYMBOL] || req.headers?.[CLOUD_RUN_AUTH_SYMBOL],
+    ) ||
+      hasValidOlivSessionCookie(
+        req.headers?.cookie,
+        effectiveEnv.OLIV_ACCESS_KEY,
+      ));
   if (
     !admitSameSiteRequest({
       ...sameSiteGateInput(req),
+      cloudRunSessionVerified,
       env: effectiveEnv,
     }).ok
   )
@@ -42,10 +91,10 @@ export function isGeminiRequestOriginAllowed(
     .toLowerCase();
   return isAllowedHost(
     host,
-    resolveAllowedHosts(
-      configuredAllowedHosts,
-      codespacesOptionsFromEnv(effectiveEnv),
-    ),
+    resolveAllowedHosts(configuredAllowedHosts, {
+      ...codespacesOptionsFromEnv(effectiveEnv),
+      cloudRun: cloudRunSessionVerified,
+    }),
     [boundHost],
   );
 }

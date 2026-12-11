@@ -213,6 +213,84 @@ function isTrustedCodespacesProxyRequest({
   return true;
 }
 
+export const CLOUD_RUN_AUTH_SYMBOL = Symbol.for('oliv.cloudAuthVerified');
+const CLOUD_RUN_SUFFIX = '.run.app';
+
+/**
+ * Whether Google Cloud Run reverse-proxy admission is enabled by environment
+ * (`OLIV_ACCESS_KEY` must be configured alongside `K_SERVICE` or an explicit
+ * `.run.app` entry in `GEV_ALLOWED_HOSTS`).
+ */
+export function isCloudRunProxyEnabled(env = {}) {
+  if (String(env?.OLIV_ACCESS_KEY || '').trim() === '') {
+    return false;
+  }
+  if (String(env?.K_SERVICE || '').trim() !== '') {
+    return true;
+  }
+  return String(env?.GEV_ALLOWED_HOSTS || '')
+    .split(',')
+    .some((entry) => {
+      const host = entry.trim().toLowerCase();
+      return host === CLOUD_RUN_SUFFIX || host.endsWith(CLOUD_RUN_SUFFIX);
+    });
+}
+
+/**
+ * Whether a Host header names a Google Cloud Run (`*.run.app`) service host.
+ */
+export function isCloudRunHost(hostHeader) {
+  const hostname = extractHostname(hostHeader);
+  if (!hostname) return false;
+  return (
+    hostname.endsWith(CLOUD_RUN_SUFFIX) &&
+    hostname.length > CLOUD_RUN_SUFFIX.length
+  );
+}
+
+function isTrustedCloudRunProxyRequest({
+  hostHeader,
+  proxyHeaders = {},
+  cloudRunSessionVerified = false,
+  env = {},
+}) {
+  const verified =
+    cloudRunSessionVerified === true ||
+    proxyHeaders?.[CLOUD_RUN_AUTH_SYMBOL] === true;
+  if (
+    !verified ||
+    !isCloudRunProxyEnabled(env) ||
+    !isCloudRunHost(hostHeader)
+  ) {
+    return false;
+  }
+  for (const name of PROXY_SIGNALS) {
+    if (
+      String(proxyHeaders[name] || '').trim() !== '' &&
+      !CODESPACES_ALLOWED_PROXY_HEADERS.has(name)
+    ) {
+      return false;
+    }
+  }
+  const forwardedProto = String(proxyHeaders['x-forwarded-proto'] || '')
+    .trim()
+    .toLowerCase();
+  if (
+    forwardedProto !== '' &&
+    forwardedProto !== 'http' &&
+    forwardedProto !== 'https'
+  ) {
+    return false;
+  }
+  const forwardedHost = String(proxyHeaders['x-forwarded-host'] || '').trim();
+  if (forwardedHost) {
+    const reqHost = extractHostname(hostHeader);
+    const fwdHost = extractHostname(forwardedHost);
+    if (!reqHost || !fwdHost || reqHost !== fwdHost) return false;
+  }
+  return true;
+}
+
 /**
  * Decide whether a request to a cost-bearing/log endpoint is same-site enough
  * to admit. Pure: no I/O, no globals.
@@ -221,9 +299,10 @@ function isTrustedCodespacesProxyRequest({
  *  1. any reverse-proxy / CDN signal header present (PROXY_SIGNALS) → 403,
  *     except that a request the caller marks `isTrustedProxy` may carry one
  *     X-Forwarded-For address and one X-Forwarded-Proto of http/https (the
- *     caller passes the scheme as `protocol`), or a request arriving over an
+ *     caller passes the scheme as `protocol`), a request arriving over an
  *     explicitly enabled GitHub Codespaces port-forwarding hostname with
- *     matching forwarded host;
+ *     matching forwarded host, or a `.run.app` Cloud Run request carrying an
+ *     in-process verified `OLIV_ACCESS_KEY` session cookie;
  *  2. `Sec-Fetch-Site` present and not `same-origin` / `none` → 403 (this is
  *     what blocks `<img src=...>` and cross-site navigation, which carry no
  *     Origin but do carry `Sec-Fetch-Site: cross-site`);
@@ -234,7 +313,7 @@ function isTrustedCodespacesProxyRequest({
  *  4. otherwise ok. Non-browser loopback tools and the LAN opt-in (which may
  *     carry neither `Origin` nor `Sec-Fetch-Site`) pass here.
  *
- * @param {{hostHeader?: string, protocol?: string, origin?: string, secFetchSite?: string, proxyHeaders?: Record<string,string>, isTrustedProxy?: boolean, env?: Record<string,string|undefined>}} req
+ * @param {{hostHeader?: string, protocol?: string, origin?: string, secFetchSite?: string, proxyHeaders?: Record<string,string>, isTrustedProxy?: boolean, cloudRunSessionVerified?: boolean, env?: Record<string,string|undefined>}} req
  * @returns {{ok: true} | {ok: false, status: 403, error: string}}
  */
 export function admitSameSiteRequest({
@@ -244,6 +323,7 @@ export function admitSameSiteRequest({
   secFetchSite,
   proxyHeaders = {},
   isTrustedProxy = false,
+  cloudRunSessionVerified = false,
   env,
 } = {}) {
   const runtimeEnv =
@@ -254,12 +334,21 @@ export function admitSameSiteRequest({
     proxyHeaders,
     env: runtimeEnv,
   });
+  const cloudRunProxy = isTrustedCloudRunProxyRequest({
+    hostHeader,
+    proxyHeaders,
+    cloudRunSessionVerified,
+    env: runtimeEnv,
+  });
 
   // (1) A request carrying reverse-proxy / CDN forwarding headers did not
   // originate on this machine. Only a proxy the caller marks trusted may
-  // forward one hop (or an explicitly enabled Codespaces tunnel).
+  // forward one hop (or an explicitly enabled Codespaces / verified Cloud Run
+  // session request).
   const proxyAllowed =
-    codespacesProxy || (isTrustedProxy && isSingleHopForwarding(proxyHeaders));
+    codespacesProxy ||
+    cloudRunProxy ||
+    (isTrustedProxy && isSingleHopForwarding(proxyHeaders));
   if (hasProxySignals(proxyHeaders) && !proxyAllowed) {
     return {
       ok: false,
@@ -290,11 +379,12 @@ export function admitSameSiteRequest({
         error: 'Opaque origins are not accepted',
       };
     }
-    const forwardedProto = codespacesProxy
-      ? String(proxyHeaders['x-forwarded-proto'] || '')
-          .trim()
-          .toLowerCase()
-      : '';
+    const forwardedProto =
+      codespacesProxy || cloudRunProxy
+        ? String(proxyHeaders['x-forwarded-proto'] || '')
+            .trim()
+            .toLowerCase()
+        : '';
     const effectiveProtocol = forwardedProto === 'https' ? 'https:' : protocol;
     const authority = requestAuthority(hostHeader, effectiveProtocol);
     let parsedOrigin;

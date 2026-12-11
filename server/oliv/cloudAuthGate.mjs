@@ -1,0 +1,637 @@
+/**
+ * Fail-closed Google Cloud Run passcode authentication gate and `/healthz`
+ * probe handler for O.L.I.V. OMNI.
+ *
+ * Security invariants:
+ *  - `GET`/`HEAD /healthz` is always unauthenticated and returns `200 OK` JSON
+ *    for Cloud Run startup and liveness probes.
+ *  - When `K_SERVICE` (Cloud Run) is set OR `OLIV_ACCESS_KEY` is non-empty,
+ *    every other route fails closed unless carrying a valid HMAC-SHA256 signed
+ *    `oliv_session` cookie verified via `crypto.timingSafeEqual`.
+ *  - When `K_SERVICE` is set WITHOUT `OLIV_ACCESS_KEY`, `/api/*` returns `503`
+ *    JSON and browser requests render a dark setup notice instructing the owner
+ *    to configure `OLIV_ACCESS_KEY`.
+ *  - Unauthenticated `/api/*` (and `/mcp`) requests immediately receive `401`
+ *    JSON with strict `API_CSP` and `Cache-Control: no-store`.
+ *  - Unauthenticated browser requests render a sleek dark `O.L.I.V. OMNI`
+ *    passcode login screen posting to `POST /oliv-auth`.
+ *  - Valid passcodes are verified using constant-time HMAC + `timingSafeEqual`
+ *    and mint a stateless 90-day (`Max-Age=7776000`) `HttpOnly; Secure;
+ *    SameSite=Lax` cookie signed with `OLIV_ACCESS_KEY`.
+ */
+
+import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import { CLOUD_RUN_AUTH_SYMBOL } from '../../src/localRequestGate.mjs';
+
+export const OLIV_SESSION_COOKIE_NAME = 'oliv_session';
+export const OLIV_SESSION_MAX_AGE_SECONDS = 7_776_000; // 90 days
+export const OLIV_CLOUD_AUTH_VERIFIED = CLOUD_RUN_AUTH_SYMBOL;
+
+const SESSION_TOKEN_PATTERN =
+  /^v1\.(\d{10,13})\.([a-f0-9]{16,64})\.([a-f0-9]{64})$/;
+const MAX_AUTH_BODY_BYTES = 4096;
+const API_CSP = "default-src 'none'; sandbox";
+const LOGIN_CSP = [
+  "default-src 'none'",
+  "style-src 'unsafe-inline'",
+  "form-action 'self'",
+  "base-uri 'self'",
+  "frame-ancestors 'none'",
+].join('; ');
+
+/** Whether a request targets an `/api` or `/mcp` endpoint. */
+export function isProtectedApiPath(url) {
+  const raw = String(url || '/');
+  const target = raw
+    .trim()
+    .split(/[?#]/, 1)[0]
+    .replace(/\\/g, '/')
+    .replace(/^[a-z][a-z0-9+.-]*:(?:\/\/[^/]*)?/i, '');
+  let parsed = '';
+  try {
+    parsed = new URL(raw, 'http://localhost').pathname;
+  } catch {
+    /* keep raw/target checks */
+  }
+  return [raw.split(/[?#]/, 1)[0], target, parsed].some((pathname) =>
+    /^\/(?:api|mcp)(?:$|[/.])/i.test(pathname),
+  );
+}
+
+/** Whether the process is running inside Google Cloud Run. */
+export function isCloudRunEnvironment(env = process.env) {
+  return String(env?.K_SERVICE || '').trim().length > 0;
+}
+
+/** Return the trimmed `OLIV_ACCESS_KEY`, or empty string when unset. */
+export function getConfiguredAccessKey(env = process.env) {
+  return String(env?.OLIV_ACCESS_KEY || '').trim();
+}
+
+/** Whether fail-closed auth enforcement is active. */
+export function isAuthGateEnabled(env = process.env) {
+  return isCloudRunEnvironment(env) || getConfiguredAccessKey(env).length > 0;
+}
+
+/**
+ * Constant-time passcode verification via fixed-size HMAC-SHA256 digests and
+ * `crypto.timingSafeEqual` so passcode length never leaks through timing.
+ */
+export function verifyPasscodeTimingSafe(candidate, expectedKey) {
+  const actual = String(candidate ?? '');
+  const expected = String(expectedKey ?? '').trim();
+  if (!actual || !expected) return false;
+  const actualDigest = createHmac('sha256', 'oliv-passcode-compare-v1')
+    .update(actual)
+    .digest();
+  const expectedDigest = createHmac('sha256', 'oliv-passcode-compare-v1')
+    .update(expected)
+    .digest();
+  return timingSafeEqual(actualDigest, expectedDigest);
+}
+
+/**
+ * Create a stateless HMAC-SHA256 signed session token valid for 90 days.
+ */
+export function createSessionToken(
+  accessKey,
+  {
+    nowSec = Math.floor(Date.now() / 1000),
+    maxAgeSec = OLIV_SESSION_MAX_AGE_SECONDS,
+    nonce,
+  } = {},
+) {
+  const key = String(accessKey || '').trim();
+  if (!key) {
+    throw new Error('Cannot create session token without OLIV_ACCESS_KEY');
+  }
+  const expiresAt = Math.floor(nowSec) + Math.floor(maxAgeSec);
+  const nonceHex = nonce || randomBytes(16).toString('hex');
+  const payload = `v1.${expiresAt}.${nonceHex}`;
+  const sigHex = createHmac('sha256', key)
+    .update(`oliv-session:${payload}`)
+    .digest('hex');
+  return `${payload}.${sigHex}`;
+}
+
+/**
+ * Verify an HMAC-SHA256 signed session token using `crypto.timingSafeEqual`.
+ */
+export function verifySessionToken(
+  token,
+  accessKey,
+  { nowSec = Math.floor(Date.now() / 1000) } = {},
+) {
+  const key = String(accessKey || '').trim();
+  if (!key || typeof token !== 'string') return false;
+  const match = SESSION_TOKEN_PATTERN.exec(token.trim());
+  if (!match) return false;
+  const expiresAt = Number(match[1]);
+  if (!Number.isFinite(expiresAt) || expiresAt <= nowSec) return false;
+  const payload = `v1.${match[1]}.${match[2]}`;
+  const expected = createHmac('sha256', key)
+    .update(`oliv-session:${payload}`)
+    .digest();
+  const provided = Buffer.from(match[3], 'hex');
+  if (provided.length !== expected.length) return false;
+  return timingSafeEqual(provided, expected);
+}
+
+/** Parse an HTTP `Cookie` header into a Map<string, string>. */
+export function parseCookieHeader(cookieHeader) {
+  const cookies = new Map();
+  if (typeof cookieHeader !== 'string' || !cookieHeader) return cookies;
+  for (const part of cookieHeader.split(';')) {
+    const idx = part.indexOf('=');
+    if (idx <= 0) continue;
+    const name = part.slice(0, idx).trim();
+    const value = part.slice(idx + 1).trim();
+    if (name && !cookies.has(name)) {
+      cookies.set(name, value);
+    }
+  }
+  return cookies;
+}
+
+/** Format the 90-day `Set-Cookie` header for a verified session token. */
+export function buildSessionSetCookieHeader(
+  token,
+  { maxAgeSec = OLIV_SESSION_MAX_AGE_SECONDS } = {},
+) {
+  return `${OLIV_SESSION_COOKIE_NAME}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${Math.floor(maxAgeSec)}`;
+}
+
+/**
+ * Stamp an unforgeable in-process verification Symbol onto `req` and
+ * non-enumerably onto `req.headers` so downstream upstream request gates
+ * (`same-site.js`, `localRequestGate.mjs`, `gemini/request.js`) can verify
+ * that `cloudAuthGate` cryptographically authenticated this request.
+ */
+export function markRequestCloudAuthVerified(req) {
+  if (!req || typeof req !== 'object') return;
+  req[OLIV_CLOUD_AUTH_VERIFIED] = true;
+  if (req.headers && typeof req.headers === 'object') {
+    Object.defineProperty(req.headers, OLIV_CLOUD_AUTH_VERIFIED, {
+      value: true,
+      enumerable: false,
+      configurable: true,
+      writable: true,
+    });
+  }
+}
+
+function escapeHtml(value) {
+  return String(value ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&#39;');
+}
+
+/**
+ * Render the dark tactical `O.L.I.V. OMNI` passcode login screen (or Cloud Run
+ * missing-key setup notice when `setupMissingKey` is true). Pure HTML + inline
+ * CSS with zero external dependencies so it renders cleanly under `script-src 'none'`.
+ */
+export function renderPasscodeLoginPage({
+  errorMessage = '',
+  setupMissingKey = false,
+} = {}) {
+  const heading = setupMissingKey
+    ? 'ACCESS KEY REQUIRED'
+    : 'SOVEREIGN ACCESS GATE';
+  const subtitle = setupMissingKey
+    ? 'Cloud Run fail-closed protection is active. Configure the OLIV_ACCESS_KEY environment variable or Secret Manager binding on this service to unlock O.L.I.V. OMNI.'
+    : 'Enter your O.L.I.V. access key to establish a 90-day encrypted session.';
+
+  const bodySection = setupMissingKey
+    ? `<div class="notice notice-warn" role="alert">
+        <strong>503 · OLIV_ACCESS_KEY not configured</strong>
+        <p>Set <code>OLIV_ACCESS_KEY</code> in Google Cloud Run (<code>gcloud run services update ... --set-secrets=OLIV_ACCESS_KEY=...</code>) and reload.</p>
+      </div>`
+    : `${
+        errorMessage
+          ? `<div class="notice notice-err" role="alert">${escapeHtml(errorMessage)}</div>`
+          : ''
+      }
+      <form method="POST" action="/oliv-auth" autocomplete="off">
+        <label class="field-label" for="oliv-passcode">ACCESS KEY</label>
+        <input
+          id="oliv-passcode"
+          name="passcode"
+          type="password"
+          required
+          autofocus
+          autocomplete="current-password"
+          placeholder="Enter passcode"
+        />
+        <button type="submit">UNLOCK O.L.I.V. OMNI</button>
+      </form>`;
+
+  return `<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1" />
+  <meta name="theme-color" content="#0a0a0f" />
+  <title>O.L.I.V. OMNI — Access Gate</title>
+  <style>
+    :root {
+      color-scheme: dark;
+      --bg: #07090f;
+      --panel: rgba(14, 19, 30, 0.92);
+      --border: rgba(56, 189, 248, 0.24);
+      --accent: #38bdf8;
+      --accent-strong: #0ea5e9;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --danger-bg: rgba(239, 68, 68, 0.14);
+      --danger-border: rgba(248, 113, 113, 0.45);
+      --warn-bg: rgba(245, 158, 11, 0.12);
+      --warn-border: rgba(251, 191, 36, 0.45);
+    }
+    * { box-sizing: border-box; }
+    html, body {
+      margin: 0;
+      min-height: 100%;
+      background:
+        radial-gradient(circle at 50% 20%, rgba(14, 165, 233, 0.14), transparent 52%),
+        linear-gradient(180deg, #05070c 0%, var(--bg) 100%);
+      color: var(--text);
+      font-family: ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      padding: 20px;
+    }
+    .gate-card {
+      width: 100%;
+      max-width: 420px;
+      background: var(--panel);
+      border: 1px solid var(--border);
+      border-radius: 14px;
+      padding: 32px 28px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65), 0 0 32px rgba(56, 189, 248, 0.08);
+    }
+    .brand {
+      display: flex;
+      align-items: baseline;
+      justify-content: center;
+      gap: 10px;
+      font-size: 22px;
+      font-weight: 700;
+      letter-spacing: 0.22em;
+      margin: 0 0 6px;
+    }
+    .brand .accent {
+      color: var(--accent);
+    }
+    .eyebrow {
+      text-align: center;
+      font-size: 11px;
+      letter-spacing: 0.18em;
+      color: var(--muted);
+      margin: 0 0 18px;
+    }
+    .subtitle {
+      font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      font-size: 13px;
+      line-height: 1.55;
+      color: var(--muted);
+      text-align: center;
+      margin: 0 0 22px;
+    }
+    .field-label {
+      display: block;
+      font-size: 11px;
+      letter-spacing: 0.14em;
+      color: var(--muted);
+      margin-bottom: 8px;
+    }
+    input[type="password"] {
+      width: 100%;
+      min-height: 46px;
+      padding: 12px 14px;
+      border-radius: 10px;
+      border: 1px solid rgba(148, 163, 184, 0.28);
+      background: rgba(5, 8, 15, 0.85);
+      color: var(--text);
+      font: inherit;
+      font-size: 15px;
+      outline: none;
+      margin-bottom: 14px;
+    }
+    input[type="password"]:focus {
+      border-color: var(--accent);
+      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16);
+    }
+    button[type="submit"] {
+      width: 100%;
+      min-height: 46px;
+      border: 0;
+      border-radius: 10px;
+      background: linear-gradient(135deg, var(--accent-strong), #0284c7);
+      color: #f8fafc;
+      font: inherit;
+      font-size: 13px;
+      font-weight: 600;
+      letter-spacing: 0.16em;
+      cursor: pointer;
+    }
+    button[type="submit"]:hover {
+      filter: brightness(1.08);
+    }
+    .notice {
+      border-radius: 10px;
+      padding: 12px 14px;
+      font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
+      font-size: 13px;
+      line-height: 1.5;
+      margin-bottom: 16px;
+    }
+    .notice-err {
+      background: var(--danger-bg);
+      border: 1px solid var(--danger-border);
+      color: #fecaca;
+    }
+    .notice-warn {
+      background: var(--warn-bg);
+      border: 1px solid var(--warn-border);
+      color: #fde68a;
+    }
+    .notice code {
+      font-family: ui-monospace, 'JetBrains Mono', monospace;
+      font-size: 12px;
+      background: rgba(0, 0, 0, 0.35);
+      padding: 2px 5px;
+      border-radius: 4px;
+    }
+    .notice p { margin: 8px 0 0; }
+  </style>
+</head>
+<body>
+  <main class="gate-card">
+    <h1 class="brand" translate="no">O.L.I.V. <span class="accent">OMNI</span></h1>
+    <p class="eyebrow">${escapeHtml(heading)}</p>
+    <p class="subtitle">${escapeHtml(subtitle)}</p>
+    ${bodySection}
+  </main>
+</body>
+</html>
+`;
+}
+
+function sendJson(res, statusCode, payload, extraHeaders = {}) {
+  if (res.destroyed || res.writableEnded) return;
+  res.writeHead(statusCode, {
+    'Content-Type': 'application/json; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Content-Security-Policy': API_CSP,
+    'X-Content-Type-Options': 'nosniff',
+    ...extraHeaders,
+  });
+  res.end(JSON.stringify(payload));
+}
+
+function sendHtml(res, statusCode, html, extraHeaders = {}) {
+  if (res.destroyed || res.writableEnded) return;
+  res.writeHead(statusCode, {
+    'Content-Type': 'text/html; charset=utf-8',
+    'Cache-Control': 'no-store',
+    'Content-Security-Policy': LOGIN_CSP,
+    'X-Frame-Options': 'DENY',
+    'X-Content-Type-Options': 'nosniff',
+    ...extraHeaders,
+  });
+  res.end(html);
+}
+
+function readAuthBody(req, maxBytes = MAX_AUTH_BODY_BYTES) {
+  return new Promise((resolve, reject) => {
+    const chunks = [];
+    let total = 0;
+    const onData = (chunk) => {
+      total += chunk.length;
+      if (total > maxBytes) {
+        req.off('data', onData);
+        req.off('end', onEnd);
+        req.off('error', onError);
+        reject(
+          Object.assign(new Error('Payload too large'), { code: 'TOO_LARGE' }),
+        );
+        return;
+      }
+      chunks.push(chunk);
+    };
+    const onEnd = () => resolve(Buffer.concat(chunks).toString('utf8'));
+    const onError = (error) => reject(error);
+    req.on('data', onData);
+    req.once('end', onEnd);
+    req.once('error', onError);
+  });
+}
+
+function extractSubmittedPasscode(rawBody, contentType = '') {
+  const type = String(contentType || '').toLowerCase();
+  if (type.includes('application/json')) {
+    try {
+      const parsed = JSON.parse(rawBody || '{}');
+      return String(parsed?.passcode ?? parsed?.key ?? parsed?.accessKey ?? '');
+    } catch {
+      return '';
+    }
+  }
+  const params = new URLSearchParams(rawBody || '');
+  return String(
+    params.get('passcode') ??
+      params.get('key') ??
+      params.get('accessKey') ??
+      '',
+  );
+}
+
+function prefersJson(req) {
+  const contentType = String(req.headers?.['content-type'] || '').toLowerCase();
+  if (contentType.includes('application/json')) return true;
+  const accept = String(req.headers?.accept || '').toLowerCase();
+  return accept.includes('application/json') && !accept.includes('text/html');
+}
+
+/**
+ * Create the fail-closed Cloud Run authentication gate + `/healthz` middleware.
+ *
+ * @param {{ env?: () => Record<string, string | undefined>, now?: () => number }} [options]
+ */
+export function createCloudAuthGateMiddleware({
+  env = () => process.env,
+  now = () => Date.now(),
+} = {}) {
+  return async (req, res, next) => {
+    const currentEnv = env();
+    const pathname = String(req.url || '/').split(/[?#]/, 1)[0];
+    const method = String(req.method || 'GET').toUpperCase();
+    const isCloudRun = isCloudRunEnvironment(currentEnv);
+    const accessKey = getConfiguredAccessKey(currentEnv);
+
+    // 1. Unauthenticated Cloud Run healthcheck always succeeds with 200 OK JSON.
+    if (pathname === '/healthz' && (method === 'GET' || method === 'HEAD')) {
+      const payload = {
+        ok: true,
+        service: 'o.l.i.v.',
+        mode: isCloudRun ? 'cloudrun' : 'standalone',
+        authEnabled: isCloudRun || accessKey.length > 0,
+        authConfigured: accessKey.length > 0,
+        timestamp: new Date(now()).toISOString(),
+      };
+      res.writeHead(200, {
+        'Content-Type': 'application/json; charset=utf-8',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end(method === 'HEAD' ? undefined : JSON.stringify(payload));
+      return;
+    }
+
+    // 2. Outside Cloud Run without OLIV_ACCESS_KEY: pass through cleanly.
+    if (!isCloudRun && !accessKey) {
+      next();
+      return;
+    }
+
+    // 3. Fail-closed on Cloud Run when OLIV_ACCESS_KEY is missing.
+    if (isCloudRun && !accessKey) {
+      if (isProtectedApiPath(req.url)) {
+        sendJson(res, 503, {
+          error:
+            'Service locked: set OLIV_ACCESS_KEY on this Cloud Run service to enable O.L.I.V. OMNI.',
+        });
+        return;
+      }
+      if (method === 'HEAD') {
+        res.writeHead(503, {
+          'Content-Type': 'text/html; charset=utf-8',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+        });
+        res.end();
+        return;
+      }
+      sendHtml(res, 503, renderPasscodeLoginPage({ setupMissingKey: true }));
+      return;
+    }
+
+    // 4. Handle passcode login submission at POST /oliv-auth.
+    if (pathname === '/oliv-auth') {
+      if (method === 'GET' || method === 'HEAD') {
+        const cookies = parseCookieHeader(req.headers?.cookie);
+        const nowSec = Math.floor(now() / 1000);
+        if (
+          verifySessionToken(cookies.get(OLIV_SESSION_COOKIE_NAME), accessKey, {
+            nowSec,
+          })
+        ) {
+          res.writeHead(303, { Location: '/', 'Cache-Control': 'no-store' });
+          res.end();
+          return;
+        }
+        sendHtml(res, 401, method === 'HEAD' ? '' : renderPasscodeLoginPage());
+        return;
+      }
+
+      if (method !== 'POST') {
+        sendJson(
+          res,
+          405,
+          { error: 'Method not allowed' },
+          { Allow: 'GET, POST' },
+        );
+        return;
+      }
+
+      const secFetchSite = String(req.headers?.['sec-fetch-site'] || '')
+        .trim()
+        .toLowerCase();
+      if (
+        secFetchSite &&
+        secFetchSite !== 'same-origin' &&
+        secFetchSite !== 'none'
+      ) {
+        sendJson(res, 403, { error: 'Cross-site auth requests are refused' });
+        return;
+      }
+
+      let rawBody = '';
+      try {
+        rawBody = await readAuthBody(req);
+      } catch (error) {
+        const status = error?.code === 'TOO_LARGE' ? 413 : 400;
+        sendJson(res, status, { error: 'Invalid auth payload' });
+        return;
+      }
+
+      const candidate = extractSubmittedPasscode(
+        rawBody,
+        req.headers?.['content-type'],
+      );
+      if (!verifyPasscodeTimingSafe(candidate, accessKey)) {
+        if (prefersJson(req)) {
+          sendJson(res, 401, { ok: false, error: 'Invalid access key' });
+          return;
+        }
+        sendHtml(
+          res,
+          401,
+          renderPasscodeLoginPage({
+            errorMessage: 'Invalid access key. Please try again.',
+          }),
+        );
+        return;
+      }
+
+      const nowSec = Math.floor(now() / 1000);
+      const token = createSessionToken(accessKey, { nowSec });
+      const setCookie = buildSessionSetCookieHeader(token);
+
+      if (prefersJson(req)) {
+        sendJson(res, 200, { ok: true }, { 'Set-Cookie': setCookie });
+        return;
+      }
+      res.writeHead(303, {
+        Location: '/',
+        'Set-Cookie': setCookie,
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+      });
+      res.end();
+      return;
+    }
+
+    // 5. Verify HMAC-signed session cookie on every protected route.
+    const cookies = parseCookieHeader(req.headers?.cookie);
+    const nowSec = Math.floor(now() / 1000);
+    const valid = verifySessionToken(
+      cookies.get(OLIV_SESSION_COOKIE_NAME),
+      accessKey,
+      { nowSec },
+    );
+
+    if (valid) {
+      markRequestCloudAuthVerified(req);
+      next();
+      return;
+    }
+
+    // 6. Unauthenticated API calls immediately return 401 JSON.
+    if (
+      isProtectedApiPath(req.url) ||
+      (method !== 'GET' && method !== 'HEAD')
+    ) {
+      sendJson(res, 401, { error: 'Unauthorized' });
+      return;
+    }
+
+    // 7. Unauthenticated browser GET/HEAD receives the dark passcode gate.
+    sendHtml(res, 401, method === 'HEAD' ? '' : renderPasscodeLoginPage());
+  };
+}
