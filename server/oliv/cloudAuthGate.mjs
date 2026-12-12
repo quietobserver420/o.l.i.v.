@@ -58,9 +58,12 @@ export function isProtectedApiPath(url) {
   );
 }
 
-/** Whether the process is running inside Google Cloud Run. */
+/** Whether the process is running inside Google Cloud Run (or fail-closed container mode). */
 export function isCloudRunEnvironment(env = process.env) {
-  return String(env?.K_SERVICE || '').trim().length > 0;
+  return (
+    String(env?.K_SERVICE || '').trim().length > 0 ||
+    String(env?.OLIV_REQUIRE_AUTH || '').trim() === '1'
+  );
 }
 
 /** Return the trimmed `OLIV_ACCESS_KEY`, or empty string when unset. */

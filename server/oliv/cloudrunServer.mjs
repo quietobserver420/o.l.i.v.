@@ -19,8 +19,15 @@
  *  6. Pre-compiled static `dist/` file server with compression & SPA fallback.
  */
 
-import { createReadStream, existsSync, readFileSync, statSync } from 'node:fs';
+import {
+  createReadStream,
+  existsSync,
+  mkdirSync,
+  readFileSync,
+  statSync,
+} from 'node:fs';
 import { createServer } from 'node:http';
+import { tmpdir } from 'node:os';
 import path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
@@ -44,6 +51,7 @@ import { googleTokenUnavailablePlugin } from '../standalone/google-token-unavail
 import { standaloneVoiceTools } from '../standalone/voiceTools.js';
 import {
   createCloudAuthGateMiddleware,
+  isCloudRunEnvironment,
   isProtectedApiPath,
   OLIV_CLOUD_AUTH_VERIFIED,
 } from './cloudAuthGate.mjs';
@@ -561,13 +569,38 @@ export function createCloudRunServer({
   // 5. O.L.I.V. Stage 1 server spine (resilient proxies + Gemini HUD + capabilities).
   olivServerPlugin({ env }).configurePreviewServer(serverShim);
 
+  // Ensure ephemeral /tmp runtime directories exist (Cloud Run mounts a fresh
+  // in-memory tmpfs on /tmp at container boot, backing /app/.gev-cache and
+  // /app/.gev-logs symlinks without touching /app).
+  const runtimeTempBase = tmpdir();
+  const ephemeralDirs = [
+    path.join(runtimeTempBase, 'oliv-cache'),
+    path.join(runtimeTempBase, 'oliv-logs'),
+    path.join(runtimeTempBase, 'oliv-nominatim'),
+  ];
+  for (const dir of ephemeralDirs) {
+    try {
+      mkdirSync(dir, { recursive: true });
+    } catch {
+      /* non-fatal: providers degrade to in-memory caches */
+    }
+  }
+
   // 6. 100% of upstream preview provider middlewares (excluding dev-only key-setup).
   if (includeProviders) {
+    const currentEnv = env();
+    const effectiveNominatimDir =
+      nominatimStorageDir ||
+      (isCloudRunEnvironment(currentEnv)
+        ? path.join(runtimeTempBase, 'oliv-nominatim')
+        : undefined);
     const tools = standaloneVoiceTools();
     const providerPlugins = localProviderPlugins({
       realtime: { tools },
       gemini: { tools },
-      ...(nominatimStorageDir ? { nominatimStorageDir } : {}),
+      ...(effectiveNominatimDir
+        ? { nominatimStorageDir: effectiveNominatimDir }
+        : {}),
       layerCountWarmup,
     });
     for (const plugin of providerPlugins) {
@@ -583,7 +616,7 @@ export function createCloudRunServer({
     googleTokenUnavailablePlugin().configurePreviewServer?.(serverShim);
     apiNotFoundPlugin().configurePreviewServer?.(serverShim);
     embedFramingPlugin({
-      ancestors: env().GEV_EMBED_FRAME_ANCESTORS || '',
+      ancestors: currentEnv.GEV_EMBED_FRAME_ANCESTORS || '',
     }).configurePreviewServer?.(serverShim);
   } else {
     apiNotFoundPlugin().configurePreviewServer?.(serverShim);
@@ -592,13 +625,22 @@ export function createCloudRunServer({
   return httpServer;
 }
 
+/** Resolve listening port for Cloud Run (`Number(PORT) || 8080`). */
+export function resolveListenPort(rawPort = process.env.PORT) {
+  const numeric = Number(rawPort);
+  if (Number.isInteger(numeric) && numeric >= 0 && numeric <= 65535) {
+    return numeric === 0 && rawPort === undefined ? 8080 : numeric || 8080;
+  }
+  return 8080;
+}
+
 /**
  * Start the production Cloud Run server bound to `0.0.0.0:${PORT:-8080}` with
  * graceful `SIGTERM`/`SIGINT` shutdown.
  */
 export function startCloudRunServer({
   host = process.env.HOST || '0.0.0.0',
-  port = Number.parseInt(process.env.PORT || '8080', 10) || 8080,
+  port = resolveListenPort(process.env.PORT),
   distDir = DEFAULT_DIST_DIR,
 } = {}) {
   const server = createCloudRunServer({ distDir });
@@ -606,7 +648,7 @@ export function startCloudRunServer({
     const mode = process.env.K_SERVICE ? 'cloudrun' : 'standalone';
     const authState = process.env.OLIV_ACCESS_KEY
       ? 'locked (OLIV_ACCESS_KEY)'
-      : process.env.K_SERVICE
+      : isCloudRunEnvironment(process.env)
         ? 'FAIL-CLOSED (OLIV_ACCESS_KEY missing)'
         : 'local-open';
     console.log(

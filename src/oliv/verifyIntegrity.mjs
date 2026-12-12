@@ -129,10 +129,11 @@ export function verifySovereignWiring(files = {}) {
   if (
     !dockerfile.includes('npm run build') ||
     !dockerfile.includes('src/oliv/verifyIntegrity.mjs') ||
-    !dockerfile.includes('server/oliv/cloudrunServer.mjs')
+    !dockerfile.includes('server/oliv/cloudrunServer.mjs') ||
+    !dockerfile.includes('/app/scripts ./scripts')
   ) {
     errors.push(
-      'Dockerfile.cloudrun must run npm run build, node src/oliv/verifyIntegrity.mjs, and start server/oliv/cloudrunServer.mjs',
+      'Dockerfile.cloudrun must run npm run build, node src/oliv/verifyIntegrity.mjs, copy /app/scripts into Stage 2, and start server/oliv/cloudrunServer.mjs',
     );
   } else {
     checks.push('wiring:Dockerfile.cloudrun');
@@ -172,10 +173,14 @@ export function verifyCompiledDist({
   indexHtml = null,
   manifestJson = null,
   chunks = {},
+  forbiddenSecrets = [],
 } = {}) {
   const errors = [];
   let brandHits = 0;
   let cartoHits = 0;
+  const secrets = forbiddenSecrets
+    .map((s) => String(s || '').trim())
+    .filter((s) => s.length >= 6);
 
   if (typeof indexHtml !== 'string' || indexHtml.trim().length === 0) {
     errors.push('Missing compiled dist/index.html (run npm run build first)');
@@ -198,6 +203,11 @@ export function verifyCompiledDist({
       VOLUNTEER_OSM_LITERAL_REGEX.test(indexHtml)
     ) {
       errors.push('dist/index.html contains volunteer OpenStreetMap tile URL');
+    }
+    for (const secret of secrets) {
+      if (indexHtml.includes(secret)) {
+        errors.push('dist/index.html leaked a server-only secret');
+      }
     }
   }
 
@@ -251,6 +261,11 @@ export function verifyCompiledDist({
       errors.push(
         `Compiled chunk ${chunkName} still references OpenStreetMapImageryProvider`,
       );
+    }
+    for (const secret of secrets) {
+      if (text.includes(secret)) {
+        errors.push(`Compiled chunk ${chunkName} leaked a server-only secret`);
+      }
     }
   }
 
@@ -355,6 +370,7 @@ export function verifyIntegrityOnDisk(repoRoot, { requireDist = true } = {}) {
   };
   if (requireDist) {
     const distDir = path.join(root, 'dist');
+    const envObj = typeof process === 'object' ? process.env : {};
     dist = verifyCompiledDist({
       indexHtml: readOptionalUtf8(fs, path.join(distDir, 'index.html')),
       manifestJson: readOptionalUtf8(
@@ -362,6 +378,7 @@ export function verifyIntegrityOnDisk(repoRoot, { requireDist = true } = {}) {
         path.join(distDir, 'oliv-manifest.webmanifest'),
       ),
       chunks: collectCompiledChunks(fs, path, distDir),
+      forbiddenSecrets: [envObj.GEMINI_API_KEY, envObj.OLIV_ACCESS_KEY],
     });
   }
 

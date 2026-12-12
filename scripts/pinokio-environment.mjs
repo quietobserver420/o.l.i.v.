@@ -108,7 +108,19 @@ export function ensurePinokioSharingBoundary(filepath = DEFAULT_ENVIRONMENT_FILE
 
   const encoded = Buffer.from(source, 'utf8');
   if (!original || !original.equals(encoded)) {
-    writeFileSync(filepath, source, { mode: 0o600 });
+    if (existsSync(path.dirname(filepath))) {
+      try {
+        writeFileSync(filepath, source, { mode: 0o600 });
+      } catch (error) {
+        if (
+          error?.code !== 'ENOENT' &&
+          error?.code !== 'EACCES' &&
+          error?.code !== 'EROFS'
+        ) {
+          throw error;
+        }
+      }
+    }
   }
   return configured;
 }

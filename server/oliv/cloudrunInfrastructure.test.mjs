@@ -26,7 +26,8 @@ import {
   verifyPasscodeTimingSafe,
   verifySessionToken,
 } from './cloudAuthGate.mjs';
-import { createCloudRunServer } from './cloudrunServer.mjs';
+import { ensurePinokioSharingBoundary } from '../../scripts/pinokio-environment.mjs';
+import { createCloudRunServer, resolveListenPort } from './cloudrunServer.mjs';
 
 function sendRawHttp({
   port,
@@ -504,4 +505,112 @@ test('cloudrunServer.mjs full Cloud Run auth flow: healthz 200, unauth /api 401,
     headers: cloudRunHeaders,
   });
   assert.ok([400, 404].includes(traversal.status));
+});
+
+test('Pinokio sharing boundary does not throw ENOENT when /app/pinokio directory does not exist', () => {
+  const missingPath = path.join(
+    os.tmpdir(),
+    `oliv-nonexistent-pinokio-${Date.now()}`,
+    'pinokio',
+    'ENVIRONMENT',
+  );
+  const result = ensurePinokioSharingBoundary(missingPath);
+  assert.equal(result.PINOKIO_SHARE_CLOUDFLARE, 'false');
+  assert.equal(result.PINOKIO_SHARE_LOCAL, 'false');
+});
+
+test('Cloud Run stateless HMAC session survives scale-to-zero restart, OLIV_REQUIRE_AUTH=1 fails closed, and AQ. GEMINI_API_KEY never leaks', async (t) => {
+  assert.equal(resolveListenPort(undefined), 8080);
+  assert.equal(resolveListenPort(''), 8080);
+  assert.equal(resolveListenPort('invalid'), 8080);
+  assert.equal(resolveListenPort('8080'), 8080);
+  assert.equal(resolveListenPort('9090'), 9090);
+
+  const distDir = makeTempDist(t);
+
+  // 1. OLIV_REQUIRE_AUTH=1 without OLIV_ACCESS_KEY (even without K_SERVICE) fails closed with 503
+  {
+    const lockedSrv = createCloudRunServer({
+      distDir,
+      env: () => ({ OLIV_REQUIRE_AUTH: '1' }),
+      includeProviders: false,
+    });
+    lockedSrv.listen(0, '127.0.0.1');
+    await once(lockedSrv, 'listening');
+    const port = lockedSrv.address().port;
+    const res = await sendRawHttp({ port, reqPath: '/api/oliv/capabilities' });
+    assert.equal(res.status, 503);
+    await new Promise((r) => lockedSrv.close(r));
+  }
+
+  // 2. Stateless HMAC session issued on Instance A survives full shutdown and cold boot on Instance B
+  const accessKey = 'stateless-scale-to-zero-key';
+  const aqGeminiKey = 'AQ.Ab8RN6DummyServerOnlyGeminiKeyValue999';
+  const envA = {
+    OLIV_REQUIRE_AUTH: '1',
+    OLIV_ACCESS_KEY: accessKey,
+    GEMINI_API_KEY: aqGeminiKey,
+  };
+
+  const serverA = createCloudRunServer({
+    distDir,
+    env: () => envA,
+    includeProviders: false,
+  });
+  serverA.listen(0, '127.0.0.1');
+  await once(serverA, 'listening');
+  const portA = serverA.address().port;
+
+  const login = await sendRawHttp({
+    port: portA,
+    method: 'POST',
+    reqPath: '/oliv-auth',
+    headers: {
+      'content-type': 'application/json',
+      'sec-fetch-site': 'same-origin',
+    },
+    body: JSON.stringify({ passcode: accessKey }),
+  });
+  assert.equal(login.status, 200);
+  const rawSetCookie = Array.isArray(login.headers['set-cookie'])
+    ? login.headers['set-cookie'][0]
+    : login.headers['set-cookie'];
+  const cookiePair = rawSetCookie.split(';', 1)[0];
+
+  // Simulate Cloud Run scaling down to 0 instances
+  await new Promise((r) => serverA.close(r));
+
+  // Simulate brand-new cold instance B booting with same OLIV_ACCESS_KEY + AQ. GEMINI_API_KEY
+  const serverB = createCloudRunServer({
+    distDir,
+    env: () => ({ ...envA }),
+    includeProviders: false,
+  });
+  serverB.listen(0, '127.0.0.1');
+  await once(serverB, 'listening');
+  t.after(() => new Promise((r) => serverB.close(r)));
+  const portB = serverB.address().port;
+
+  const pageB = await sendRawHttp({
+    port: portB,
+    reqPath: '/',
+    headers: { cookie: cookiePair },
+  });
+  assert.equal(pageB.status, 200);
+  assert.equal(pageB.body.includes(aqGeminiKey), false);
+  assert.equal(pageB.body.includes(accessKey), false);
+  assert.match(pageB.body, /name="oliv-default-provider" content="gemini"/);
+
+  const capsB = await sendRawHttp({
+    port: portB,
+    reqPath: '/api/oliv/capabilities',
+    headers: { cookie: cookiePair },
+  });
+  assert.equal(capsB.status, 200);
+  assert.equal(capsB.body.includes(aqGeminiKey), false);
+  assert.equal(capsB.body.includes(accessKey), false);
+  assert.deepEqual(JSON.parse(capsB.body).providers, {
+    gemini: true,
+    openai: false,
+  });
 });
