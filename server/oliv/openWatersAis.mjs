@@ -21,17 +21,18 @@ import {
   coalesceProxyRequest,
   readResponseJsonCapped,
 } from '../providers/common/http.js';
+import { isCloudRunEnvironment } from './cloudAuthGate.mjs';
 import { createUpstashCache, sanitizeEnvSecret } from './upstashCache.mjs';
 
 export const OPENWATERS_API_BASE = 'https://ais.openwaters.io';
 export const OPENWATERS_VESSELS_URL = `${OPENWATERS_API_BASE}/v1/vessels`;
 export const OPENWATERS_WS_KEYLESS_URL = 'wss://ais.openwaters.io/v1/stream';
 export const OPENWATERS_WS_TOKEN_URL = 'wss://ais.openwaters.io/v0/stream';
-export const OPENWATERS_SOURCE_LABEL = 'Open Waters AIS';
+export const OPENWATERS_SOURCE_LABEL = 'Open Waters AIS · 18° regional window';
 export const OPENWATERS_ATTRIBUTION =
   'AIS vessel data by Open Waters (openwaters.io)';
 export const OPENWATERS_USER_AGENT =
-  'OLIV/3.2 (https://github.com/quietobserver420/o.l.i.v.)';
+  'OLIV-Omni/3.3 (+https://oliv-omni-950765575257.australia-southeast1.run.app)';
 
 const DEFAULT_CACHE_MS = 20_000;
 const DEFAULT_MIN_INTERVAL_MS = 1_000;
@@ -42,17 +43,20 @@ const MAX_CACHE_ENTRIES = 64;
 const MAX_TRACK_VESSELS = 12_000;
 const MAX_TRACK_SAMPLES = 60;
 const TRACK_RETENTION_SEC = 1_800;
+const STREAM_VESSEL_TTL_MS = 20 * 60_000;
+const STREAM_IDLE_CLOSE_MS = 5 * 60_000;
+const MAX_STREAM_VESSELS = 8_000;
 const DEFAULT_MAX_ROWS = 12_000;
-const MAX_BBOX_SPAN_DEG = 45;
+export const MAX_BBOX_SPAN_DEG = 18;
 const MIN_BBOX_SPAN_DEG = 1.5;
 
-// Default multi-corridor regional bboxes when a client requests `/api/vessels`
-// without viewport coordinates (starts with Australia / Oceania + major sea lanes).
+// Default 18°x18° South Australian / southern Australian coastal shipping lanes
+// bbox (Great Australian Bight, Spencer Gulf, Port Adelaide, Kangaroo Island,
+// Portland, Bass Strait) used when viewing full Oceania from orbit or when no
+// viewport coordinates are supplied.
+export const OPENWATERS_SA_DEFAULT_BBOX = Object.freeze([-44, 129, -26, 147]);
 export const OPENWATERS_DEFAULT_BBOXES = Object.freeze([
-  [-42, 112, -10, 158], // Australia / South Australia / Tasman
-  [-8, 96, 36, 142], // Malacca / Singapore / East Asia
-  [30, -12, 62, 36], // Europe / Mediterranean / North Sea
-  [18, -128, 52, -55], // North America Atlantic & Pacific
+  OPENWATERS_SA_DEFAULT_BBOX,
 ]);
 
 function finiteNum(value) {
@@ -472,10 +476,109 @@ export function normalizeOpenWatersTrackPayload(payload) {
 }
 
 /**
+ * Clamp any `[minLat, minLon, maxLat, maxLon]` bounding box strictly to
+ * `<= 18° × 18°` (safely inside Open Waters' `20° × 20°` limit) centered on
+ * the box's midpoint, splitting across the antimeridian when needed.
+ */
+export function clampOpenWatersBbox(minLat, minLon, maxLat, maxLon) {
+  const halfMax = MAX_BBOX_SPAN_DEG / 2;
+  const halfMin = MIN_BBOX_SPAN_DEG / 2;
+  const centerLat = Math.max(-85, Math.min(85, (minLat + maxLat) / 2));
+  const centerLon = Math.max(-180, Math.min(180, (minLon + maxLon) / 2));
+  const latHalf = Math.max(
+    halfMin,
+    Math.min(halfMax, Math.abs(maxLat - minLat) / 2),
+  );
+  const lonHalf = Math.max(
+    halfMin,
+    Math.min(halfMax, Math.abs(maxLon - minLon) / 2),
+  );
+  const clampedMinLat = Number(Math.max(-85, centerLat - latHalf).toFixed(2));
+  const clampedMaxLat = Number(
+    Math.min(
+      85,
+      Math.min(centerLat + latHalf, clampedMinLat + MAX_BBOX_SPAN_DEG),
+    ).toFixed(2),
+  );
+  const rawMinLon = centerLon - lonHalf;
+  const rawMaxLon = Math.min(
+    centerLon + lonHalf,
+    rawMinLon + MAX_BBOX_SPAN_DEG,
+  );
+
+  if (rawMinLon < -180) {
+    return [
+      [clampedMinLat, Number((rawMinLon + 360).toFixed(2)), clampedMaxLat, 180],
+      [
+        clampedMinLat,
+        -180,
+        clampedMaxLat,
+        Number(Math.min(180, rawMaxLon).toFixed(2)),
+      ],
+    ];
+  }
+  if (rawMaxLon > 180) {
+    return [
+      [
+        clampedMinLat,
+        Number(Math.max(-180, rawMinLon).toFixed(2)),
+        clampedMaxLat,
+        180,
+      ],
+      [
+        clampedMinLat,
+        -180,
+        clampedMaxLat,
+        Number((rawMaxLon - 360).toFixed(2)),
+      ],
+    ];
+  }
+  return [
+    [
+      clampedMinLat,
+      Number(rawMinLon.toFixed(2)),
+      clampedMaxLat,
+      Number(rawMaxLon.toFixed(2)),
+    ],
+  ];
+}
+
+function isPointInBboxes(lat, lon, bboxes) {
+  for (const [minLat, minLon, maxLat, maxLon] of bboxes) {
+    if (lat >= minLat && lat <= maxLat && lon >= minLon && lon <= maxLon) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
  * Compute one or two rounded Open Waters `[minLat, minLon, maxLat, maxLon]`
- * bounding boxes from viewport query params (`lat`, `lon`, `radius_km`).
+ * bounding boxes strictly clamped to `<= 18° × 18°` from viewport query params
+ * (`bbox`, `lat`, `lon`, `radius_km`). Defaults to the 18°×18° South Australian
+ * / southern Australian coastal shipping lanes window when viewing full Oceania
+ * from orbit or when no coordinates are supplied.
  */
 export function resolveOpenWatersBboxes(searchParams) {
+  const rawBbox = searchParams?.get?.('bbox');
+  if (typeof rawBbox === 'string' && rawBbox.trim()) {
+    const parts = rawBbox.split(',').map((v) => finiteNum(v));
+    if (parts.length === 4 && parts.every((v) => v !== null)) {
+      const bboxes = clampOpenWatersBbox(
+        Math.min(parts[0], parts[2]),
+        Math.min(parts[1], parts[3]),
+        Math.max(parts[0], parts[2]),
+        Math.max(parts[1], parts[3]),
+      );
+      return {
+        bboxes,
+        cacheKey: bboxes.map((b) => b.join(',')).join('|'),
+        scope: 'configured-region',
+        clamped: true,
+      };
+    }
+  }
+
   const lat = finiteNum(searchParams?.get?.('lat'));
   const lon = finiteNum(searchParams?.get?.('lon'));
   if (
@@ -486,64 +589,75 @@ export function resolveOpenWatersBboxes(searchParams) {
   ) {
     return {
       bboxes: OPENWATERS_DEFAULT_BBOXES,
-      cacheKey: 'global-corridors',
+      cacheKey: 'sa-coastal-18deg',
       scope: 'configured-region',
+      clamped: true,
     };
   }
 
-  const radiusKm = Math.max(
-    50,
-    Math.min(3_500, finiteNum(searchParams?.get?.('radius_km')) ?? 600),
-  );
+  const rawRadiusKm = finiteNum(searchParams?.get?.('radius_km'));
+  // Viewing full continental Australia / Oceania from orbital altitude: anchor
+  // the 18°×18° regional window over South Australian / southern Australian
+  // coastal shipping lanes instead of inland desert.
+  if (
+    rawRadiusKm !== null &&
+    rawRadiusKm >= 2_200 &&
+    lat >= -33 &&
+    lat <= -12 &&
+    lon >= 118 &&
+    lon <= 148
+  ) {
+    return {
+      bboxes: OPENWATERS_DEFAULT_BBOXES,
+      cacheKey: 'sa-coastal-18deg',
+      scope: 'configured-region',
+      clamped: true,
+    };
+  }
+
+  const radiusKm = Math.max(50, Math.min(3_500, rawRadiusKm ?? 600));
+  const halfMax = MAX_BBOX_SPAN_DEG / 2;
   const latHalf = Math.max(
     MIN_BBOX_SPAN_DEG / 2,
-    Math.min(MAX_BBOX_SPAN_DEG / 2, radiusKm / 111.32),
+    Math.min(halfMax, radiusKm / 111.32),
   );
   const cosLat = Math.max(0.2, Math.cos((lat * Math.PI) / 180));
   const lonHalf = Math.max(
     MIN_BBOX_SPAN_DEG / 2,
-    Math.min(MAX_BBOX_SPAN_DEG / 2, radiusKm / (111.32 * cosLat)),
+    Math.min(halfMax, radiusKm / (111.32 * cosLat)),
   );
 
-  // Quantize to 0.5° grid so small pans hit the 20s server cache.
+  // Quantize to 0.5° grid for high 20s cache reuse while strictly capping
+  // half-spans at 9° so final width/height NEVER exceeds 18° × 18°.
   const qLat = Math.round(lat * 2) / 2;
   const qLon = Math.round(lon * 2) / 2;
-  const qLatHalf = Math.max(0.5, Math.round(latHalf * 2) / 2);
-  const qLonHalf = Math.max(0.5, Math.round(lonHalf * 2) / 2);
+  const qLatHalf = Math.min(
+    halfMax,
+    Math.max(0.5, Math.round(latHalf * 2) / 2),
+  );
+  const qLonHalf = Math.min(
+    halfMax,
+    Math.max(0.5, Math.round(lonHalf * 2) / 2),
+  );
 
-  const minLat = Math.max(-85, Number((qLat - qLatHalf).toFixed(2)));
-  const maxLat = Math.min(85, Number((qLat + qLatHalf).toFixed(2)));
-  const rawMinLon = qLon - qLonHalf;
-  const rawMaxLon = qLon + qLonHalf;
-
-  let bboxes;
-  if (rawMinLon < -180) {
-    bboxes = [
-      [minLat, Number((rawMinLon + 360).toFixed(2)), maxLat, 180],
-      [minLat, -180, maxLat, Number(Math.min(180, rawMaxLon).toFixed(2))],
-    ];
-  } else if (rawMaxLon > 180) {
-    bboxes = [
-      [minLat, Number(Math.max(-180, rawMinLon).toFixed(2)), maxLat, 180],
-      [minLat, -180, maxLat, Number((rawMaxLon - 360).toFixed(2))],
-    ];
-  } else {
-    bboxes = [
-      [
-        minLat,
-        Number(rawMinLon.toFixed(2)),
-        maxLat,
-        Number(rawMaxLon.toFixed(2)),
-      ],
-    ];
-  }
-
+  const bboxes = clampOpenWatersBbox(
+    qLat - qLatHalf,
+    qLon - qLonHalf,
+    qLat + qLatHalf,
+    qLon + qLonHalf,
+  );
   const cacheKey = bboxes.map((b) => b.join(',')).join('|');
-  return { bboxes, cacheKey, scope: 'configured-region' };
+  return {
+    bboxes,
+    cacheKey,
+    scope: 'configured-region',
+    clamped:
+      radiusKm / 111.32 > halfMax || radiusKm / (111.32 * cosLat) > halfMax,
+  };
 }
 
 /**
- * Build the Open Waters `/v1/vessels` URL with repeatable `bbox` params.
+ * Build the Open Waters `/v1/vessels` URL with repeatable clamped `bbox` params.
  */
 export function buildOpenWatersVesselsUrl(
   bboxes,
@@ -560,8 +674,12 @@ export function buildOpenWatersVesselsUrl(
 }
 
 /**
- * Optional WebSocket stream client for Open Waters AIS (`wss://ais.openwaters.io/v1/stream`
- * keyless or `wss://ais.openwaters.io/v0/stream` when `OPENWATERS_API_KEY` is set).
+ * Live WebSocket stream client for Open Waters AIS:
+ *  - When `OPENWATERS_API_KEY` is configured: connects to
+ *    `wss://ais.openwaters.io/v0/stream` (sending `{ APIKey, BoundingBoxes }`
+ *    with strictly clamped `<= 18° × 18°` bounds + compliant `User-Agent`).
+ *  - When keyless (no `OPENWATERS_API_KEY`): connects to
+ *    `wss://ais.openwaters.io/v1/stream` with compliant `User-Agent`.
  */
 export function createOpenWatersStreamClient({
   env = () => process.env,
@@ -572,17 +690,48 @@ export function createOpenWatersStreamClient({
 } = {}) {
   let socket = null;
   let closed = false;
+  let activeUseV0 = false;
+  let activeToken = '';
+  let currentBboxes = bboxes.flatMap(([s, w, n, e]) =>
+    clampOpenWatersBbox(s, w, n, e),
+  );
+
+  const sendSubscribe = () => {
+    if (!socket || socket.readyState !== 1) return;
+    const payload = activeUseV0
+      ? {
+          APIKey: activeToken,
+          BoundingBoxes: currentBboxes.map(
+            ([minLat, minLon, maxLat, maxLon]) => [
+              [minLat, minLon],
+              [maxLat, maxLon],
+            ],
+          ),
+        }
+      : {
+          type: 'subscribe',
+          bbox: currentBboxes,
+          snapshot: true,
+        };
+    try {
+      socket.send(JSON.stringify(payload));
+    } catch {
+      /* ignore send errors on closing sockets */
+    }
+  };
 
   const start = () => {
-    if (closed || socket || typeof webSocketImpl !== 'function') return null;
-    const token = sanitizeEnvSecret(env()?.OPENWATERS_API_KEY);
-    const useV0 = Boolean(
-      token &&
-      String(env()?.OLIV_OPENWATERS_WS_MODE || '')
-        .trim()
-        .toLowerCase() === 'v0',
-    );
-    const wsUrl = useV0 ? OPENWATERS_WS_TOKEN_URL : OPENWATERS_WS_KEYLESS_URL;
+    if (closed || socket || typeof webSocketImpl !== 'function') return socket;
+    const currentEnv = env() || {};
+    const token = sanitizeEnvSecret(currentEnv.OPENWATERS_API_KEY);
+    const modeOverride = String(currentEnv.OLIV_OPENWATERS_WS_MODE || '')
+      .trim()
+      .toLowerCase();
+    activeToken = token;
+    activeUseV0 = Boolean(token) && modeOverride !== 'v1';
+    const wsUrl = activeUseV0
+      ? OPENWATERS_WS_TOKEN_URL
+      : OPENWATERS_WS_KEYLESS_URL;
 
     try {
       const wsOptions = token
@@ -603,28 +752,6 @@ export function createOpenWatersStreamClient({
       }
     }
 
-    const sendSubscribe = () => {
-      if (!socket || socket.readyState !== 1) return;
-      const payload = useV0
-        ? {
-            APIKey: token,
-            BoundingBoxes: bboxes.map(([minLat, minLon, maxLat, maxLon]) => [
-              [minLat, minLon],
-              [maxLat, maxLon],
-            ]),
-          }
-        : {
-            type: 'subscribe',
-            bbox: bboxes,
-            snapshot: true,
-          };
-      try {
-        socket.send(JSON.stringify(payload));
-      } catch {
-        /* ignore send errors on closing sockets */
-      }
-    };
-
     const handleMessage = (event) => {
       try {
         const raw =
@@ -635,7 +762,7 @@ export function createOpenWatersStreamClient({
               : String(event?.data ?? '');
         if (!raw) return;
         const parsed = JSON.parse(raw);
-        if (parsed?.type === 'welcome' && !useV0) {
+        if (parsed?.type === 'welcome' && !activeUseV0) {
           sendSubscribe();
           return;
         }
@@ -652,14 +779,14 @@ export function createOpenWatersStreamClient({
 
     if (typeof socket.addEventListener === 'function') {
       socket.addEventListener('open', () => {
-        if (useV0) sendSubscribe();
+        if (activeUseV0) sendSubscribe();
       });
       socket.addEventListener('message', handleMessage);
       socket.addEventListener('close', handleClose);
       socket.addEventListener('error', handleClose);
     } else if (typeof socket.on === 'function') {
       socket.on('open', () => {
-        if (useV0) sendSubscribe();
+        if (activeUseV0) sendSubscribe();
       });
       socket.on('message', (data) => handleMessage({ data }));
       socket.on('close', handleClose);
@@ -667,6 +794,22 @@ export function createOpenWatersStreamClient({
     }
 
     return socket;
+  };
+
+  const updateBboxes = (nextBboxes) => {
+    if (!Array.isArray(nextBboxes) || nextBboxes.length === 0) return;
+    const clamped = nextBboxes.flatMap(([s, w, n, e]) =>
+      clampOpenWatersBbox(s, w, n, e),
+    );
+    const prevKey = currentBboxes.map((b) => b.join(',')).join('|');
+    const nextKey = clamped.map((b) => b.join(',')).join('|');
+    if (prevKey === nextKey && socket) return;
+    currentBboxes = clamped;
+    if (socket && socket.readyState === 1) {
+      sendSubscribe();
+    } else if (!closed && !socket) {
+      start();
+    }
   };
 
   const stop = () => {
@@ -679,7 +822,7 @@ export function createOpenWatersStreamClient({
     socket = null;
   };
 
-  return { start, stop };
+  return { start, stop, updateBboxes };
 }
 
 function parseRetryAfterMs(response, fallbackMs) {
@@ -698,11 +841,18 @@ function parseRetryAfterMs(response, fallbackMs) {
 
 /**
  * Create the `/api/vessels` (and `/api/vessels/track`) Open Waters AIS
- * middleware. Keyless by default; upgrades seamlessly with `OPENWATERS_API_KEY`.
+ * middleware:
+ *  - Seeds immediately in `< 1s` on toggle/pan via `GET /v1/vessels` with
+ *    strictly clamped `<= 18° × 18°` bounds, compliant `User-Agent`, optional
+ *    `Authorization: Bearer ${OPENWATERS_API_KEY}`, and 20s Upstash + memory cache.
+ *  - Streams live updates from `wss://ais.openwaters.io/v0/stream` (when keyed)
+ *    or `/v1/stream` (when keyless) and merges live vessels into snapshot replies.
  */
 export function createOpenWatersVesselsMiddleware({
   env = () => process.env,
   fetchImpl = (...args) => globalThis.fetch(...args),
+  webSocketImpl = null,
+  enableStream = null,
   now = () => Date.now(),
   cacheMs = DEFAULT_CACHE_MS,
   minIntervalMs = DEFAULT_MIN_INTERVAL_MS,
@@ -719,11 +869,14 @@ export function createOpenWatersVesselsMiddleware({
   const inFlight = new Map();
   const trackStore = new Map();
   const trackFetchCache = new Map();
+  const streamVessels = new Map();
   const redis = upstashCache || createUpstashCache({ env, fetchImpl });
 
   let lastUpstreamAt = -Infinity;
   let paceChain = Promise.resolve();
   let cooldownUntil = 0;
+  let streamClient = null;
+  let streamIdleTimer = null;
 
   function recordTrackSamples(rows) {
     const cutoffSec = Math.floor(now() / 1000) - TRACK_RETENTION_SEC;
@@ -755,6 +908,90 @@ export function createOpenWatersVesselsMiddleware({
     while (trackStore.size > MAX_TRACK_VESSELS) {
       trackStore.delete(trackStore.keys().next().value);
     }
+  }
+
+  function recordStreamVessel(row) {
+    if (!row?.mmsi) return;
+    streamVessels.delete(row.mmsi);
+    streamVessels.set(row.mmsi, { row, receivedAt: now() });
+    while (streamVessels.size > MAX_STREAM_VESSELS) {
+      streamVessels.delete(streamVessels.keys().next().value);
+    }
+    recordTrackSamples([row]);
+  }
+
+  function shouldRunLiveStream(currentEnv) {
+    if (enableStream === false) return false;
+    if (enableStream === true) return true;
+    if (typeof webSocketImpl === 'function') return true;
+    return (
+      isCloudRunEnvironment(currentEnv) ||
+      String(currentEnv?.OLIV_OPENWATERS_STREAM || '').trim() === '1'
+    );
+  }
+
+  function ensureStreamForBboxes(bboxes, currentEnv) {
+    if (!shouldRunLiveStream(currentEnv)) return;
+    const ctor = webSocketImpl || globalThis.WebSocket;
+    if (typeof ctor !== 'function') return;
+
+    if (!streamClient) {
+      streamClient = createOpenWatersStreamClient({
+        env,
+        webSocketImpl: ctor,
+        bboxes,
+        onVessel: recordStreamVessel,
+        now,
+      });
+      streamClient.start();
+    } else {
+      streamClient.updateBboxes(bboxes);
+    }
+
+    if (streamIdleTimer) clearTimeout(streamIdleTimer);
+    streamIdleTimer = setTimeout(() => {
+      streamClient?.stop?.();
+      streamClient = null;
+      streamIdleTimer = null;
+    }, STREAM_IDLE_CLOSE_MS);
+    streamIdleTimer.unref?.();
+  }
+
+  function mergeWithStreamVessels(baseRows, bboxes, maxRows) {
+    if (streamVessels.size === 0) {
+      return { rows: baseRows.slice(0, maxRows), mergedStreamCount: 0 };
+    }
+    const cutoffMs = now() - STREAM_VESSEL_TTL_MS;
+    const byKey = new Map();
+    for (const row of baseRows) {
+      if (row?.mmsi) byKey.set(row.mmsi, row);
+    }
+    let mergedStreamCount = 0;
+    for (const [mmsi, entry] of streamVessels.entries()) {
+      if (entry.receivedAt < cutoffMs) {
+        streamVessels.delete(mmsi);
+        continue;
+      }
+      const { row } = entry;
+      if (!isPointInBboxes(row.lat, row.lon, bboxes)) continue;
+      const prev = byKey.get(mmsi);
+      if (
+        !prev ||
+        (row.last_position_epoch || 0) >= (prev.last_position_epoch || 0)
+      ) {
+        byKey.set(mmsi, row);
+        mergedStreamCount += 1;
+      }
+    }
+    if (mergedStreamCount === 0) {
+      return { rows: baseRows.slice(0, maxRows), mergedStreamCount: 0 };
+    }
+    const mergedRows = [...byKey.values()]
+      .sort(
+        (a, b) => (b.last_position_epoch || 0) - (a.last_position_epoch || 0),
+      )
+      .slice(0, Math.max(1, Math.min(maxRows, 25_000)));
+    return { rows: mergedRows, mergedStreamCount };
   }
 
   function buildAuthHeaders(currentEnv) {
@@ -794,6 +1031,7 @@ export function createOpenWatersVesselsMiddleware({
       source: OPENWATERS_SOURCE_LABEL,
       attribution: OPENWATERS_ATTRIBUTION,
       countScope: 'configured-region',
+      windowDeg: MAX_BBOX_SPAN_DEG,
       status: 'live',
       error: null,
       refreshing,
@@ -802,10 +1040,40 @@ export function createOpenWatersVesselsMiddleware({
     };
   }
 
+  async function finalizeWithStream(entry, bboxes, maxRows) {
+    const { rows, mergedStreamCount } = mergeWithStreamVessels(
+      entry.rows || [],
+      bboxes,
+      maxRows,
+    );
+    if (mergedStreamCount === 0) return entry;
+    let newest = entry.newestPositionAt ?? null;
+    for (const r of rows) {
+      if (r.last_position_epoch) {
+        const ms = r.last_position_epoch * 1000;
+        if (newest === null || ms > newest) newest = ms;
+      }
+    }
+    const body = JSON.stringify(buildPayload(rows, newest));
+    return {
+      ...entry,
+      rows,
+      newestPositionAt: newest,
+      body,
+      gzip: await gzipBody(body),
+    };
+  }
+
   async function fetchSnapshotForArea(bboxes, cacheKey, maxRows, currentEnv) {
+    ensureStreamForBboxes(bboxes, currentEnv);
+
     const mem = snapshotCache.get(cacheKey);
     if (mem && now() - mem.cachedAt < cacheMs) {
-      return { ...mem, cacheStatus: 'HIT' };
+      return finalizeWithStream(
+        { ...mem, cacheStatus: 'HIT' },
+        bboxes,
+        maxRows,
+      );
     }
 
     // Check optional Upstash Redis cold-start cache before hitting upstream.
@@ -827,26 +1095,34 @@ export function createOpenWatersVesselsMiddleware({
           authMode: buildAuthHeaders(currentEnv).authMode,
         };
         snapshotCache.set(cacheKey, entry);
-        return { ...entry, cacheStatus: 'UPSTASH-HIT' };
+        return finalizeWithStream(
+          { ...entry, cacheStatus: 'UPSTASH-HIT' },
+          bboxes,
+          maxRows,
+        );
       }
     }
 
     if (now() < cooldownUntil) {
       if (mem) {
-        return { ...mem, cacheStatus: 'STALE' };
+        return finalizeWithStream(
+          { ...mem, cacheStatus: 'STALE' },
+          bboxes,
+          maxRows,
+        );
       }
-      const emptyBody = JSON.stringify(
-        buildPayload([], null, { refreshing: true }),
-      );
-      return {
+      const emptyEntry = {
         rows: [],
         newestPositionAt: null,
-        body: emptyBody,
-        gzip: await gzipBody(emptyBody),
+        body: JSON.stringify(buildPayload([], null, { refreshing: true })),
+        gzip: null,
         cachedAt: now(),
         authMode: buildAuthHeaders(currentEnv).authMode,
         cacheStatus: 'COOLDOWN',
       };
+      const merged = await finalizeWithStream(emptyEntry, bboxes, maxRows);
+      if (!merged.gzip) merged.gzip = await gzipBody(merged.body);
+      return merged;
     }
 
     const request = coalesceProxyRequest(inFlight, cacheKey, async () => {
@@ -906,23 +1182,31 @@ export function createOpenWatersVesselsMiddleware({
 
     try {
       const fresh = await request.promise;
-      return { ...fresh, cacheStatus: request.shared ? 'INFLIGHT' : 'MISS' };
+      return finalizeWithStream(
+        { ...fresh, cacheStatus: request.shared ? 'INFLIGHT' : 'MISS' },
+        bboxes,
+        maxRows,
+      );
     } catch {
       if (mem) {
-        return { ...mem, cacheStatus: 'STALE' };
+        return finalizeWithStream(
+          { ...mem, cacheStatus: 'STALE' },
+          bboxes,
+          maxRows,
+        );
       }
-      const fallbackBody = JSON.stringify(
-        buildPayload([], null, { refreshing: true }),
-      );
-      return {
+      const fallbackEntry = {
         rows: [],
         newestPositionAt: null,
-        body: fallbackBody,
-        gzip: await gzipBody(fallbackBody),
+        body: JSON.stringify(buildPayload([], null, { refreshing: true })),
+        gzip: null,
         cachedAt: now(),
         authMode: buildAuthHeaders(currentEnv).authMode,
         cacheStatus: 'DEGRADED',
       };
+      const merged = await finalizeWithStream(fallbackEntry, bboxes, maxRows);
+      if (!merged.gzip) merged.gzip = await gzipBody(merged.body);
+      return merged;
     }
   }
 
@@ -1050,6 +1334,7 @@ export function createOpenWatersVesselsMiddleware({
       'X-Feed-Attribution': OPENWATERS_ATTRIBUTION,
       'X-Feed-Cache': result.cacheStatus,
       'X-Oliv-Vessel-Auth-Mode': result.authMode,
+      'X-Oliv-Vessel-Bbox': bboxes.map((b) => b.join(',')).join('|'),
       ...encoded.headers,
     });
     res.end(req.method === 'HEAD' ? undefined : encoded.body);

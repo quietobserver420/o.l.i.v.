@@ -23,6 +23,7 @@ import {
   createOlivCapabilitiesHandler,
   createOpenAiHudSummaryFallbackMiddleware,
 } from './geminiHudSummary.mjs';
+import { createOpenAqBridgeMiddleware } from './openAqBridge.mjs';
 import { createOpenWatersVesselsMiddleware } from './openWatersAis.mjs';
 import {
   createResilientFlightsMiddleware,
@@ -30,12 +31,17 @@ import {
   createResilientNewsPlugin,
   createResilientRegionalBriefMiddleware,
 } from './resilientProxies.mjs';
-import { injectRuntimeClientMeta } from './runtimeKeyBridge.mjs';
+import {
+  createOlivRuntimeConfigHandler,
+  createTomTomEnvSanitizerMiddleware,
+  injectRuntimeClientMeta,
+} from './runtimeKeyBridge.mjs';
 import { createOlivServiceWorkerMiddleware } from './serviceWorker.mjs';
 
 /**
  * Vite plugin installing O.L.I.V. resilient proxies, keyless Open Waters AIS
- * vessels, Gemini HUD summary fallback, service worker, and capability
+ * vessels, OpenAQ viewport-priority + Upstash cache, TomTom env sanitizer,
+ * Gemini HUD summary fallback, service worker, runtime config, and capability
  * endpoints ahead of upstream provider defaults (while still running AFTER
  * `api-response-headers` and `host-check`).
  */
@@ -44,21 +50,27 @@ export function olivServerPlugin(options = {}) {
   const vessels = createOpenWatersVesselsMiddleware({ env });
   const flights = createResilientFlightsMiddleware({ env });
   const military = createResilientMilitaryMiddleware();
+  const openAq = createOpenAqBridgeMiddleware({ env });
+  const tomTomSanitizer = createTomTomEnvSanitizerMiddleware({ env });
   const newsPlugin = createResilientNewsPlugin({ env });
   const regionalBrief = createResilientRegionalBriefMiddleware();
   const geminiHudSummary = createGeminiHudSummaryHandler({ env });
   const openAiHudFallback = createOpenAiHudSummaryFallbackMiddleware({ env });
   const capabilities = createOlivCapabilitiesHandler({ env });
+  const runtimeConfig = createOlivRuntimeConfigHandler({ env });
   const serviceWorker = createOlivServiceWorkerMiddleware();
 
   const install = (server, hookName) => {
     server.middlewares.use(serviceWorker);
     server.middlewares.use('/api/oliv/capabilities', capabilities);
+    server.middlewares.use('/api/oliv/runtime-config', runtimeConfig);
     server.middlewares.use('/api/gemini/hud-summary', geminiHudSummary);
     server.middlewares.use('/api/openai/hud-summary', openAiHudFallback);
     server.middlewares.use('/api/vessels', vessels);
     server.middlewares.use('/api/flights', flights);
     server.middlewares.use('/api/military', military);
+    server.middlewares.use('/api/openaq', openAq);
+    server.middlewares.use('/api/tomtom', tomTomSanitizer);
     server.middlewares.use('/api/regional-brief', regionalBrief);
     newsPlugin[hookName](server);
   };

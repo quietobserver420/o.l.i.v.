@@ -345,26 +345,68 @@ export function injectOlivRuntimeHooks(code, id) {
     );
   }
 
-  // Unlock keyless Open Waters AIS (`openwaters.io`) for Live Vessels without
-  // gating on deprecated `AISSTREAM_API_KEY`.
+  // Unlock keyless Open Waters AIS (`openwaters.io`) for Live Vessels with a
+  // clear 18° regional window subtitle without gating on deprecated AISStream.
   if (normalized.endsWith('/src/layers/vessels/queries.js')) {
-    next = next.replace(/source:\s*'AISStream',/, "source: 'Open Waters AIS',");
+    next = next.replace(
+      /source:\s*'AISStream',/,
+      "source: 'Open Waters AIS · 18° regional window',",
+    );
     next = next.replace(
       /requiresKeyId:\s*'aisstream',/,
       'requiresKeyId: null,',
     );
   }
 
-  // Bridge Cloud Run runtime `<meta>` tags for explicitly browser-exposed,
-  // domain-restricted 3D tile keys without rebuilding the container image.
+  // Hydrate Mapillary client token at runtime identically to CESIUM_ION_TOKEN
+  // via `<meta name="oliv-mapillary-token">` and `/api/oliv/runtime-config`
+  // so `Street Level -> MAPILLARY` unlocks without build-time env baking.
+  if (normalized.endsWith('/src/standalone/layerSources.js')) {
+    next = next.replace(
+      /token:\s*import\.meta\.env\?\.MAPILLARY_CLIENT_TOKEN\s*\|\|\s*'',/,
+      "token: import.meta.env?.MAPILLARY_CLIENT_TOKEN || globalThis.__OLIV_RUNTIME_CONFIG__?.mapillaryClientToken || (typeof document !== 'undefined' ? document.querySelector('meta[name=\"oliv-mapillary-token\"]')?.getAttribute('content') || '' : ''),",
+    );
+  }
+
+  if (
+    normalized.endsWith(
+      '/src/layers/streetLevel/providers/mapillary/source.js',
+    ) &&
+    !next.includes('__OLIV_RUNTIME_CONFIG__')
+  ) {
+    next = next.replace(
+      'const graphBase = endpointBase(graphEndpoint);',
+      "const graphBase = endpointBase(graphEndpoint);\n  const resolveRuntimeToken = () => token || globalThis.__OLIV_RUNTIME_CONFIG__?.mapillaryClientToken || (typeof document !== 'undefined' ? document.querySelector('meta[name=\"oliv-mapillary-token\"]')?.getAttribute('content') || '' : '');",
+    );
+    next = next.replace(
+      'if (!token)\n      throw new MapillarySourceError(',
+      'const activeToken = resolveRuntimeToken();\n    if (!activeToken)\n      throw new MapillarySourceError(',
+    );
+    next = next.replace(
+      'const search = new URLSearchParams({ access_token: token, ...params });',
+      'const search = new URLSearchParams({ access_token: activeToken, ...params });',
+    );
+    next = next.replace(
+      'get token() {\n      return token;\n    },',
+      'get token() {\n      return resolveRuntimeToken();\n    },',
+    );
+    next = next.replace(
+      'hasToken: () => Boolean(token),',
+      'hasToken: () => Boolean(resolveRuntimeToken()),',
+    );
+  }
+
+  // Bridge Cloud Run runtime `<meta>` tags and `/api/oliv/runtime-config` for
+  // explicitly browser-exposed, domain-restricted 3D tile keys without
+  // rebuilding the container image.
   if (normalized.endsWith('/src/main.js')) {
     next = next.replace(
       /googleApiKey:\s*import\.meta\.env\.GOOGLE_MAPS_API_KEY,/,
-      "googleApiKey: import.meta.env.GOOGLE_MAPS_API_KEY || (typeof document !== 'undefined' ? document.querySelector('meta[name=\"oliv-google-maps-key\"]')?.getAttribute('content') || '' : ''),",
+      "googleApiKey: import.meta.env.GOOGLE_MAPS_API_KEY || globalThis.__OLIV_RUNTIME_CONFIG__?.googleMapsApiKey || (typeof document !== 'undefined' ? document.querySelector('meta[name=\"oliv-google-maps-key\"]')?.getAttribute('content') || '' : ''),",
     );
     next = next.replace(
       /cesiumToken:\s*import\.meta\.env\.CESIUM_ION_TOKEN,/,
-      "cesiumToken: import.meta.env.CESIUM_ION_TOKEN || (typeof document !== 'undefined' ? document.querySelector('meta[name=\"oliv-cesium-token\"]')?.getAttribute('content') || '' : ''),",
+      "cesiumToken: import.meta.env.CESIUM_ION_TOKEN || globalThis.__OLIV_RUNTIME_CONFIG__?.cesiumIonToken || (typeof document !== 'undefined' ? document.querySelector('meta[name=\"oliv-cesium-token\"]')?.getAttribute('content') || '' : ''),",
     );
   }
 

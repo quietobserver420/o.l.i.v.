@@ -1118,3 +1118,175 @@ test('Gemini AQ. key sanitization, runtime tile key meta bridge, FIRMS/Upstash c
   assert.equal(capturedKeyHeader, 'AQ.Ab8RN6HudSummaryKey777');
   assert.equal(JSON.parse(hudResult.body).summary, 'CLEAR SKIES OVER ADELAIDE');
 });
+
+test('Step 1C runtime-config, Mapillary token meta bridge, TomTom runtime key sanitization, and legacy 403 -> Orbis traffic flow fallback', async (t) => {
+  const distDir = makeTempDist(t);
+  const accessKey = 'step1c-runtime-bridge-key';
+  const runHost = 'oliv-step1c-ts.a.run.app';
+  const mapillaryToken = 'MLY|999999999999999|step1c_client_token_clean';
+  const rawTomtomKey = ' "tt_live_secret_key_step1c"\n';
+  const cleanTomtomKey = 'tt_live_secret_key_step1c';
+  const runtimeEnv = {
+    K_SERVICE: 'oliv-step1c',
+    OLIV_ACCESS_KEY: accessKey,
+    GEMINI_API_KEY: 'AQ.Ab8RN6Step1cSecretGemini',
+    FIRMS_MAP_KEY: 'firms_step1c_secret',
+    OPENAQ_API_KEY: 'openaq_step1c_secret',
+    OPENWATERS_API_KEY: 'ak1_step1c_secret',
+    TOMTOM_API_KEY: rawTomtomKey,
+    MAPILLARY_CLIENT_TOKEN: ` "${mapillaryToken}"\r\n`,
+    CESIUM_ION_TOKEN: 'eyJ_step1c_cesium_token',
+    GOOGLE_MAPS_API_KEY: 'AIza_step1c_google_maps',
+  };
+
+  const savedEnv = {
+    K_SERVICE: process.env.K_SERVICE,
+    OLIV_ACCESS_KEY: process.env.OLIV_ACCESS_KEY,
+    TOMTOM_API_KEY: process.env.TOMTOM_API_KEY,
+  };
+  process.env.K_SERVICE = runtimeEnv.K_SERVICE;
+  process.env.OLIV_ACCESS_KEY = runtimeEnv.OLIV_ACCESS_KEY;
+  process.env.TOMTOM_API_KEY = rawTomtomKey;
+  t.after(() => {
+    for (const [k, v] of Object.entries(savedEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  const nominatimStorageDir = mkdtempSync(
+    path.join(os.tmpdir(), 'oliv-step1c-nom-'),
+  );
+  t.after(() => rmSync(nominatimStorageDir, { recursive: true, force: true }));
+
+  // Intercept global fetch for TomTom legacy 403 -> Orbis fallback verification
+  const originalFetch = globalThis.fetch;
+  const tomtomCalls = [];
+  globalThis.fetch = async (url, init = {}) => {
+    const href = String(url);
+    if (href.startsWith('https://api.tomtom.com/traffic/map/4/tile/flow/')) {
+      tomtomCalls.push({ kind: 'legacy', url: href });
+      return new Response('Forbidden', { status: 403 });
+    }
+    if (href.startsWith('https://api.tomtom.com/maps/orbis/traffic/flow/vector/tile/')) {
+      tomtomCalls.push({ kind: 'orbis', url: href, headers: init.headers || {} });
+      return new Response(new Uint8Array([0x1a, 0x03, 0x6f, 0x6b, 0x21]), {
+        status: 200,
+        headers: { 'Content-Type': 'application/x-protobuf' },
+      });
+    }
+    return originalFetch(url, init);
+  };
+  t.after(() => {
+    globalThis.fetch = originalFetch;
+  });
+
+  const server = createCloudRunServer({
+    distDir,
+    env: () => runtimeEnv,
+    nominatimStorageDir,
+    layerCountWarmup: false,
+    includeProviders: true,
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((r) => server.close(r)));
+  const { port } = server.address();
+
+  // 1. Unauthenticated /api/oliv/runtime-config is rejected with 401
+  const unauthCfg = await sendRawHttp({
+    port,
+    reqPath: '/api/oliv/runtime-config',
+    headers: { host: runHost },
+  });
+  assert.equal(unauthCfg.status, 401);
+
+  const token = createSessionToken(accessKey);
+  const authedHeaders = {
+    host: runHost,
+    origin: `https://${runHost}`,
+    'sec-fetch-site': 'same-origin',
+    'x-forwarded-for': '203.0.113.77',
+    'x-forwarded-proto': 'https',
+    forwarded: 'for="203.0.113.77";proto=https',
+    cookie: `${OLIV_SESSION_COOKIE_NAME}=${token}`,
+  };
+
+  // 2. Authenticated /api/oliv/runtime-config returns sanitized Mapillary token + hasTomtomKey with zero server secrets
+  const cfgRes = await sendRawHttp({
+    port,
+    reqPath: '/api/oliv/runtime-config',
+    headers: authedHeaders,
+  });
+  assert.equal(cfgRes.status, 200);
+  const cfg = JSON.parse(cfgRes.body);
+  assert.equal(cfg.mapillaryClientToken, mapillaryToken);
+  assert.equal(cfg.hasTomtomKey, true);
+  assert.equal(cfg.cesiumIonToken, 'eyJ_step1c_cesium_token');
+  assert.equal(cfg.googleMapsApiKey, 'AIza_step1c_google_maps');
+  assert.equal(cfg.cloudRun, true);
+  for (const secretVal of [
+    cleanTomtomKey,
+    'AQ.Ab8RN6Step1cSecretGemini',
+    'firms_step1c_secret',
+    'openaq_step1c_secret',
+    'ak1_step1c_secret',
+    accessKey,
+  ]) {
+    assert.equal(
+      cfgRes.body.includes(secretVal),
+      false,
+      `/api/oliv/runtime-config must never leak ${secretVal.slice(0, 10)}`,
+    );
+  }
+
+  // 3. Authenticated HTML injects <meta name="oliv-mapillary-token"> cleanly
+  const htmlRes = await sendRawHttp({
+    port,
+    reqPath: '/',
+    headers: authedHeaders,
+  });
+  assert.equal(htmlRes.status, 200);
+  assert.ok(
+    htmlRes.body.includes(
+      `name="oliv-mapillary-token" content="${mapillaryToken}"`,
+    ),
+  );
+  assert.equal(htmlRes.body.includes(cleanTomtomKey), false);
+
+  // 4. TomTom runtime status unlocks live mode with sanitized TOMTOM_API_KEY
+  const ttStatus = await sendRawHttp({
+    port,
+    reqPath: '/api/tomtom/status',
+    headers: authedHeaders,
+  });
+  assert.equal(ttStatus.status, 200);
+  assert.equal(JSON.parse(ttStatus.body).hasKey, true);
+  assert.equal(process.env.TOMTOM_API_KEY, cleanTomtomKey);
+
+  // 5. TomTom flow tile falls back seamlessly from legacy 403 to Orbis endpoint with TomTom-Api-Key header
+  const testTileCachePath = path.join(
+    REPO_ROOT,
+    '.gev-cache',
+    'tomtom',
+    'flow-12-3626-2478.pbf',
+  );
+  rmSync(testTileCachePath, { force: true });
+  t.after(() => rmSync(testTileCachePath, { force: true }));
+
+  const ttTile = await sendRawHttp({
+    port,
+    reqPath: '/api/tomtom/flow/12/3626/2478.pbf',
+    headers: authedHeaders,
+  });
+  assert.equal(ttTile.status, 200);
+  assert.match(ttTile.headers['content-type'] || '', /protobuf/);
+  assert.ok(tomtomCalls.some((c) => c.kind === 'legacy'));
+  const orbisCall = tomtomCalls.find((c) => c.kind === 'orbis');
+  assert.ok(orbisCall, 'Orbis fallback called after legacy 403');
+  assert.equal(
+    orbisCall.url,
+    'https://api.tomtom.com/maps/orbis/traffic/flow/vector/tile/12/3626/2478?apiVersion=2',
+  );
+  assert.equal(orbisCall.headers['TomTom-Api-Key'], cleanTomtomKey);
+});

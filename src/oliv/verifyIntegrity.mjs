@@ -40,6 +40,7 @@ export const REQUIRED_SOVEREIGN_FILES = Object.freeze([
   'server/oliv/cloudAuthGate.mjs',
   'server/oliv/cloudrunServer.mjs',
   'server/oliv/serviceWorker.mjs',
+  'server/oliv/openAqBridge.mjs',
   'server/oliv/openWatersAis.mjs',
   'server/oliv/resilientProxies.mjs',
   'server/oliv/runtimeKeyBridge.mjs',
@@ -100,10 +101,12 @@ export function verifySovereignWiring(files = {}) {
   if (
     !olivViteConfig.includes('viteOlivPlugin') ||
     !olivViteConfig.includes('olivServerPlugin') ||
-    !olivViteConfig.includes('openWatersAis.mjs')
+    !olivViteConfig.includes('openWatersAis.mjs') ||
+    !olivViteConfig.includes('openAqBridge.mjs') ||
+    !olivViteConfig.includes('/api/oliv/runtime-config')
   ) {
     errors.push(
-      'server/oliv/viteConfig.mjs must wire viteOlivPlugin, olivServerPlugin, and openWatersAis.mjs',
+      'server/oliv/viteConfig.mjs must wire viteOlivPlugin, olivServerPlugin, openWatersAis.mjs, openAqBridge.mjs, and /api/oliv/runtime-config',
     );
   } else {
     checks.push('wiring:server/oliv/viteConfig.mjs');
@@ -116,7 +119,8 @@ export function verifySovereignWiring(files = {}) {
     !olivPlugin.includes('O.L.I.V.') ||
     !olivPlugin.includes('crossorigin="use-credentials"') ||
     !olivPlugin.includes('interactive-widget=resizes-content') ||
-    !olivPlugin.includes('Open Waters AIS')
+    !olivPlugin.includes('Open Waters AIS') ||
+    !olivPlugin.includes('oliv-mapillary-token')
   ) {
     errors.push(
       'src/oliv/viteOlivPlugin.mjs must inject /src/oliv/boot.js, O.L.I.V. rebrand, Carto CDN rewrites, Open Waters AIS unlock, credentialed PWA manifest, and mobile viewport meta',

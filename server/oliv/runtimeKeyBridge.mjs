@@ -35,6 +35,9 @@ const SANITIZED_ENV_KEYS = Object.freeze([
   'VITE_CESIUM_ION_TOKEN',
   'GOOGLE_MAPS_API_KEY',
   'GOOGLE_MAPS_SERVER_API_KEY',
+  'MAPILLARY_CLIENT_TOKEN',
+  'TOMTOM_API_KEY',
+  'OPENAQ_API_KEY',
   'OPENWATERS_API_KEY',
   'UPSTASH_REDIS_REST_URL',
   'UPSTASH_REDIS_REST_TOKEN',
@@ -57,8 +60,9 @@ export function sanitizeGeminiApiKey(raw) {
 /**
  * Normalize known key env vars in-place on `targetEnv` (typically `process.env`
  * on Cloud Run boot) so upstream providers (`server/providers/gemini/*`,
- * `server/providers/firms.js`) never fail with `API_KEY_INVALID` due to stray
- * quotes or trailing newlines from Secret Manager mounts.
+ * `server/providers/firms.js`, `server/providers/traffic.js`,
+ * `server/providers/openAq.js`) never fail with `API_KEY_INVALID` / `403` due
+ * to stray quotes or trailing newlines from Secret Manager mounts.
  */
 export function sanitizeRuntimeEnvKeys(targetEnv = process.env) {
   if (!targetEnv || typeof targetEnv !== 'object') return;
@@ -74,18 +78,43 @@ export function sanitizeRuntimeEnvKeys(targetEnv = process.env) {
 
 /**
  * Resolve ONLY the explicitly browser-exposed, domain-restricted client keys
- * (`CESIUM_ION_TOKEN`, `GOOGLE_MAPS_API_KEY`) from runtime env.
- * Server-only secrets (`GEMINI_API_KEY`, `FIRMS_MAP_KEY`, `OLIV_ACCESS_KEY`,
- * `OPENWATERS_API_KEY`, `UPSTASH_REDIS_REST_TOKEN`) are NEVER returned here.
+ * (`CESIUM_ION_TOKEN`, `GOOGLE_MAPS_API_KEY`, `MAPILLARY_CLIENT_TOKEN`) from
+ * runtime env.
+ * Server-only secrets (`GEMINI_API_KEY`, `FIRMS_MAP_KEY`, `TOMTOM_API_KEY`,
+ * `OPENAQ_API_KEY`, `OLIV_ACCESS_KEY`, `OPENWATERS_API_KEY`,
+ * `UPSTASH_REDIS_REST_TOKEN`) are NEVER returned here.
  */
 export function resolveRuntimeClientKeys(currentEnv = process.env) {
   const cesiumIonToken =
     sanitizeEnvSecret(currentEnv?.CESIUM_ION_TOKEN) ||
     sanitizeEnvSecret(currentEnv?.VITE_CESIUM_ION_TOKEN);
   const googleMapsApiKey = sanitizeEnvSecret(currentEnv?.GOOGLE_MAPS_API_KEY);
+  const mapillaryClientToken = sanitizeEnvSecret(
+    currentEnv?.MAPILLARY_CLIENT_TOKEN,
+  );
   return {
     cesiumIonToken,
     googleMapsApiKey,
+    mapillaryClientToken,
+  };
+}
+
+/**
+ * Build the passcode-protected `/api/oliv/runtime-config` payload hydrating
+ * browser-side runtime tokens (`MAPILLARY_CLIENT_TOKEN`, `CESIUM_ION_TOKEN`,
+ * `GOOGLE_MAPS_API_KEY`) and boolean server-key readiness (`hasTomtomKey`)
+ * without build-time env baking or server-secret leakage.
+ */
+export function buildOlivRuntimeConfig(currentEnv = process.env) {
+  const { cesiumIonToken, googleMapsApiKey, mapillaryClientToken } =
+    resolveRuntimeClientKeys(currentEnv);
+  const hasTomtomKey = Boolean(sanitizeEnvSecret(currentEnv?.TOMTOM_API_KEY));
+  return {
+    mapillaryClientToken,
+    hasTomtomKey,
+    cesiumIonToken,
+    googleMapsApiKey,
+    cloudRun: isCloudRunEnvironment(currentEnv),
   };
 }
 
@@ -97,10 +126,12 @@ export function buildOlivCapabilities(currentEnv = process.env) {
   const hasGemini = Boolean(sanitizeGeminiApiKey(currentEnv?.GEMINI_API_KEY));
   const hasOpenAi = Boolean(sanitizeEnvSecret(currentEnv?.OPENAI_API_KEY));
   const hasFirms = Boolean(sanitizeEnvSecret(currentEnv?.FIRMS_MAP_KEY));
+  const hasTomtom = Boolean(sanitizeEnvSecret(currentEnv?.TOMTOM_API_KEY));
+  const hasOpenAq = Boolean(sanitizeEnvSecret(currentEnv?.OPENAQ_API_KEY));
   const hasOpenWatersToken = Boolean(
     sanitizeEnvSecret(currentEnv?.OPENWATERS_API_KEY),
   );
-  const { cesiumIonToken, googleMapsApiKey } =
+  const { cesiumIonToken, googleMapsApiKey, mapillaryClientToken } =
     resolveRuntimeClientKeys(currentEnv);
   const upstashRedis = isUpstashConfigured(currentEnv);
   const cloudRun = isCloudRunEnvironment(currentEnv);
@@ -119,6 +150,9 @@ export function buildOlivCapabilities(currentEnv = process.env) {
       openWaters: true,
       openWatersToken: hasOpenWatersToken,
       firms: hasFirms,
+      tomtom: hasTomtom,
+      mapillary: Boolean(mapillaryClientToken),
+      openaq: hasOpenAq,
       flightsFallback: ['adsb.fi', 'adsb.lol'],
     },
     tiles: {
@@ -145,8 +179,8 @@ function escapeHtmlAttr(value) {
  * Inject CSP-safe `<meta>` runtime tags into authenticated `index.html`:
  *  - `oliv-default-provider="gemini"` when Gemini is configured without OpenAI
  *  - `oliv-cloudrun="true"` when running on Cloud Run
- *  - `oliv-cesium-token` / `oliv-google-maps-key` when those domain-restricted
- *    browser keys are provided as Cloud Run runtime env vars
+ *  - `oliv-cesium-token` / `oliv-google-maps-key` / `oliv-mapillary-token` when
+ *    those browser-exposed client keys are provided as Cloud Run runtime env vars
  *
  * Uses zero inline `<script>` and NEVER writes server secrets.
  */
@@ -172,7 +206,7 @@ export function injectRuntimeClientMeta(html, currentEnv = process.env) {
     tags.push('  <meta name="oliv-cloudrun" content="true" />');
   }
 
-  const { cesiumIonToken, googleMapsApiKey } =
+  const { cesiumIonToken, googleMapsApiKey, mapillaryClientToken } =
     resolveRuntimeClientKeys(currentEnv);
   if (cesiumIonToken && !out.includes('name="oliv-cesium-token"')) {
     tags.push(
@@ -182,6 +216,11 @@ export function injectRuntimeClientMeta(html, currentEnv = process.env) {
   if (googleMapsApiKey && !out.includes('name="oliv-google-maps-key"')) {
     tags.push(
       `  <meta name="oliv-google-maps-key" content="${escapeHtmlAttr(googleMapsApiKey)}" />`,
+    );
+  }
+  if (mapillaryClientToken && !out.includes('name="oliv-mapillary-token"')) {
+    tags.push(
+      `  <meta name="oliv-mapillary-token" content="${escapeHtmlAttr(mapillaryClientToken)}" />`,
     );
   }
 
@@ -212,7 +251,7 @@ export function buildCloudRunKeySetupStatus(currentEnv = process.env) {
         ...entry,
         title: 'OPEN WATERS AIS',
         unlocks:
-          'Live ships, worldwide (keyless Open Waters AIS active; optional OPENWATERS_API_KEY raises rate limits)',
+          'Live ships, 18° regional window (Open Waters AIS active; optional OPENWATERS_API_KEY enables /v0/stream & higher limits)',
         getUrl: 'https://openwaters.io/api/ais/',
         envVars: ['OPENWATERS_API_KEY'],
         set: true,
@@ -244,6 +283,45 @@ function sendJson(res, statusCode, payload) {
     'X-Content-Type-Options': 'nosniff',
   });
   res.end(JSON.stringify(payload));
+}
+
+/**
+ * Passcode-protected `GET /api/oliv/runtime-config` middleware exposing
+ * runtime client tokens (`mapillaryClientToken`, `cesiumIonToken`,
+ * `googleMapsApiKey`) and `hasTomtomKey` behind `cloudAuthGate.mjs` and
+ * `sameSiteGated`.
+ */
+export function createOlivRuntimeConfigHandler({
+  env = () => process.env,
+} = {}) {
+  return sameSiteGated((req, res) => {
+    const method = String(req.method || 'GET').toUpperCase();
+    if (method !== 'GET') {
+      res.setHeader('Allow', 'GET');
+      sendJson(res, 405, { error: 'Method Not Allowed' });
+      return;
+    }
+    sendJson(res, 200, buildOlivRuntimeConfig(env() || {}));
+  });
+}
+
+/**
+ * Lightweight pre-handler mounted ahead of upstream `/api/tomtom` ensuring
+ * `process.env.TOMTOM_API_KEY` is synced and sanitized from runtime `env()`
+ * before upstream `tomtomProxy()` evaluates `/status` or legacy -> Orbis
+ * flow-tile fallback.
+ */
+export function createTomTomEnvSanitizerMiddleware({
+  env = () => process.env,
+} = {}) {
+  return (_req, _res, next) => {
+    const currentEnv = env() || {};
+    const cleaned = sanitizeEnvSecret(currentEnv.TOMTOM_API_KEY);
+    if (cleaned && process.env.TOMTOM_API_KEY !== cleaned) {
+      process.env.TOMTOM_API_KEY = cleaned;
+    }
+    next();
+  };
 }
 
 /**

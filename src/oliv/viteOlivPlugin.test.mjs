@@ -893,7 +893,9 @@ test('Step 1B transforms rebrand Stories, unlock keyless Open Waters AIS, guard 
     vesselsQueries,
     '/app/src/layers/vessels/queries.js',
   );
-  assert.ok(unlockedVessels.includes("source: 'Open Waters AIS',"));
+  assert.ok(
+    unlockedVessels.includes("source: 'Open Waters AIS · 18° regional window',"),
+  );
   assert.ok(unlockedVessels.includes('requiresKeyId: null,'));
   assert.equal(unlockedVessels.includes("requiresKeyId: 'aisstream'"), false);
 
@@ -1000,4 +1002,112 @@ test('Step 1B mobile micro-polish: top toast clearance, Chat & Data Library moda
   assert.match(attrText, /adsb\.fi/);
 
   ux.disconnect();
+});
+
+test('Step 1C Mapillary runtime hydration, flight altitude forwarding, mobile 68dvh DATA LAYERS sheet, mobile top-left capsule, and desktop toast 14px offset', async () => {
+  const { appendFlightAltitudeParam, hydrateRuntimeConfig } = await import(
+    './boot.js'
+  );
+
+  // 1. Vite transforms wire Mapillary runtime token hydration in both layerSources.js and mapillary/source.js
+  const layerSourcesSrc = readRepo('src/standalone/layerSources.js');
+  const bridgedLayerSources = injectOlivRuntimeHooks(
+    layerSourcesSrc,
+    '/app/src/standalone/layerSources.js',
+  );
+  assert.ok(bridgedLayerSources.includes('meta[name="oliv-mapillary-token"]'));
+  assert.ok(bridgedLayerSources.includes('__OLIV_RUNTIME_CONFIG__?.mapillaryClientToken'));
+
+  const mapillarySrc = readRepo(
+    'src/layers/streetLevel/providers/mapillary/source.js',
+  );
+  const bridgedMapillary = injectOlivRuntimeHooks(
+    mapillarySrc,
+    '/app/src/layers/streetLevel/providers/mapillary/source.js',
+  );
+  assert.ok(bridgedMapillary.includes('__OLIV_RUNTIME_CONFIG__?.mapillaryClientToken'));
+  assert.ok(bridgedMapillary.includes('meta[name="oliv-mapillary-token"]'));
+
+  // 2. hydrateRuntimeConfig seeds synchronously from <meta> and merges async /api/oliv/runtime-config
+  const win = new Window({ url: 'https://oliv-step1c.a.run.app/' });
+  win.document.head.innerHTML =
+    '<meta name="oliv-mapillary-token" content="MLY|meta_seed" /><meta name="oliv-cloudrun" content="true" />';
+  const fetchCalls = [];
+  win.fetch = async (url) => {
+    fetchCalls.push(String(url));
+    if (String(url) === '/api/oliv/runtime-config') {
+      return Response.json({
+        mapillaryClientToken: 'MLY|runtime_refreshed',
+        hasTomtomKey: true,
+        cloudRun: true,
+      });
+    }
+    return new Response('{}', { status: 200 });
+  };
+  const syncCfg = hydrateRuntimeConfig(win);
+  assert.equal(syncCfg.mapillaryClientToken, 'MLY|meta_seed');
+  assert.equal(win.__OLIV_RUNTIME_CONFIG__.mapillaryClientToken, 'MLY|meta_seed');
+  await new Promise((r) => setTimeout(r, 15));
+  assert.equal(
+    win.__OLIV_RUNTIME_CONFIG__.mapillaryClientToken,
+    'MLY|runtime_refreshed',
+  );
+  assert.equal(win.__OLIV_RUNTIME_CONFIG__.hasTomtomKey, true);
+
+  // 3. appendFlightAltitudeParam + installOlivFetchGuard append &alt=<meters> on /api/flights only
+  assert.equal(
+    appendFlightAltitudeParam('/api/flights?lat=-34.9&lon=138.6', 4_250_000),
+    '/api/flights?lat=-34.9&lon=138.6&alt=4250000',
+  );
+  assert.equal(
+    appendFlightAltitudeParam('/api/flights?lat=-34.9&alt=500000', 4_250_000),
+    '/api/flights?lat=-34.9&alt=500000',
+  );
+  assert.equal(
+    appendFlightAltitudeParam('/api/vessels?lat=-34.9', 4_250_000),
+    '/api/vessels?lat=-34.9',
+  );
+
+  // Desktop camera altitude recorded via __OLIV_ON_EYE_HEIGHT__ feeds /api/flights alt param
+  win.innerWidth = 1440;
+  win.matchMedia = () => ({ matches: false });
+  const deskUx = installOlivMobileUx(win);
+  installOlivFetchGuard(win);
+  win.__OLIV_ON_EYE_HEIGHT__(3_600_000);
+  assert.equal(win.__OLIV_CAMERA_ALTITUDE_M__, 3_600_000);
+  await win.fetch('/api/flights?lat=-34.9&lon=138.6');
+  assert.ok(
+    fetchCalls.includes('/api/flights?lat=-34.9&lon=138.6&alt=3600000'),
+    'flight fetch includes camera altitude param',
+  );
+
+  // 4. Verify Step 1C CSS rules:
+  //    (a) Desktop top-center toast shifted 14px down (74 -> 88px; sync chips 126px / 160px)
+  //    (b) Mobile DATA LAYERS bottom sheet expanded to 68dvh with flex scroll container
+  //    (c) Mobile top-left triggers opaque glass capsule + stray HUD/FPS/counter hide
+  const css = win.document.getElementById('oliv-mobile-ux-styles').textContent;
+  assert.match(css, /@media \(min-width: 768px\)[\s\S]*#global-loading-status\s*\{\s*top:\s*88px !important;/);
+  assert.match(css, /#traffic-sync-chip\s*\{\s*top:\s*126px !important;/);
+  assert.match(css, /#cctv-sync-chip\s*\{\s*top:\s*160px !important;/);
+  assert.match(
+    css,
+    /body\.mobile-shell\[data-mobile-sheet='layers'\]:not\(\[data-oliv-tools-tab='true'\]\)\[data-oliv-sheet-snap='half'\] #left-panel-stack\s*\{[\s\S]*height:\s*68dvh !important;[\s\S]*max-height:\s*68dvh !important;/,
+  );
+  assert.match(
+    css,
+    /body\.mobile-shell\[data-mobile-sheet='layers'\]:not\(\[data-oliv-tools-tab='true'\]\) #data-panel #data-toggles\s*\{[\s\S]*flex:\s*1 1 0% !important;[\s\S]*overflow-y:\s*auto !important;/,
+  );
+  assert.match(
+    css,
+    /#oliv-mobile-hud-triggers\s*\{[\s\S]*background:\s*rgba\(5,\s*10,\s*15,\s*0\.94\);[\s\S]*isolation:\s*isolate;/,
+  );
+  assert.match(
+    css,
+    /body\.oliv-mobile:not\(\.cockpit-mode\) #intel-hud :is\(\.hud-corner,\s*\.hud-edge,\s*\.hud-bottom-bar\)/,
+  );
+  assert.match(css, /body\.oliv-mobile #title-bar \.frame-rate-readout/);
+
+  deskUx.disconnect();
+  delete globalThis.__OLIV_CAMERA_ALTITUDE_M__;
+  delete globalThis.__OLIV_RUNTIME_CONFIG__;
 });

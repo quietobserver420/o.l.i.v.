@@ -476,6 +476,7 @@ export function createCloudRunServer({
   layerCountWarmup = false,
   includeProviders = true,
 } = {}) {
+  sanitizeRuntimeEnvKeys(env());
   const stack = createMiddlewareStack();
   const staticHandler = createStaticDistHandler({ distDir, env });
   const httpServer = createServer((req, res) => {

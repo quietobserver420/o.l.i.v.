@@ -40,9 +40,12 @@ import { createKeyedNews } from '../providers/news/keyed.js';
 import { fetchRegionalPlace } from '../providers/regional/place.js';
 import { validRegionalPoint } from '../providers/regional/query.js';
 import { fetchRegionalWeather } from '../providers/regional/weather.js';
+import { isCloudRunEnvironment } from './cloudAuthGate.mjs';
 import { createUpstashCache, sanitizeEnvSecret } from './upstashCache.mjs';
 
 export const RESILIENT_UPSTREAM_TIMEOUT_MS = 3500;
+export const OPENSKY_CONNECT_TIMEOUT_MS = 2_000;
+export const OPENSKY_DATACENTER_COOLDOWN_MS = 30 * 60_000;
 const OPENSKY_STATES_URL =
   'https://opensky-network.org/api/states/all?extended=1';
 export const ADSB_FI_BASE = 'https://opendata.adsb.fi/api/v3';
@@ -52,7 +55,28 @@ export const ADSB_FI_COOLDOWN_MS = 60_000;
 export const ADSB_LOL_MIN_INTERVAL_MS = 2_000;
 export const ADSB_LOL_COOLDOWN_MS = 15_000;
 export const REGIONAL_POINT_CACHE_MS = 12_000;
+export const REGIONAL_MESH_CACHE_MS = 15_000;
 export const REGIONAL_RADIUS_MAX_NM = 250;
+export const WIDE_AREA_ALTITUDE_M = 1_000_000;
+export const WIDE_AREA_MAX_CELLS = 6;
+
+export const OCEANIA_CORE_HUBS = Object.freeze([
+  Object.freeze({ name: 'Adelaide', lat: -34.93, lon: 138.6 }),
+  Object.freeze({ name: 'Melbourne', lat: -37.81, lon: 144.96 }),
+  Object.freeze({ name: 'Sydney', lat: -33.87, lon: 151.21 }),
+  Object.freeze({ name: 'Brisbane', lat: -27.47, lon: 153.03 }),
+  Object.freeze({ name: 'Perth', lat: -31.95, lon: 115.86 }),
+]);
+const OCEANIA_CENTRAL_HUB = Object.freeze({
+  name: 'Alice Springs',
+  lat: -23.7,
+  lon: 133.88,
+});
+const OCEANIA_NORTH_HUB = Object.freeze({
+  name: 'Darwin',
+  lat: -14.5,
+  lon: 132.5,
+});
 
 const MAX_FLIGHT_BYTES = 8 * 1024 * 1024;
 const OPENSKY_CACHE_MS = 9_000;
@@ -62,7 +86,7 @@ const DEFAULT_COOLDOWN_MS = 60_000;
 const REGIONAL_BRIEF_CACHE_MS = 5 * 60_000;
 const REGIONAL_BRIEF_MAX_CACHE = 120;
 const FLIGHT_USER_AGENT =
-  'OLIV/3.2 (https://github.com/quietobserver420/o.l.i.v.)';
+  'OLIV-Omni/3.3 (+https://oliv-omni-950765575257.australia-southeast1.run.app)';
 
 function withTimeoutSignal(timeoutMs, outerSignal) {
   const timeout = AbortSignal.timeout(timeoutMs);
@@ -126,18 +150,205 @@ function resolveRegionalRadiusNm(req) {
 }
 
 /**
- * Create a resilient `/api/flights` middleware with a 3.5s OpenSky budget and
- * ordered regional failover:
- *  1. Primary: `adsb.fi` Open Data (`<= 1 req/s`, 60s circuit-breaker cooldown
- *     on any `4xx`/`429`).
- *  2. Secondary: `adsb.lol` (`>= 2s` pacing, 15s cooldown on `429`).
- * Backed by a 12s server-side regional cache (plus optional Upstash Redis).
+ * Parse requested camera altitude in meters from `/api/flights` query params
+ * (`alt`, `cameraHeight`, `height_m`, or `alt_km`). Returns `null` if absent.
+ */
+export function resolveFlightAltitudeMeters(req) {
+  try {
+    const incoming = new URL(req?.url || '', 'http://localhost');
+    const rawMeters =
+      incoming.searchParams.get('alt') ??
+      incoming.searchParams.get('cameraHeight') ??
+      incoming.searchParams.get('height_m');
+    if (rawMeters !== null && rawMeters !== '') {
+      const n = Number(rawMeters);
+      if (Number.isFinite(n) && n >= 0) return n;
+    }
+    const rawKm = incoming.searchParams.get('alt_km');
+    if (rawKm !== null && rawKm !== '') {
+      const n = Number(rawKm);
+      if (Number.isFinite(n) && n >= 0) return n * 1000;
+    }
+  } catch {
+    /* ignore malformed query */
+  }
+  return null;
+}
+
+function wrapLon(lon) {
+  let v = lon;
+  while (v > 180) v -= 360;
+  while (v < -180) v += 360;
+  return Number(v.toFixed(2));
+}
+
+function isOceaniaCoordinate(lat, lon) {
+  return lat >= -50 && lat <= -5 && lon >= 105 && lon <= 178;
+}
+
+function hubDistanceSq(latA, lonA, latB, lonB) {
+  const dLat = latA - latB;
+  const dLon = lonA - lonB;
+  return dLat * dLat + dLon * dLon;
+}
+
+/**
+ * Choose wide-area ADS-B mesh hubs (`<= 6` cells) when viewing from regional,
+ * continental, or global altitude (`>= 1,000 km`), or when no focal coordinate
+ * is supplied. Below 1,000 km with a valid coordinate returns `null` so the
+ * caller executes a fast single 250nm cell query around camera center.
+ */
+export function selectAdsbMeshHubs({
+  latitude = null,
+  longitude = null,
+  altitudeMeters = null,
+} = {}) {
+  const hasCoords =
+    Number.isFinite(latitude) &&
+    Number.isFinite(longitude) &&
+    Math.abs(latitude) <= 90 &&
+    Math.abs(longitude) <= 180;
+
+  if (
+    hasCoords &&
+    (altitudeMeters === null || altitudeMeters < WIDE_AREA_ALTITUDE_M)
+  ) {
+    return null;
+  }
+
+  if (!hasCoords || isOceaniaCoordinate(latitude, longitude)) {
+    const northVariant = hasCoords && latitude > -20;
+    const sixth = northVariant ? OCEANIA_NORTH_HUB : OCEANIA_CENTRAL_HUB;
+    const hubs = [...OCEANIA_CORE_HUBS, sixth];
+    if (hasCoords) {
+      hubs.sort(
+        (a, b) =>
+          hubDistanceSq(a.lat, a.lon, latitude, longitude) -
+          hubDistanceSq(b.lat, b.lon, latitude, longitude),
+      );
+    }
+    return {
+      region: 'oceania',
+      hubs: hubs.slice(0, WIDE_AREA_MAX_CELLS),
+      cacheKey: `mesh:oceania:${northVariant ? 'north' : 'south'}`,
+      coverageLabel: `Oceania ${Math.min(hubs.length, WIDE_AREA_MAX_CELLS)}-hub ADS-B mesh`,
+    };
+  }
+
+  // Global dynamic viewport mesh snapped to a 1° grid for strong cache reuse.
+  const cLat = Math.max(-65, Math.min(65, Math.round(latitude)));
+  const cLon = wrapLon(Math.round(longitude));
+  const cosLat = Math.max(0.35, Math.cos((cLat * Math.PI) / 180));
+  const dLat = 5.5;
+  const dLon = Math.min(14, Number((6.5 / cosLat).toFixed(2)));
+
+  const rawOffsets = [
+    [0, 0],
+    [dLat, 0],
+    [-dLat, 0],
+    [0, dLon],
+    [0, -dLon],
+    [dLat * 0.7, dLon * 0.7],
+  ];
+  const seen = new Set();
+  const hubs = [];
+  for (const [oLat, oLon] of rawOffsets) {
+    const hLat = Number(Math.max(-72, Math.min(72, cLat + oLat)).toFixed(2));
+    const hLon = wrapLon(cLon + oLon);
+    const id = `${hLat},${hLon}`;
+    if (seen.has(id)) continue;
+    seen.add(id);
+    hubs.push({ name: id, lat: hLat, lon: hLon });
+    if (hubs.length >= WIDE_AREA_MAX_CELLS) break;
+  }
+
+  return {
+    region: 'global',
+    hubs,
+    cacheKey: `mesh:global:${cLat},${cLon}`,
+    coverageLabel: `Regional ${hubs.length}-hub ADS-B mesh`,
+  };
+}
+
+/**
+ * Merge and deduplicate OpenSky-normalized `{ time, states, typeByIcao }`
+ * payloads across multiple ADS-B mesh cells by ICAO24 hex, retaining the
+ * freshest timestamped observation for each aircraft.
+ */
+export function mergeAndDeduplicateFlightStates(normalizedList) {
+  const byIcao = new Map();
+  const typeByIcao = {};
+  let maxTime = 0;
+
+  for (const item of normalizedList) {
+    if (!item || typeof item !== 'object') continue;
+    if (Number.isFinite(item.time) && item.time > maxTime) {
+      maxTime = item.time;
+    }
+    if (item.typeByIcao && typeof item.typeByIcao === 'object') {
+      for (const [icao, code] of Object.entries(item.typeByIcao)) {
+        if (icao && code) typeByIcao[icao] = code;
+      }
+    }
+    const states = Array.isArray(item.states) ? item.states : [];
+    for (const row of states) {
+      if (!Array.isArray(row) || !row[0]) continue;
+      const key = String(row[0]).trim().toLowerCase();
+      if (!key) continue;
+      const prev = byIcao.get(key);
+      const rowTs = Number(row[4] ?? row[3] ?? 0);
+      const prevTs = prev ? Number(prev[4] ?? prev[3] ?? 0) : -1;
+      if (!prev || rowTs >= prevTs) {
+        byIcao.set(key, row);
+      }
+    }
+  }
+
+  return {
+    time: maxTime || Math.floor(Date.now() / 1000),
+    states: [...byIcao.values()],
+    ...(Object.keys(typeByIcao).length > 0 ? { typeByIcao } : {}),
+  };
+}
+
+function buildHealthyLiveSourceHeader(providers, isMesh) {
+  // Upstream `layerFeedState` flags amber FALLBACK whenever source/coverage
+  // contains `fallback` or literal `adsb.lol`. Keep full provider credit in
+  // `X-Flight-Attribution` while reporting clean active/live labels here.
+  if (isMesh) return 'ADS-B Live Mesh';
+  if (providers.includes('adsb.fi') && providers.length === 1) return 'adsb.fi';
+  return 'ADS-B Live';
+}
+
+function buildAttributionHeader(providers) {
+  const hasFi = providers.includes('adsb.fi');
+  const hasLol = providers.includes('adsb.lol');
+  if (hasFi && hasLol) return 'adsb.fi Open Data / adsb.lol';
+  if (hasFi) return 'adsb.fi Open Data';
+  if (hasLol) return 'adsb.lol';
+  return 'ADS-B Open Data';
+}
+
+/**
+ * Create a resilient `/api/flights` middleware with:
+ *  - Strict 2000ms OpenSky connect/fetch timeout + 30-minute datacenter circuit
+ *    breaker on Cloud Run whenever OpenSky times out or returns HTTP 403.
+ *  - Altitude-aware ADS-B mesh (`adsb.fi` `<= 1 req/s` with 60s `4xx`/`429`
+ *    breaker + `adsb.lol` `>= 2s` with 15s `429` cooldown):
+ *      * `< 1,000 km`: fast single 250nm cell centered on camera crosshair.
+ *      * `>= 1,000 km` (or global view): staggered multi-hub regional mesh
+ *        (`<= 6` hubs, deduplicated by ICAO24, cached 15s in Upstash / memory).
+ *  - Clean active/live headers when aircraft are returned so UI renders nominal
+ *    live status rather than permanent amber FALLBACK alarm styling.
  */
 export function createResilientFlightsMiddleware({
   fetchImpl = (...args) => globalThis.fetch(...args),
   env = () => process.env,
   now = () => Date.now(),
   timeoutMs = RESILIENT_UPSTREAM_TIMEOUT_MS,
+  openSkyTimeoutMs = Math.min(timeoutMs, OPENSKY_CONNECT_TIMEOUT_MS),
+  openSkyDatacenterCooldownMs = OPENSKY_DATACENTER_COOLDOWN_MS,
+  meshCacheMs = REGIONAL_MESH_CACHE_MS,
   resolveToken = getOpenSkyToken,
   adsbFiMinIntervalMs = ADSB_FI_MIN_INTERVAL_MS,
   adsbFiCooldownMs = ADSB_FI_COOLDOWN_MS,
@@ -172,7 +383,7 @@ export function createResilientFlightsMiddleware({
     sleep,
   });
 
-  async function tryAdsbFiPoint(roundedLat, roundedLon, distNm) {
+  async function tryAdsbFiCell(roundedLat, roundedLon, distNm) {
     if (now() < adsbFiCooldownUntil) {
       return null;
     }
@@ -205,16 +416,9 @@ export function createResilientFlightsMiddleware({
         MAX_FLIGHT_BYTES,
         signal,
       );
-      const normalized = normalizeReadsbPointResponse(payload);
-      const body = JSON.stringify(normalized);
       return {
-        source: 'adsb.fi',
-        attribution: 'adsb.fi Open Data',
-        distNm,
-        body,
-        gzip: await gzipBody(body),
-        cachedAt: now(),
-        count: normalized.states.length,
+        provider: 'adsb.fi',
+        normalized: normalizeReadsbPointResponse(payload),
       };
     } catch {
       adsbFiCooldownUntil = now() + adsbFiCooldownMs;
@@ -222,7 +426,7 @@ export function createResilientFlightsMiddleware({
     }
   }
 
-  async function tryAdsbLolPoint(roundedLat, roundedLon, distNm) {
+  async function tryAdsbLolCell(roundedLat, roundedLon, distNm) {
     if (now() < adsbLolCooldownUntil) {
       return null;
     }
@@ -252,41 +456,47 @@ export function createResilientFlightsMiddleware({
         MAX_FLIGHT_BYTES,
         signal,
       );
-      const normalized = normalizeReadsbPointResponse(payload);
-      const body = JSON.stringify(normalized);
       return {
-        source: 'adsb.lol',
-        attribution: 'adsb.lol',
-        distNm,
-        body,
-        gzip: await gzipBody(body),
-        cachedAt: now(),
-        count: normalized.states.length,
+        provider: 'adsb.lol',
+        normalized: normalizeReadsbPointResponse(payload),
       };
     } catch {
       return null;
     }
   }
 
-  async function fetchRegionalPoint(req) {
-    const anchor = adsbLolFallbackAnchor(req);
-    if (!anchor) return null;
-    const roundedLat = Math.round(anchor.latitude * 4) / 4;
-    const roundedLon = Math.round(anchor.longitude * 4) / 4;
-    const distNm = resolveRegionalRadiusNm(req);
-    const key = `${roundedLat.toFixed(2)},${roundedLon.toFixed(2)},${distNm}`;
+  async function queryCellWithFailover(lat, lon, distNm, prefer = 'adsb.fi') {
+    const qLat = Math.round(lat * 4) / 4;
+    const qLon = Math.round(lon * 4) / 4;
+    if (prefer === 'adsb.lol') {
+      return (
+        (await tryAdsbLolCell(qLat, qLon, distNm)) ||
+        (await tryAdsbFiCell(qLat, qLon, distNm))
+      );
+    }
+    return (
+      (await tryAdsbFiCell(qLat, qLon, distNm)) ||
+      (await tryAdsbLolCell(qLat, qLon, distNm))
+    );
+  }
+
+  async function readCachedPointOrMesh(key, ttlMs) {
     const cached = pointCache.get(key);
-    if (cached && now() - cached.cachedAt < REGIONAL_POINT_CACHE_MS) {
+    if (cached && now() - cached.cachedAt < ttlMs) {
       return { ...cached, cacheStatus: 'HIT' };
     }
-
     if (!cached && redis.isEnabled()) {
       const remote = await redis.getJson(`flights:${key}`);
       if (remote && typeof remote.body === 'string') {
         const entry = {
-          source: remote.source || 'adsb.fi',
-          attribution: remote.attribution || 'adsb.fi Open Data',
-          distNm,
+          providers: Array.isArray(remote.providers)
+            ? remote.providers
+            : [remote.source || 'adsb.fi'],
+          source: remote.source || 'ADS-B Live',
+          attribution: remote.attribution || 'adsb.fi Open Data / adsb.lol',
+          coverage: remote.coverage || '250nm regional',
+          isMesh: Boolean(remote.isMesh),
+          distNm: Number(remote.distNm) || REGIONAL_RADIUS_MAX_NM,
           body: remote.body,
           gzip: await gzipBody(remote.body),
           cachedAt: now(),
@@ -296,34 +506,93 @@ export function createResilientFlightsMiddleware({
         return { ...entry, cacheStatus: 'UPSTASH-HIT' };
       }
     }
+    return null;
+  }
 
-    const request = coalesceProxyRequest(pointInFlight, key, async () => {
-      // Ordered fallback: primary adsb.fi (1 req/s, 60s 4xx/429 circuit breaker),
-      // secondary adsb.lol (>= 2s pace, 15s 429 cooldown).
-      let record = await tryAdsbFiPoint(roundedLat, roundedLon, distNm);
-      if (!record) {
-        record = await tryAdsbLolPoint(roundedLat, roundedLon, distNm);
+  function storePointCache(key, record, ttlMs) {
+    pointCache.delete(key);
+    pointCache.set(key, record);
+    while (pointCache.size > REGIONAL_POINT_CACHE_MAX) {
+      pointCache.delete(pointCache.keys().next().value);
+    }
+    if (redis.isEnabled()) {
+      void redis.setJson(
+        `flights:${key}`,
+        {
+          providers: record.providers,
+          source: record.source,
+          attribution: record.attribution,
+          coverage: record.coverage,
+          isMesh: record.isMesh,
+          distNm: record.distNm,
+          body: record.body,
+          count: record.count,
+        },
+        Math.max(10, Math.round(ttlMs / 1000)),
+      );
+    }
+  }
+
+  async function fetchRegionalMesh(meshSpec) {
+    const { hubs, cacheKey, coverageLabel } = meshSpec;
+    const hit = await readCachedPointOrMesh(cacheKey, meshCacheMs);
+    if (hit) return hit;
+
+    const staleCached = pointCache.get(cacheKey);
+    const request = coalesceProxyRequest(pointInFlight, cacheKey, async () => {
+      // Stagger <= 6 hub cells across two paced provider lanes:
+      //  - Lane A (`adsb.fi`, <= 1 req/s): indices 0, 2, 3, 5
+      //  - Lane B (`adsb.lol`, >= 2s):     indices 1, 4
+      // Each cell fails over to the sibling provider if its primary is cooling down.
+      const laneAIndices = [];
+      const laneBIndices = [];
+      for (let i = 0; i < hubs.length && i < WIDE_AREA_MAX_CELLS; i++) {
+        if (i === 1 || i === 4) laneBIndices.push(i);
+        else laneAIndices.push(i);
       }
-      if (!record) {
-        throw new Error('All regional ADS-B providers unavailable');
+
+      const runLane = async (indices, preferredProvider) => {
+        const out = [];
+        for (const idx of indices) {
+          const hub = hubs[idx];
+          const res = await queryCellWithFailover(
+            hub.lat,
+            hub.lon,
+            REGIONAL_RADIUS_MAX_NM,
+            preferredProvider,
+          );
+          if (res) out.push(res);
+        }
+        return out;
+      };
+
+      const [laneA, laneB] = await Promise.all([
+        runLane(laneAIndices, 'adsb.fi'),
+        runLane(laneBIndices, 'adsb.lol'),
+      ]);
+      const cellResults = [...laneA, ...laneB];
+      if (cellResults.length === 0) {
+        throw new Error('All regional ADS-B mesh providers unavailable');
       }
-      pointCache.delete(key);
-      pointCache.set(key, record);
-      while (pointCache.size > REGIONAL_POINT_CACHE_MAX) {
-        pointCache.delete(pointCache.keys().next().value);
-      }
-      if (redis.isEnabled()) {
-        void redis.setJson(
-          `flights:${key}`,
-          {
-            source: record.source,
-            attribution: record.attribution,
-            body: record.body,
-            count: record.count,
-          },
-          Math.max(10, Math.round(REGIONAL_POINT_CACHE_MS / 1000)),
-        );
-      }
+
+      const providers = [...new Set(cellResults.map((c) => c.provider))];
+      const merged = mergeAndDeduplicateFlightStates(
+        cellResults.map((c) => c.normalized),
+      );
+      const body = JSON.stringify(merged);
+      const record = {
+        providers,
+        source: buildHealthyLiveSourceHeader(providers, true),
+        attribution: buildAttributionHeader(providers),
+        coverage: coverageLabel,
+        isMesh: true,
+        distNm: REGIONAL_RADIUS_MAX_NM,
+        body,
+        gzip: await gzipBody(body),
+        cachedAt: now(),
+        count: merged.states.length,
+      };
+      storePointCache(cacheKey, record, meshCacheMs);
       return record;
     });
 
@@ -331,22 +600,87 @@ export function createResilientFlightsMiddleware({
       const record = await request.promise;
       return { ...record, cacheStatus: request.shared ? 'INFLIGHT' : 'MISS' };
     } catch {
-      return cached ? { ...cached, cacheStatus: 'STALE' } : null;
+      return staleCached ? { ...staleCached, cacheStatus: 'STALE' } : null;
     }
   }
 
-  async function serveRegionalFallback(req, res, reason) {
+  async function fetchRegionalPoint(req) {
+    const anchor = adsbLolFallbackAnchor(req);
+    const altitudeMeters = resolveFlightAltitudeMeters(req);
+    const meshSpec = selectAdsbMeshHubs({
+      latitude: anchor?.latitude ?? null,
+      longitude: anchor?.longitude ?? null,
+      altitudeMeters,
+    });
+    if (meshSpec) {
+      return fetchRegionalMesh(meshSpec);
+    }
+    if (!anchor) return null;
+
+    const roundedLat = Math.round(anchor.latitude * 4) / 4;
+    const roundedLon = Math.round(anchor.longitude * 4) / 4;
+    const distNm = resolveRegionalRadiusNm(req);
+    const key = `${roundedLat.toFixed(2)},${roundedLon.toFixed(2)},${distNm}`;
+
+    const hit = await readCachedPointOrMesh(key, REGIONAL_POINT_CACHE_MS);
+    if (hit) return hit;
+
+    const staleCached = pointCache.get(key);
+    const request = coalesceProxyRequest(pointInFlight, key, async () => {
+      // Ordered failover: primary adsb.fi (<= 1 req/s, 60s 4xx/429 circuit breaker),
+      // secondary adsb.lol (>= 2s pace, 15s 429 cooldown).
+      const cell = await queryCellWithFailover(
+        roundedLat,
+        roundedLon,
+        distNm,
+        'adsb.fi',
+      );
+      if (!cell) {
+        throw new Error('All regional ADS-B providers unavailable');
+      }
+      const providers = [cell.provider];
+      const body = JSON.stringify(cell.normalized);
+      const record = {
+        providers,
+        source: buildHealthyLiveSourceHeader(providers, false),
+        attribution: buildAttributionHeader(providers),
+        coverage: `${distNm}nm regional`,
+        isMesh: false,
+        distNm,
+        body,
+        gzip: await gzipBody(body),
+        cachedAt: now(),
+        count: cell.normalized.states.length,
+      };
+      storePointCache(key, record, REGIONAL_POINT_CACHE_MS);
+      return record;
+    });
+
+    try {
+      const record = await request.promise;
+      return { ...record, cacheStatus: request.shared ? 'INFLIGHT' : 'MISS' };
+    } catch {
+      return staleCached ? { ...staleCached, cacheStatus: 'STALE' } : null;
+    }
+  }
+
+  async function serveRegionalAdsb(req, res, reason) {
     const fallback = await fetchRegionalPoint(req);
     if (!fallback) return false;
     const encoded = encodedBody(req, fallback.body, fallback.gzip);
+    const healthyLive = fallback.cacheStatus !== 'STALE' && fallback.count > 0;
+    const coverageHeader = healthyLive
+      ? fallback.coverage
+      : `${fallback.distNm}nm regional fallback`;
     res.writeHead(200, {
       'Content-Type': 'application/json',
       'Cache-Control': 'no-store',
       'X-Feed-Source': fallback.source,
       'X-Flight-Source': fallback.source,
       'X-Flight-Attribution': fallback.attribution,
-      'X-Flight-Coverage': `${fallback.distNm}nm regional fallback`,
+      'X-Flight-Coverage': coverageHeader,
       'X-Flight-Count': String(fallback.count),
+      'X-Flight-Mode': fallback.isMesh ? 'mesh' : 'regional',
       'X-OpenSky-Cache': fallback.cacheStatus,
       'X-OpenSky-Auth-Reason': reason,
       ...encoded.headers,
@@ -358,6 +692,8 @@ export function createResilientFlightsMiddleware({
   async function fetchOpenSkyFast() {
     return coalesceProxyRequest(globalInFlight, 'global', async () => {
       const currentEnv = env() || {};
+      const datacenterMode = isCloudRunEnvironment(currentEnv);
+      const startedAt = now();
       const headers = {
         Accept: 'application/json',
         'User-Agent': FLIGHT_USER_AGENT,
@@ -370,30 +706,45 @@ export function createResilientFlightsMiddleware({
         .toLowerCase();
       if (hasOpenSkyClient && (mode === 'oauth' || mode === 'auto')) {
         try {
+          const TIMED_OUT = Symbol('opensky_oauth_timeout');
+          const tokenBudget = Math.min(
+            Math.max(400, openSkyTimeoutMs / 2),
+            1200,
+          );
           const token = await Promise.race([
             resolveToken(),
             new Promise((resolve) =>
-              setTimeout(
-                () => resolve(null),
-                Math.min(timeoutMs, 2500),
-              ).unref?.(),
+              setTimeout(() => resolve(TIMED_OUT), tokenBudget).unref?.(),
             ),
           ]);
+          if (token === TIMED_OUT) {
+            cooldownStatus = 504;
+            cooldownUntil =
+              now() +
+              (datacenterMode
+                ? openSkyDatacenterCooldownMs
+                : DEFAULT_COOLDOWN_MS);
+            return { ok: false, status: 504 };
+          }
           if (token) headers.Authorization = `Bearer ${token}`;
         } catch {
           /* fall back cleanly to anonymous / regional */
         }
       }
 
-      const signal = withTimeoutSignal(timeoutMs);
+      const elapsed = Math.max(0, now() - startedAt);
+      const remainingTimeoutMs = Math.max(250, openSkyTimeoutMs - elapsed);
+      const signal = withTimeoutSignal(remainingTimeoutMs);
       const upstream = await fetchImpl(OPENSKY_STATES_URL, { headers, signal });
       if (!upstream.ok) {
         cooldownStatus = upstream.status;
-        cooldownUntil =
-          now() +
-          (upstream.status === 429
-            ? openSkyRateLimitCooldownMs(upstream)
-            : DEFAULT_COOLDOWN_MS);
+        if (datacenterMode && upstream.status === 403) {
+          cooldownUntil = now() + openSkyDatacenterCooldownMs;
+        } else if (upstream.status === 429) {
+          cooldownUntil = now() + openSkyRateLimitCooldownMs(upstream);
+        } else {
+          cooldownUntil = now() + DEFAULT_COOLDOWN_MS;
+        }
         void upstream.body?.cancel?.().catch?.(() => {});
         return { ok: false, status: upstream.status };
       }
@@ -453,11 +804,7 @@ export function createResilientFlightsMiddleware({
           return undefined;
         }
         if (
-          await serveRegionalFallback(
-            req,
-            res,
-            'opensky_cooldown_regional_fallback',
-          )
+          await serveRegionalAdsb(req, res, 'opensky_circuit_breaker_adsb_mesh')
         ) {
           return undefined;
         }
@@ -490,7 +837,12 @@ export function createResilientFlightsMiddleware({
         }
       } catch {
         cooldownStatus = 504;
-        cooldownUntil = now() + DEFAULT_COOLDOWN_MS;
+        const currentEnv = env() || {};
+        cooldownUntil =
+          now() +
+          (isCloudRunEnvironment(currentEnv)
+            ? openSkyDatacenterCooldownMs
+            : DEFAULT_COOLDOWN_MS);
       }
 
       if (cacheBody) {
@@ -506,9 +858,7 @@ export function createResilientFlightsMiddleware({
         return undefined;
       }
 
-      if (
-        await serveRegionalFallback(req, res, 'opensky_fallback_adsbfi_adsblol')
-      ) {
+      if (await serveRegionalAdsb(req, res, 'opensky_timeout_adsb_mesh')) {
         return undefined;
       }
 

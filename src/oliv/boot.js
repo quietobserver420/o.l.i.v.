@@ -169,7 +169,7 @@ export function syncCloudRunKeySetupNote(doc) {
 
   const desc = keySetup.querySelector?.('#key-setup-description');
   const cloudRunCopy =
-    'Running on Google Cloud Run (read-only configuration). Manage GEMINI_API_KEY, FIRMS_MAP_KEY, CESIUM_ION_TOKEN, GOOGLE_MAPS_API_KEY, OPENWATERS_API_KEY, and Upstash Redis variables in Cloud Run / Secret Manager; local .env writes are disabled.'; // i18n-ignore: O.L.I.V. Cloud Run setup
+    'Running on Google Cloud Run (read-only configuration). Manage GEMINI_API_KEY, FIRMS_MAP_KEY, CESIUM_ION_TOKEN, GOOGLE_MAPS_API_KEY, MAPILLARY_CLIENT_TOKEN, TOMTOM_API_KEY, OPENAQ_API_KEY, OPENWATERS_API_KEY, and Upstash Redis variables in Cloud Run / Secret Manager; local .env writes are disabled.'; // i18n-ignore: O.L.I.V. Cloud Run setup
   if (desc && desc.textContent !== cloudRunCopy) {
     desc.textContent = cloudRunCopy;
   }
@@ -184,28 +184,149 @@ export function syncCloudRunKeySetupNote(doc) {
 }
 
 /**
- * Install an idempotent fetch guard that rewrites volunteer
- * `tile.openstreetmap.org` tiles to Carto CDN.
+ * Synchronously seed `targetWindow.__OLIV_RUNTIME_CONFIG__` from CSP-safe
+ * `<meta>` tags (zero inline scripts), then asynchronously refresh from the
+ * passcode-protected `/api/oliv/runtime-config` endpoint so Mapillary,
+ * TomTom readiness, and domain-restricted tile tokens unlock at runtime
+ * without build-time env baking.
+ */
+export function hydrateRuntimeConfig(targetWindow = globalThis) {
+  if (!targetWindow) return null;
+  const doc = targetWindow.document;
+  const readMeta = (name) =>
+    String(
+      doc?.querySelector?.(`meta[name="${name}"]`)?.getAttribute?.('content') ||
+        '',
+    ).trim();
+
+  const existing =
+    targetWindow.__OLIV_RUNTIME_CONFIG__ &&
+    typeof targetWindow.__OLIV_RUNTIME_CONFIG__ === 'object'
+      ? targetWindow.__OLIV_RUNTIME_CONFIG__
+      : {};
+
+  const config = {
+    mapillaryClientToken:
+      existing.mapillaryClientToken || readMeta('oliv-mapillary-token'),
+    hasTomtomKey: Boolean(existing.hasTomtomKey),
+    cesiumIonToken: existing.cesiumIonToken || readMeta('oliv-cesium-token'),
+    googleMapsApiKey:
+      existing.googleMapsApiKey || readMeta('oliv-google-maps-key'),
+    cloudRun: existing.cloudRun || readMeta('oliv-cloudrun') === 'true',
+  };
+
+  targetWindow.__OLIV_RUNTIME_CONFIG__ = config;
+  if (globalThis !== targetWindow) {
+    globalThis.__OLIV_RUNTIME_CONFIG__ = config;
+  }
+
+  if (typeof targetWindow.fetch === 'function') {
+    void targetWindow
+      .fetch('/api/oliv/runtime-config', {
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+        signal: AbortSignal.timeout(CAPABILITIES_TIMEOUT_MS),
+      })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((remote) => {
+        if (!remote || typeof remote !== 'object') return;
+        const merged = {
+          ...targetWindow.__OLIV_RUNTIME_CONFIG__,
+          ...(typeof remote.mapillaryClientToken === 'string' &&
+          remote.mapillaryClientToken
+            ? { mapillaryClientToken: remote.mapillaryClientToken }
+            : {}),
+          ...(typeof remote.hasTomtomKey === 'boolean'
+            ? { hasTomtomKey: remote.hasTomtomKey }
+            : {}),
+          ...(typeof remote.cesiumIonToken === 'string' && remote.cesiumIonToken
+            ? { cesiumIonToken: remote.cesiumIonToken }
+            : {}),
+          ...(typeof remote.googleMapsApiKey === 'string' &&
+          remote.googleMapsApiKey
+            ? { googleMapsApiKey: remote.googleMapsApiKey }
+            : {}),
+          ...(typeof remote.cloudRun === 'boolean'
+            ? { cloudRun: remote.cloudRun }
+            : {}),
+        };
+        targetWindow.__OLIV_RUNTIME_CONFIG__ = merged;
+        if (globalThis !== targetWindow) {
+          globalThis.__OLIV_RUNTIME_CONFIG__ = merged;
+        }
+        if (merged.cloudRun && doc?.body) {
+          doc.body.setAttribute?.('data-oliv-cloudrun', 'true');
+          syncCloudRunKeySetupNote(doc);
+        }
+      })
+      .catch(() => {
+        /* runtime-config refresh is optional and non-blocking */
+      });
+  }
+
+  return config;
+}
+
+/**
+ * Append camera altitude (`alt=<meters>`) to same-origin `/api/flights` calls
+ * when available so the server can select single-cell (< 1,000 km) vs
+ * wide-area multi-hub ADS-B mesh (>= 1,000 km) without modifying upstream
+ * `src/sources/live/standalone.js`.
+ */
+export function appendFlightAltitudeParam(url, altitudeMeters, origin) {
+  if (typeof url !== 'string' || !url) return url;
+  if (!Number.isFinite(altitudeMeters) || altitudeMeters < 0) return url;
+  const baseOrigin = origin || 'http://localhost';
+  let parsed;
+  try {
+    parsed = new URL(url, baseOrigin);
+  } catch {
+    return url;
+  }
+  const isRelative = url.startsWith('/');
+  if (!isRelative && parsed.origin !== baseOrigin) return url;
+  if (parsed.pathname !== '/api/flights') return url;
+  if (parsed.searchParams.has('alt')) return url;
+  parsed.searchParams.set('alt', String(Math.round(altitudeMeters)));
+  return isRelative ? `${parsed.pathname}${parsed.search}` : parsed.toString();
+}
+
+/**
+ * Install an idempotent fetch guard that:
+ *  1. Rewrites volunteer `tile.openstreetmap.org` tiles to Carto CDN.
+ *  2. Forwards current camera altitude (`alt=<meters>`) on same-origin
+ *     `/api/flights` requests to enable wide-area multi-cell ADS-B mesh routing.
  *
- * Flight failovers (`adsb.fi` primary + `adsb.lol` secondary) and keyless
- * maritime AIS (`openwaters.io`) run strictly server-side with pacing and
- * circuit breakers — zero feeders-only browser fallbacks.
+ * Flight failovers (`adsb.fi` + `adsb.lol`) and keyless maritime AIS
+ * (`openwaters.io`) run strictly server-side with pacing and circuit breakers.
  */
 export function installOlivFetchGuard(targetWindow = globalThis) {
   if (!targetWindow || typeof targetWindow.fetch !== 'function') return false;
   if (targetWindow[FETCH_GUARD_SYMBOL]) return false;
   const nativeFetch = targetWindow.fetch.bind(targetWindow);
 
+  const rewriteUrl = (rawUrl) => {
+    const afterOsm = rewriteVolunteerOsmUrl(rawUrl);
+    const alt =
+      targetWindow.__OLIV_CAMERA_ALTITUDE_M__ ??
+      globalThis.__OLIV_CAMERA_ALTITUDE_M__;
+    return appendFlightAltitudeParam(
+      afterOsm,
+      alt,
+      targetWindow.location?.origin,
+    );
+  };
+
   targetWindow[FETCH_GUARD_SYMBOL] = true;
   targetWindow.fetch = async (input, init) => {
     if (typeof input === 'string') {
-      const rewritten = rewriteVolunteerOsmUrl(input);
+      const rewritten = rewriteUrl(input);
       if (rewritten !== input) return nativeFetch(rewritten, init);
     } else if (input instanceof URL) {
-      const rewritten = rewriteVolunteerOsmUrl(input.href);
+      const rewritten = rewriteUrl(input.href);
       if (rewritten !== input.href) return nativeFetch(rewritten, init);
     } else if (typeof input?.url === 'string') {
-      const rewritten = rewriteVolunteerOsmUrl(input.url);
+      const rewritten = rewriteUrl(input.url);
       if (rewritten !== input.url && typeof Request !== 'undefined') {
         return nativeFetch(new Request(rewritten, input), init);
       }
@@ -556,6 +677,7 @@ export function bootOliv(targetWindow = globalThis) {
   targetWindow[BOOT_SYMBOL] = true;
 
   installOlivFetchGuard(targetWindow);
+  hydrateRuntimeConfig(targetWindow);
   void seedGeminiDefaultProvider(targetWindow);
   registerOlivServiceWorker(targetWindow);
 

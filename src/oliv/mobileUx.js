@@ -110,7 +110,32 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
   display: none !important;
 }
 
-/* ── O.L.I.V. Mobile UX Overhaul (strictly < 768px; Desktop >= 768px untouched) ── */
+/* ── O.L.I.V. Desktop Top-Center Toast Clearance (14px below #top-center-actions) ── */
+@media (min-width: 768px) {
+  body:not(.cockpit-mode):not(.mobile-shell) #global-loading-status {
+    top: 88px !important;
+  }
+  body:not(.cockpit-mode):not(.mobile-shell) #traffic-sync-chip {
+    top: 126px !important;
+  }
+  body:not(.cockpit-mode):not(.mobile-shell) #cctv-sync-chip {
+    top: 160px !important;
+  }
+}
+
+@media (min-width: 768px) and (max-width: 1179.98px) {
+  body:not(.mobile-shell):not(.cockpit-mode):not(.scene-playback-mode):not(.ui-clean-view):not(.recording-mode):where(.has-omnibar.dock-has-voice *) #global-loading-status {
+    top: calc(clamp(86px, 9.55vh, 108px) + 56px) !important;
+  }
+  body:not(.mobile-shell):not(.cockpit-mode):not(.scene-playback-mode):not(.ui-clean-view):not(.recording-mode):where(.has-omnibar.dock-has-voice *) #traffic-sync-chip {
+    top: calc(clamp(86px, 9.55vh, 108px) + 94px) !important;
+  }
+  body:not(.mobile-shell):not(.cockpit-mode):not(.scene-playback-mode):not(.ui-clean-view):not(.recording-mode):where(.has-omnibar.dock-has-voice *) #cctv-sync-chip {
+    top: calc(clamp(86px, 9.55vh, 108px) + 128px) !important;
+  }
+}
+
+/* ── O.L.I.V. Mobile UX Overhaul (strictly < 768px) ── */
 #oliv-mobile-hud-triggers,
 #oliv-mobile-search-backdrop,
 #oliv-mobile-search-close,
@@ -160,15 +185,23 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
     gap: 4px !important;
   }
 
-  /* ── 1. Top HUD Search / Voice / Chat Triggers (replaces always-open bottom search) ── */
+  /* ── 1. Top HUD Search / Voice / Chat Capsule (opaque dark-glass eliminates background bleed) ── */
   body.oliv-mobile:not(.cockpit-mode):not(.scene-playback-mode):not(.ui-clean-view):not(.recording-mode) #oliv-mobile-hud-triggers {
     position: fixed;
-    top: calc(env(safe-area-inset-top, 0px) + 60px);
+    top: calc(env(safe-area-inset-top, 0px) + 58px);
     inset-inline-start: 10px;
     z-index: 165;
     display: inline-flex;
     align-items: center;
-    gap: 6px;
+    gap: 4px;
+    padding: 3px;
+    border-radius: 999px;
+    border: 1px solid var(--oliv-border);
+    background: rgba(5, 10, 15, 0.94);
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.55);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    isolation: isolate;
     pointer-events: auto;
   }
 
@@ -176,17 +209,15 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
     display: inline-flex;
     align-items: center;
     gap: 6px;
-    height: 36px;
-    padding: 0 12px;
+    height: 32px;
+    padding: 0 11px;
     border-radius: 999px;
-    border: 1px solid var(--oliv-border);
-    background: rgba(5, 10, 15, 0.86);
+    border: 1px solid rgba(56, 189, 248, 0.22);
+    background: rgba(15, 23, 42, 0.72);
     color: #e2e8f0;
     font: 500 12px/1 var(--font-mono, ui-monospace, monospace);
     letter-spacing: 0.04em;
-    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
-    backdrop-filter: blur(16px);
-    -webkit-backdrop-filter: blur(16px);
+    box-shadow: none;
     cursor: pointer;
     -webkit-tap-highlight-color: transparent;
   }
@@ -197,14 +228,25 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
   }
 
   #oliv-mobile-hud-triggers .oliv-hud-pill-btn .material-symbols-outlined {
-    font-size: 18px;
+    font-size: 17px;
     color: var(--oliv-accent);
   }
 
   #oliv-mobile-hud-triggers .oliv-hud-pill-btn--icon {
-    width: 36px;
+    width: 32px;
     padding: 0;
     justify-content: center;
+  }
+
+  /* Hide stray HUD corner/MGRS readouts, FPS counters, panel-rail badges, and key-count labels behind top-left pills */
+  body.oliv-mobile:not(.cockpit-mode) #intel-hud :is(.hud-corner, .hud-edge, .hud-bottom-bar),
+  body.oliv-mobile #title-bar .frame-rate-readout,
+  body.oliv-mobile #key-setup-chip [data-key-setup-chip-label],
+  body.oliv-mobile #left-panel-stack > .gev-panel-rail,
+  body.oliv-mobile #right-context-rail > .gev-panel-rail {
+    display: none !important;
+    visibility: hidden !important;
+    pointer-events: none !important;
   }
 
   /* ── 1b. Live Loading Toast Pill Clearance (strictly below [Search][Mic][Ask] row) ── */
@@ -225,6 +267,14 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
     z-index: 160 !important;
   }
 
+  body.oliv-mobile #traffic-sync-chip {
+    top: calc(env(safe-area-inset-top, 0px) + 140px) !important;
+  }
+
+  body.oliv-mobile #cctv-sync-chip {
+    top: calc(env(safe-area-inset-top, 0px) + 174px) !important;
+  }
+
   body.oliv-mobile #global-loading-label {
     flex: 0 1 auto !important;
     min-width: 0 !important;
@@ -241,11 +291,6 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
     text-overflow: ellipsis !important;
     white-space: nowrap !important;
     text-align: left !important;
-  }
-
-  /* Shift HUD bottom-left readout clear of top trigger row & live status pill */
-  body.mobile-shell #intel-hud .hud-bottom-left {
-    top: calc(env(safe-area-inset-top, 0px) + 140px) !important;
   }
 
   /* Collapse always-open bottom search dock by default on mobile */
@@ -678,7 +723,13 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
 
   /* ── 5. 4-Tab Drawer Isolation (Layers | Context | Tools | Visual) ── */
   body.mobile-shell[data-mobile-sheet='layers']:not([data-oliv-tools-tab='true']) #left-panel-stack > #data-panel {
-    display: block !important;
+    display: flex !important;
+    flex-direction: column !important;
+    flex: 1 1 0% !important;
+    min-height: 0 !important;
+    height: auto !important;
+    max-height: 100% !important;
+    box-sizing: border-box !important;
   }
   body.mobile-shell[data-mobile-sheet='layers']:not([data-oliv-tools-tab='true']) #left-panel-stack > #utilities-panel,
   body.mobile-shell[data-mobile-sheet='layers']:not([data-oliv-tools-tab='true']) #left-panel-stack > #scene-panel {
@@ -693,7 +744,7 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
     display: block !important;
   }
 
-  /* ── 6. Bottom Sheet Snap States (45dvh / 85dvh), Sticky Headers & Safe-Area Bottom ── */
+  /* ── 6. Bottom Sheet Snap States (45dvh / 68dvh Layers / 85dvh), Sticky Headers & Safe-Area Bottom ── */
   body.mobile-shell[data-mobile-sheet='layers'] #left-panel-stack,
   body.mobile-shell[data-mobile-sheet='context'] #right-context-rail,
   body.mobile-shell[data-mobile-sheet='more'] #left-panel-stack {
@@ -710,10 +761,85 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
     max-height: 45dvh !important;
   }
 
+  /* Expand DATA LAYERS default sheet height to 68dvh with compact chrome so 4-5 layer cards are visible at once */
+  body.mobile-shell[data-mobile-sheet='layers']:not([data-oliv-tools-tab='true']) #left-panel-stack {
+    display: flex !important;
+    flex-direction: column !important;
+    gap: 0 !important;
+    overflow: hidden !important;
+    padding: 0 8px calc(6px + env(safe-area-inset-bottom, 0px)) !important;
+  }
+
+  body.mobile-shell[data-mobile-sheet='layers']:not([data-oliv-tools-tab='true'])[data-oliv-sheet-snap='half'] #left-panel-stack {
+    height: 68dvh !important;
+    max-height: 68dvh !important;
+  }
+
   body.mobile-shell[data-mobile-sheet][data-oliv-sheet-snap='full'] #left-panel-stack,
   body.mobile-shell[data-mobile-sheet][data-oliv-sheet-snap='full'] #right-context-rail {
     height: 85dvh !important;
     max-height: 85dvh !important;
+  }
+
+  body.mobile-shell[data-mobile-sheet='layers']:not([data-oliv-tools-tab='true']) #data-panel .data-panel-inner {
+    display: flex !important;
+    flex-direction: column !important;
+    flex: 1 1 0% !important;
+    min-height: 0 !important;
+    height: 100% !important;
+    max-height: 100% !important;
+    padding: 6px 10px 6px !important;
+    box-sizing: border-box !important;
+    overflow: hidden !important;
+  }
+
+  body.mobile-shell[data-mobile-sheet='layers']:not([data-oliv-tools-tab='true']) #data-panel #data-toggles {
+    flex: 1 1 0% !important;
+    min-height: 0 !important;
+    max-height: none !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  body.mobile-shell[data-mobile-sheet='layers']:not([data-oliv-tools-tab='true']) .oliv-sheet-snap-handle {
+    height: 20px !important;
+    margin: 0 !important;
+  }
+
+  body.mobile-shell[data-mobile-sheet='layers']:not([data-oliv-tools-tab='true']) #data-panel [data-panel-header] {
+    position: static !important;
+    top: auto !important;
+    min-height: 28px !important;
+    padding: 2px 0 4px !important;
+  }
+
+  body.mobile-shell[data-mobile-sheet='layers']:not([data-oliv-tools-tab='true']) #data-panel .panel-divider {
+    margin: 2px 0 4px !important;
+  }
+
+  body.mobile-shell[data-mobile-sheet='layers']:not([data-oliv-tools-tab='true']) #smart-layers-row {
+    padding: 4px 2px !important;
+    min-height: 28px !important;
+    margin: 0 !important;
+  }
+
+  body.mobile-shell[data-mobile-sheet='layers']:not([data-oliv-tools-tab='true']) #oliv-mobile-layers-bar {
+    padding: 4px 2px !important;
+  }
+
+  body.mobile-shell[data-mobile-sheet='layers']:not([data-oliv-tools-tab='true']) #oliv-active-only-chip {
+    height: 26px !important;
+    padding: 0 10px !important;
+  }
+
+  body.mobile-shell[data-mobile-sheet='layers']:not([data-oliv-tools-tab='true']) #data-panel .data-library-footer {
+    flex: 0 0 auto !important;
+    padding: 6px 0 2px !important;
+    margin: 0 !important;
+  }
+
+  body.mobile-shell[data-mobile-sheet='layers']:not([data-oliv-tools-tab='true']) #data-toggles .data-toggle-row {
+    padding: 6px 8px 5px !important;
   }
 
   body.mobile-shell[data-mobile-sheet] .oliv-sheet-snap-handle {
@@ -1144,6 +1270,14 @@ export function installOlivMobileUx(targetWindow = globalThis) {
     }
   };
 
+  const recordCameraAltitude = (altitudeMeters) => {
+    if (!Number.isFinite(altitudeMeters) || altitudeMeters < 0) return;
+    targetWindow.__OLIV_CAMERA_ALTITUDE_M__ = altitudeMeters;
+    if (globalThis !== targetWindow) {
+      globalThis.__OLIV_CAMERA_ALTITUDE_M__ = altitudeMeters;
+    }
+  };
+
   const syncOrbitalDeclutterAttribute = (altitudeMeters) => {
     if (!doc.body) return;
     const declutter =
@@ -1162,6 +1296,10 @@ export function installOlivMobileUx(targetWindow = globalThis) {
   const syncCesiumViewerDeclutter = (viewer) => {
     if (!viewer || viewer.isDestroyed?.()) return;
     const mobile = isMobileViewport(targetWindow);
+    const rawHeight = viewer?.camera?.positionCartographic?.height;
+    if (Number.isFinite(rawHeight) && rawHeight >= 0) {
+      recordCameraAltitude(rawHeight);
+    }
     const altitude = getCesiumCameraAltitude(viewer);
     syncOrbitalDeclutterAttribute(altitude);
     const declutter = shouldDeclutterMobileLabel({
@@ -1222,6 +1360,10 @@ export function installOlivMobileUx(targetWindow = globalThis) {
     let lastBucket = null;
     const checkAltitude = () => {
       if (disposed || viewer.isDestroyed?.()) return;
+      const rawHeight = viewer?.camera?.positionCartographic?.height;
+      if (Number.isFinite(rawHeight) && rawHeight >= 0) {
+        recordCameraAltitude(rawHeight);
+      }
       const mobile = isMobileViewport(targetWindow);
       const bucket =
         mobile && getCesiumCameraAltitude(viewer) > MOBILE_ALTITUDE_DECLUTTER_M;
@@ -1260,6 +1402,7 @@ export function installOlivMobileUx(targetWindow = globalThis) {
     if (typeof prevViewerHook === 'function') prevViewerHook(viewer);
   };
   targetWindow.__OLIV_ON_EYE_HEIGHT__ = (eyeHeight) => {
+    recordCameraAltitude(eyeHeight);
     syncOrbitalDeclutterAttribute(eyeHeight);
     if (typeof prevEyeHeightHook === 'function') prevEyeHeightHook(eyeHeight);
   };
