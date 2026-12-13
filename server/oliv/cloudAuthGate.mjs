@@ -21,7 +21,16 @@
  */
 
 import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
-import { CLOUD_RUN_AUTH_SYMBOL } from '../../src/localRequestGate.mjs';
+import {
+  cloudRunOptionsFromEnv,
+  codespacesOptionsFromEnv,
+  isAllowedHost,
+  resolveAllowedHosts,
+} from '../../build/allowedHosts.js';
+import {
+  CLOUD_RUN_AUTH_SYMBOL,
+  isCloudRunHost,
+} from '../../src/localRequestGate.mjs';
 
 export const OLIV_SESSION_COOKIE_NAME = 'oliv_session';
 export const OLIV_SESSION_MAX_AGE_SECONDS = 7_776_000; // 90 days
@@ -644,4 +653,140 @@ export function createCloudAuthGateMiddleware({
     // 7. Unauthenticated browser GET/HEAD receives the dark passcode gate.
     sendHtml(res, 401, method === 'HEAD' ? '' : renderPasscodeLoginPage());
   };
+}
+
+const HTTP_STATUS_TEXT = Object.freeze({
+  401: 'Unauthorized',
+  403: 'Forbidden',
+  503: 'Service Unavailable',
+});
+
+/**
+ * Evaluate an incoming HTTP `Upgrade` / WebSocket handshake request against
+ * O.L.I.V.'s fail-closed Cloud Run HMAC session cookie gate and host allowlist.
+ *
+ * @returns {{ ok: true, verified: boolean } | { ok: false, status: number, message: string }}
+ */
+export function verifyUpgradeRequestAuth(
+  req,
+  { env = () => process.env, now = () => Date.now() } = {},
+) {
+  const currentEnv = env() || {};
+  const isCloudRun = isCloudRunEnvironment(currentEnv);
+  const accessKey = getConfiguredAccessKey(currentEnv);
+
+  let verified = false;
+  if (isCloudRun && !accessKey) {
+    return {
+      ok: false,
+      status: 503,
+      message: 'Service locked: OLIV_ACCESS_KEY not configured',
+    };
+  }
+
+  if (isCloudRun || accessKey) {
+    const cookies = parseCookieHeader(req?.headers?.cookie);
+    const nowSec = Math.floor(now() / 1000);
+    const valid = verifySessionToken(
+      cookies.get(OLIV_SESSION_COOKIE_NAME),
+      accessKey,
+      { nowSec },
+    );
+    if (!valid) {
+      return {
+        ok: false,
+        status: 401,
+        message: 'Unauthorized',
+      };
+    }
+    verified = true;
+  }
+
+  const hostHeader = req?.headers?.host;
+  const verifiedCloudRun = isCloudRunHost(hostHeader) && verified;
+  const cloudRunAllowed =
+    verifiedCloudRun && cloudRunOptionsFromEnv(currentEnv).cloudRun;
+  const allowedHosts = resolveAllowedHosts(currentEnv.GEV_ALLOWED_HOSTS, {
+    ...codespacesOptionsFromEnv(currentEnv),
+    cloudRun: cloudRunAllowed,
+  });
+  const additional = [currentEnv.HOST].filter(
+    (value) =>
+      typeof value === 'string' &&
+      value &&
+      value !== '0.0.0.0' &&
+      value !== '::',
+  );
+  if (!isAllowedHost(hostHeader, allowedHosts, additional)) {
+    return {
+      ok: false,
+      status: 403,
+      message: 'Blocked upgrade request. This host is not allowed.',
+    };
+  }
+
+  return { ok: true, verified };
+}
+
+function rejectUpgradeSocket(socket, status, message) {
+  if (!socket || socket.destroyed) return;
+  const reason = HTTP_STATUS_TEXT[status] || 'Forbidden';
+  const body = String(message || reason);
+  try {
+    socket.write(
+      `HTTP/1.1 ${status} ${reason}\r\n` +
+        'Connection: close\r\n' +
+        'Cache-Control: no-store\r\n' +
+        'Content-Type: text/plain; charset=utf-8\r\n' +
+        `Content-Length: ${Buffer.byteLength(body)}\r\n` +
+        '\r\n' +
+        body,
+    );
+  } catch {
+    /* ignore write errors on closing sockets */
+  }
+  try {
+    socket.destroy();
+  } catch {
+    /* ignore destroy errors */
+  }
+}
+
+const UPGRADE_GATE_SYMBOL = Symbol.for('oliv.cloudAuthUpgradeGateAttached');
+
+/**
+ * Intercept HTTP `upgrade` events on `httpServer` BEFORE any downstream
+ * WebSocket handler executes, authenticating the 90-day `HttpOnly` HMAC
+ * `oliv_session` cookie and host allowlist and stamping
+ * `OLIV_CLOUD_AUTH_VERIFIED` onto verified requests.
+ */
+export function attachCloudAuthUpgradeGate(
+  httpServer,
+  { env = () => process.env, now = () => Date.now() } = {},
+) {
+  if (!httpServer || typeof httpServer.emit !== 'function') return httpServer;
+  if (httpServer[UPGRADE_GATE_SYMBOL]) return httpServer;
+  httpServer[UPGRADE_GATE_SYMBOL] = true;
+
+  const origEmit = httpServer.emit.bind(httpServer);
+  httpServer.emit = (eventName, ...args) => {
+    if (eventName === 'upgrade') {
+      const [req, socket] = args;
+      const verdict = verifyUpgradeRequestAuth(req, { env, now });
+      if (!verdict.ok) {
+        rejectUpgradeSocket(socket, verdict.status, verdict.message);
+        return true;
+      }
+      if (verdict.verified) {
+        markRequestCloudAuthVerified(req);
+      }
+      if (httpServer.listenerCount('upgrade') === 0) {
+        rejectUpgradeSocket(socket, 404, 'Not Found');
+        return true;
+      }
+    }
+    return origEmit(eventName, ...args);
+  };
+
+  return httpServer;
 }

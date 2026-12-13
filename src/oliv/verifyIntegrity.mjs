@@ -8,13 +8,21 @@
  *        - Dockerfile.cloudrun
  *        - src/oliv/viteOlivPlugin.mjs
  *        - src/oliv/boot.js
+ *        - src/oliv/mobileUx.js
  *        - server/oliv/viteConfig.mjs
  *        - server/oliv/cloudAuthGate.mjs
  *        - server/oliv/cloudrunServer.mjs
+ *        - server/oliv/serviceWorker.mjs
+ *        - server/oliv/openWatersAis.mjs
+ *        - server/oliv/resilientProxies.mjs
+ *        - server/oliv/runtimeKeyBridge.mjs
+ *        - server/oliv/upstashCache.mjs
+ *        - public/oliv/manifest.webmanifest
  *  (b) After `npm run build`, `dist/index.html` and compiled `dist/` app chunks
  *      contain `O.L.I.V.` / `OMNI` branding, emit `oliv-manifest.webmanifest`,
- *      use Carto CDN tiles, and contain ZERO `tile.openstreetmap.org` URLs or
- *      `OpenStreetMapImageryProvider` instantiations.
+ *      use Carto CDN tiles, contain ZERO `tile.openstreetmap.org` URLs or
+ *      `OpenStreetMapImageryProvider` instantiations, contain ZERO deprecated
+ *      `airplanes.live` URLs, and leak ZERO server-only secrets.
  *
  * Designed with zero static `node:*` imports (using Node 24's documented
  * `process.getBuiltinModule` inside the CLI/disk runner) so upstream's
@@ -32,6 +40,10 @@ export const REQUIRED_SOVEREIGN_FILES = Object.freeze([
   'server/oliv/cloudAuthGate.mjs',
   'server/oliv/cloudrunServer.mjs',
   'server/oliv/serviceWorker.mjs',
+  'server/oliv/openWatersAis.mjs',
+  'server/oliv/resilientProxies.mjs',
+  'server/oliv/runtimeKeyBridge.mjs',
+  'server/oliv/upstashCache.mjs',
   'public/oliv/manifest.webmanifest',
 ]);
 
@@ -50,6 +62,7 @@ const VOLUNTEER_OSM_LITERAL_REGEX = new RegExp(
   'i',
 );
 const OSM_IMAGERY_PROVIDER_REGEX = /\bOpenStreetMapImageryProvider\b/;
+const DEPRECATED_AIRPLANES_LIVE_REGEX = /\b(?:api\.)?airplanes\.live\b/i;
 
 /**
  * Pure check of active O.L.I.V. config wiring given a map of repo-relative
@@ -86,10 +99,11 @@ export function verifySovereignWiring(files = {}) {
   const olivViteConfig = String(files['server/oliv/viteConfig.mjs'] || '');
   if (
     !olivViteConfig.includes('viteOlivPlugin') ||
-    !olivViteConfig.includes('olivServerPlugin')
+    !olivViteConfig.includes('olivServerPlugin') ||
+    !olivViteConfig.includes('openWatersAis.mjs')
   ) {
     errors.push(
-      'server/oliv/viteConfig.mjs must wire both viteOlivPlugin and olivServerPlugin',
+      'server/oliv/viteConfig.mjs must wire viteOlivPlugin, olivServerPlugin, and openWatersAis.mjs',
     );
   } else {
     checks.push('wiring:server/oliv/viteConfig.mjs');
@@ -101,10 +115,11 @@ export function verifySovereignWiring(files = {}) {
     !olivPlugin.includes('basemaps.cartocdn.com') ||
     !olivPlugin.includes('O.L.I.V.') ||
     !olivPlugin.includes('crossorigin="use-credentials"') ||
-    !olivPlugin.includes('interactive-widget=resizes-content')
+    !olivPlugin.includes('interactive-widget=resizes-content') ||
+    !olivPlugin.includes('Open Waters AIS')
   ) {
     errors.push(
-      'src/oliv/viteOlivPlugin.mjs must inject /src/oliv/boot.js, O.L.I.V. rebrand, Carto CDN rewrites, credentialed PWA manifest, and mobile viewport meta',
+      'src/oliv/viteOlivPlugin.mjs must inject /src/oliv/boot.js, O.L.I.V. rebrand, Carto CDN rewrites, Open Waters AIS unlock, credentialed PWA manifest, and mobile viewport meta',
     );
   } else {
     checks.push('wiring:src/oliv/viteOlivPlugin.mjs');
@@ -113,11 +128,13 @@ export function verifySovereignWiring(files = {}) {
   const cloudrunServer = String(files['server/oliv/cloudrunServer.mjs'] || '');
   if (
     !cloudrunServer.includes('cloudAuthGate.mjs') ||
+    !cloudrunServer.includes('attachCloudAuthUpgradeGate') ||
+    !cloudrunServer.includes('runtimeKeyBridge.mjs') ||
     !cloudrunServer.includes('localProviderPlugins') ||
     !cloudrunServer.includes('serviceWorker.mjs')
   ) {
     errors.push(
-      'server/oliv/cloudrunServer.mjs must wire cloudAuthGate.mjs, serviceWorker.mjs, and upstream localProviderPlugins',
+      'server/oliv/cloudrunServer.mjs must wire cloudAuthGate.mjs (including attachCloudAuthUpgradeGate), runtimeKeyBridge.mjs, serviceWorker.mjs, and upstream localProviderPlugins',
     );
   } else {
     checks.push('wiring:server/oliv/cloudrunServer.mjs');
@@ -140,13 +157,53 @@ export function verifySovereignWiring(files = {}) {
     !cloudAuthGate.includes('timingSafeEqual') ||
     !cloudAuthGate.includes('/healthz') ||
     !cloudAuthGate.includes('/oliv-auth') ||
-    !cloudAuthGate.includes('OLIV_ACCESS_KEY')
+    !cloudAuthGate.includes('OLIV_ACCESS_KEY') ||
+    !cloudAuthGate.includes('attachCloudAuthUpgradeGate')
   ) {
     errors.push(
-      'server/oliv/cloudAuthGate.mjs must enforce timingSafeEqual OLIV_ACCESS_KEY auth, /oliv-auth, and /healthz',
+      'server/oliv/cloudAuthGate.mjs must enforce timingSafeEqual OLIV_ACCESS_KEY auth, WebSocket upgrade auth, /oliv-auth, and /healthz',
     );
   } else {
     checks.push('wiring:server/oliv/cloudAuthGate.mjs');
+  }
+
+  const openWaters = String(files['server/oliv/openWatersAis.mjs'] || '');
+  if (
+    !openWaters.includes('ais.openwaters.io') ||
+    !openWaters.includes('Open Waters AIS')
+  ) {
+    errors.push(
+      'server/oliv/openWatersAis.mjs must target ais.openwaters.io with Open Waters AIS attribution',
+    );
+  } else {
+    checks.push('wiring:server/oliv/openWatersAis.mjs');
+  }
+
+  const resilientProxies = String(
+    files['server/oliv/resilientProxies.mjs'] || '',
+  );
+  if (
+    !resilientProxies.includes('opendata.adsb.fi') ||
+    !resilientProxies.includes('api.adsb.lol')
+  ) {
+    errors.push(
+      'server/oliv/resilientProxies.mjs must use adsb.fi primary and adsb.lol secondary flight fallbacks',
+    );
+  } else if (DEPRECATED_AIRPLANES_LIVE_REGEX.test(resilientProxies)) {
+    errors.push(
+      'server/oliv/resilientProxies.mjs must not reference deprecated airplanes.live (403 feeders-only)',
+    );
+  } else {
+    checks.push('wiring:server/oliv/resilientProxies.mjs');
+  }
+
+  const bootJs = String(files['src/oliv/boot.js'] || '');
+  if (DEPRECATED_AIRPLANES_LIVE_REGEX.test(bootJs)) {
+    errors.push(
+      'src/oliv/boot.js must not reference deprecated airplanes.live (403 feeders-only)',
+    );
+  } else {
+    checks.push('wiring:src/oliv/boot.js');
   }
 
   const dockerfile = String(files['Dockerfile.cloudrun'] || '');
@@ -190,6 +247,7 @@ export function verifySovereignWiring(files = {}) {
  *   indexHtml?: string | null,
  *   manifestJson?: string | null,
  *   chunks?: Record<string, string>,
+ *   forbiddenSecrets?: Array<string | null | undefined>,
  * }} dist
  * @returns {{ ok: boolean, errors: string[], stats: { chunkCount: number, brandHits: number, cartoHits: number } }}
  */
@@ -315,6 +373,11 @@ export function verifyCompiledDist({
     if (OSM_IMAGERY_PROVIDER_REGEX.test(text)) {
       errors.push(
         `Compiled chunk ${chunkName} still references OpenStreetMapImageryProvider`,
+      );
+    }
+    if (DEPRECATED_AIRPLANES_LIVE_REGEX.test(text)) {
+      errors.push(
+        `Compiled chunk ${chunkName} still references deprecated airplanes.live`,
       );
     }
     for (const secret of secrets) {
@@ -462,7 +525,13 @@ export function verifyIntegrityOnDisk(repoRoot, { requireDist = true } = {}) {
       indexHtml: readOptionalUtf8(fs, path.join(distDir, 'index.html')),
       manifestJson,
       chunks: collectCompiledChunks(fs, path, distDir),
-      forbiddenSecrets: [envObj.GEMINI_API_KEY, envObj.OLIV_ACCESS_KEY],
+      forbiddenSecrets: [
+        envObj.GEMINI_API_KEY,
+        envObj.OLIV_ACCESS_KEY,
+        envObj.FIRMS_MAP_KEY,
+        envObj.OPENWATERS_API_KEY,
+        envObj.UPSTASH_REDIS_REST_TOKEN,
+      ],
     });
     for (const relIcon of REQUIRED_PWA_ICONS) {
       if (!isValidPngFile(fs, path.join(distDir, relIcon))) {

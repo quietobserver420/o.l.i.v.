@@ -8,8 +8,9 @@
  *  - Codespaces `allowedHosts` across both `server` and `preview`
  *  - `VITE_CESIUM_ION_TOKEN` fallback alongside `CESIUM_ION_TOKEN`
  *  - Gemini HUD scene summary fallback + `/api/oliv/capabilities`
- *  - 3.5s resilient OpenSky, adsb.lol/airplanes.live, GDELT News, and
- *    Regional Brief proxies
+ *  - Keyless Open Waters AIS `/api/vessels` + `/api/vessels/track` relay
+ *  - 3.5s resilient OpenSky -> `adsb.fi` / `adsb.lol`, GDELT News, and
+ *    Regional Brief proxies (zero `airplanes.live`)
  */
 
 import {
@@ -22,21 +23,25 @@ import {
   createOlivCapabilitiesHandler,
   createOpenAiHudSummaryFallbackMiddleware,
 } from './geminiHudSummary.mjs';
+import { createOpenWatersVesselsMiddleware } from './openWatersAis.mjs';
 import {
   createResilientFlightsMiddleware,
   createResilientMilitaryMiddleware,
   createResilientNewsPlugin,
   createResilientRegionalBriefMiddleware,
 } from './resilientProxies.mjs';
+import { injectRuntimeClientMeta } from './runtimeKeyBridge.mjs';
 import { createOlivServiceWorkerMiddleware } from './serviceWorker.mjs';
 
 /**
- * Vite plugin installing O.L.I.V. resilient proxies, Gemini HUD summary
- * fallback, service worker, and capability endpoints ahead of upstream provider
- * defaults (while still running AFTER `api-response-headers` and `host-check`).
+ * Vite plugin installing O.L.I.V. resilient proxies, keyless Open Waters AIS
+ * vessels, Gemini HUD summary fallback, service worker, and capability
+ * endpoints ahead of upstream provider defaults (while still running AFTER
+ * `api-response-headers` and `host-check`).
  */
 export function olivServerPlugin(options = {}) {
   const env = options.env || (() => process.env);
+  const vessels = createOpenWatersVesselsMiddleware({ env });
   const flights = createResilientFlightsMiddleware({ env });
   const military = createResilientMilitaryMiddleware();
   const newsPlugin = createResilientNewsPlugin({ env });
@@ -51,6 +56,7 @@ export function olivServerPlugin(options = {}) {
     server.middlewares.use('/api/oliv/capabilities', capabilities);
     server.middlewares.use('/api/gemini/hud-summary', geminiHudSummary);
     server.middlewares.use('/api/openai/hud-summary', openAiHudFallback);
+    server.middlewares.use('/api/vessels', vessels);
     server.middlewares.use('/api/flights', flights);
     server.middlewares.use('/api/military', military);
     server.middlewares.use('/api/regional-brief', regionalBrief);
@@ -60,20 +66,7 @@ export function olivServerPlugin(options = {}) {
   return {
     name: 'oliv-server-spine',
     transformIndexHtml(html) {
-      const currentEnv = env();
-      const hasGemini = Boolean(String(currentEnv.GEMINI_API_KEY || '').trim());
-      const hasOpenAi = Boolean(String(currentEnv.OPENAI_API_KEY || '').trim());
-      if (
-        !hasGemini ||
-        hasOpenAi ||
-        html.includes('name="oliv-default-provider"')
-      ) {
-        return html;
-      }
-      return html.replace(
-        /<\/head>/i,
-        '  <meta name="oliv-default-provider" content="gemini" />\n</head>',
-      );
+      return injectRuntimeClientMeta(html, env());
     },
     configureServer(server) {
       install(server, 'configureServer');

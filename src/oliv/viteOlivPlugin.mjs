@@ -2,12 +2,17 @@
  * Non-invasive Vite build/dev/preview plugin enforcing O.L.I.V. Zero-Touch
  * Upstream Isolation:
  *  - Rebrands split "GOD'S EYE" + "VIEW" spans, <title>, manifest titles,
- *    "GEV CHAT", "Ask GEV", and assistant identifiers to O.L.I.V. / OMNI
- *    without modifying tracked upstream HTML, Vue, or JS files on disk.
+ *    "GEV CHAT", "Ask GEV", Stories ("O.L.I.V. · Scene"), and assistant
+ *    identifiers to O.L.I.V. / OMNI without modifying tracked upstream HTML,
+ *    Vue, or JS files on disk.
  *  - Rewrites volunteer `tile.openstreetmap.org` / `OpenStreetMapImageryProvider`
  *    URLs (which return 403 Access Blocked on `.app.github.dev`) to Carto CDN
  *    while preserving Cesium Ion (`CESIUM_ION_TOKEN` / `VITE_CESIUM_ION_TOKEN`),
  *    Google Maps (`GOOGLE_MAPS_API_KEY`), and Esri World Imagery paths.
+ *  - Unlocks keyless Open Waters AIS (`openwaters.io`) for `Live Vessels`,
+ *    bridges runtime Cloud Run `<meta>` client tile keys into `src/main.js`,
+ *    and injects high-altitude mobile label/cyclone declutter hooks cleanly
+ *    in memory.
  *
  * Pure ESM with zero Node builtins or `server/` imports so upstream's
  * `scripts/check-import-directions.mjs` and `browserModuleBoundary.test.mjs`
@@ -152,13 +157,19 @@ const SOURCE_REBRAND_REPLACEMENTS = Object.freeze([
     "'Search places, layers, flights… or ask O.L.I.V.  ·  > for commands'",
   ],
   [/'Talk to GEV'/g, "'Talk to O.L.I.V.'"],
-  // Welcome and Stories surfaces.
+  // Welcome and Stories surfaces (`GEV · GEV scene` -> `O.L.I.V. · Scene`).
   [/'Welcome to God\\'s Eye View'/g, "'Welcome to O.L.I.V.'"],
   [/"Welcome to God's Eye View"/g, '"Welcome to O.L.I.V."'],
   [/'GEV Stories'/g, "'O.L.I.V. Stories'"],
   [/>GEV Stories</g, '>O.L.I.V. Stories<'],
   [/'GEV Stories explore'/g, "'O.L.I.V. Stories explore'"],
   [/'GEV Story'/g, "'O.L.I.V. Story'"],
+  [/\bcreator:\s*'GEV'/g, "creator: 'O.L.I.V.'"],
+  [/'GEV scene'/g, "'Scene'"],
+  [
+    /'A GEV scene, played on the live globe\.'/g,
+    "'An O.L.I.V. scene, played on the live globe.'",
+  ],
   [/'Back to GEV'/g, "'Back to O.L.I.V.'"],
   [/'Opened in GEV'/g, "'Opened in O.L.I.V.'"],
   [/'Open this moment in GEV'/g, "'Open this moment in O.L.I.V.'"],
@@ -168,6 +179,7 @@ const SOURCE_REBRAND_REPLACEMENTS = Object.freeze([
 const REBRAND_TARGET_PATTERNS = Object.freeze([
   '/src/ui/views/',
   '/src/ui/omnibarRows.js',
+  '/src/stories/',
   '/src/voice/control.js',
   '/src/main.js',
 ]);
@@ -258,10 +270,15 @@ export function rewriteOsmTiles(code, id, options = {}) {
 }
 
 /**
- * Inject minimal, zero-touch runtime hooks into upstream Cesium Viewer and
- * worldOverlay modules in memory so `src/oliv/mobileUx.js` can declutter
- * unselected labels above regional altitude on mobile without modifying
- * tracked upstream files on disk.
+ * Inject minimal, zero-touch runtime hooks into upstream modules in memory so
+ * O.L.I.V. never dirties tracked upstream `src/` files on disk:
+ *  - `src/overlays/worldOverlay.js` + `src/render/cesium/applicationViewer.js`
+ *    + `src/layers/cyclones/index.js`: high-altitude (`> 4,500 km`) mobile
+ *    label & storm-callout decluttering while preserving explicit selections.
+ *  - `src/layers/vessels/queries.js`: unlocks `Live Vessels` keyless via Open
+ *    Waters AIS (`openwaters.io`) without requiring `AISSTREAM_API_KEY`.
+ *  - `src/main.js`: reads Cloud Run runtime `<meta>` fallbacks for explicitly
+ *    domain-restricted browser tile keys (`CESIUM_ION_TOKEN`, `GOOGLE_MAPS_API_KEY`).
  */
 export function injectOlivRuntimeHooks(code, id) {
   const normalized = normalizeModuleId(id);
@@ -275,6 +292,15 @@ export function injectOlivRuntimeHooks(code, id) {
   let next = code;
 
   if (normalized.endsWith('/src/overlays/worldOverlay.js')) {
+    if (
+      next.includes('_eyeHeight = pose.height;') &&
+      !next.includes('__OLIV_ON_EYE_HEIGHT__')
+    ) {
+      next = next.replace(
+        '_eyeHeight = pose.height;',
+        '_eyeHeight = pose.height;\n  globalThis.__OLIV_ON_EYE_HEIGHT__?.(_eyeHeight);',
+      );
+    }
     const laneLoop =
       'for (let lane = 0; lane < WORLD_OVERLAY_PAINT_LANES.length; lane++) {';
     if (
@@ -307,6 +333,39 @@ export function injectOlivRuntimeHooks(code, id) {
         'globalThis.__OLIV_ON_CESIUM_VIEWER__?.(viewer);\n    return viewer;',
       );
     }
+  }
+
+  // Prevent cyclones from auto-selecting storm[0] on mobile (which would promote
+  // unselected storm banners like `Bertrand TC` into the `selected` lane and
+  // bypass the > 4,500 km orbital declutter rule). Desktop stays unchanged.
+  if (normalized.endsWith('/src/layers/cyclones/index.js')) {
+    next = next.replace(
+      /selectionIntent === 'cleared'\s*\?\s*null\s*:\s*snapshot\.storms\[0\]\?\.id \|\| null/,
+      "selectionIntent === 'cleared' || (selectionIntent === 'auto' && globalThis.__OLIV_IS_MOBILE__?.()) ? null : snapshot.storms[0]?.id || null",
+    );
+  }
+
+  // Unlock keyless Open Waters AIS (`openwaters.io`) for Live Vessels without
+  // gating on deprecated `AISSTREAM_API_KEY`.
+  if (normalized.endsWith('/src/layers/vessels/queries.js')) {
+    next = next.replace(/source:\s*'AISStream',/, "source: 'Open Waters AIS',");
+    next = next.replace(
+      /requiresKeyId:\s*'aisstream',/,
+      'requiresKeyId: null,',
+    );
+  }
+
+  // Bridge Cloud Run runtime `<meta>` tags for explicitly browser-exposed,
+  // domain-restricted 3D tile keys without rebuilding the container image.
+  if (normalized.endsWith('/src/main.js')) {
+    next = next.replace(
+      /googleApiKey:\s*import\.meta\.env\.GOOGLE_MAPS_API_KEY,/,
+      "googleApiKey: import.meta.env.GOOGLE_MAPS_API_KEY || (typeof document !== 'undefined' ? document.querySelector('meta[name=\"oliv-google-maps-key\"]')?.getAttribute('content') || '' : ''),",
+    );
+    next = next.replace(
+      /cesiumToken:\s*import\.meta\.env\.CESIUM_ION_TOKEN,/,
+      "cesiumToken: import.meta.env.CESIUM_ION_TOKEN || (typeof document !== 'undefined' ? document.querySelector('meta[name=\"oliv-cesium-token\"]')?.getAttribute('content') || '' : ''),",
+    );
   }
 
   return next;

@@ -1,21 +1,21 @@
 # O.L.I.V. (Omni Live Intelligence View) — Agent Charter & Architecture Guide (v3.2)
 
 > **Master Plan Reference:** `App plan 3.0` (Master Architecture & Execution Plan v3.2)
-> **Repository:** `quietobserver420/o.l.i.v.` (fork of `bilawalsidhu/gods-eye-view`, fast-forwarded 2,536+ commits to `v0.3.0+`)
+> **Repository:** `quietobserver420/o.l.i.v.` (fork of `bilawalsidhu/gods-eye-view`, caught up to `v0.4.0+`)
 > **Node Runtime Requirement (`package.json` `engines.node`):** `>=24.14.0 <25 || >=26 <27` — verify `node -v` satisfies this before running any build, doctor, or test command.
 
 ---
 
 ## 1. Core Stack & Repository Reality
 
-- **Upstream Base (`bilawalsidhu/gods-eye-view` v0.3.0+):** ES Modules + CesiumJS (WGS84 3D Globe & Google/Ion Photorealistic 3D Tiles) + Vite 6 + Vue 3 / Pinia / `vue-i18n` view layer + Node 24/26 provider middleware (`server/providers/*`, including `server/providers/gemini.js`) + ~40-tool MCP server (`npm run mcp`) + persistent `.gev-cache/` and `.gev-logs/`.
+- **Upstream Base (`bilawalsidhu/gods-eye-view` v0.4.0+):** ES Modules + CesiumJS (WGS84 3D Globe & Google/Ion Photorealistic 3D Tiles) + Vite 6 + Vue 3 / Pinia / `vue-i18n` view layer + Node 24/26 provider middleware (`server/providers/*`, including `server/providers/gemini.js`) + ~40-tool MCP server (`npm run mcp`) + persistent `.gev-cache/` and `.gev-logs/`.
 - **Isolated O.L.I.V. Extension Stack:** Vanilla ES Modules (`src/oliv/`), Node provider plugins (`server/oliv/`), custom WebGL/GLSL shaders (`glslCanvas`), 4D chronology (`vis-timeline`), isolated 2D SA Drive Console (`MapLibre GL JS`), static spatial assets (`public/oliv/`), and containerized Python / Go / Rust / C++ microservices.
 - **Compute & Deployment Topology (Zero Hetzner Dependency):**
   - **Agentic Hub:** Google Antigravity (`quietobserver420/o.l.i.v.` + Google Drive vaults `App plan 3.0`, `Ophis`, `PSYFR`).
   - **Staging Preview:** Onshore Canberra GitHub Codespace (4-core / 16GB RAM, port `4173`, `GEV_ALLOWED_HOSTS` / `CODESPACES=true` proxy gate active).
-  - **Production Host:** Google Cloud Run (`australia-southeast1` Sydney, scale-to-zero).
+  - **Production Host:** Google Cloud Run (`australia-southeast1` Sydney, scale-to-zero, `Dockerfile.cloudrun` -> `node server/oliv/cloudrunServer.mjs` on `0.0.0.0:${PORT:-8080}`, ephemeral `/tmp` runtime caches/logs, fail-closed `OLIV_ACCESS_KEY` HTTP + WebSocket HMAC cookie gate).
   - **Archive & GPU Pipelines:** 5TB Google Drive + Google Colab Ultra (GPU) + Gemini Notebook.
-  - **Edge / Mobile / Command Hardware:** Galaxy S26 Ultra (primary PWA), Galaxy S24 Ultra (Omi DevKit 2 Deepgram Bluetooth relay), Surface Pro 9 (`ollama` offline failover + desktop QA), Kogan 55" 4K TV (Unattended Command Mode), RTL-SDR.
+  - **Edge / Mobile / Command Hardware:** Galaxy S26 Ultra (primary authenticated standalone PWA), Galaxy S24 Ultra (Omi DevKit 2 Deepgram Bluetooth relay), Surface Pro 9 (`ollama` offline failover + desktop QA), Kogan 55" 4K TV (Unattended Command Mode), RTL-SDR.
 
 ---
 
@@ -25,11 +25,11 @@ All engineering work on O.L.I.V. MUST follow the strict 3-Stage progression. Do 
 
 1. **Stage 1 — Sovereign Infrastructure & Sync Spine (Phases 1–2):**
    - Root `AGENTS.md` + live starred repo registry (`quietobserver420`).
-   - Zero-Touch Upstream Isolation via `src/oliv/viteOlivPlugin.mjs` + `src/oliv/boot.js` (rebrand `GOD'S EYE` + `VIEW` -> `O.L.I.V.` + `OMNI`, `GEV CHAT` / `Ask GEV` -> `O.L.I.V. CHAT` / `Ask O.L.I.V.`, manifest rebrand, and Carto CDN tile fallback replacing 403 volunteer `tile.openstreetmap.org`).
-   - Codespace proxy admission (`build/allowedHosts.js`, `src/localRequestGate.mjs`, `server/providers/gemini/request.js`) preserving strict local-only security outside Codespaces.
-   - Gemini-first wiring (`O.L.I.V. CHAT` `/api/gemini/chat`, Gemini Live `/api/gemini/token`, Gemini HUD scene summary fallback without requiring `OPENAI_API_KEY`).
-   - Fast 3–4s failover proxies (`server/oliv/resilientProxies.mjs` + `api.airplanes.live/v2` / client browser fallback) for OpenSky, `adsb.lol`, and GDELT News.
-   - Gated weekly upstream sync workflow (`.github/workflows/upstream-sync.yml`, never force-pushing or auto-merging `main`).
+   - Zero-Touch Upstream Isolation via `src/oliv/viteOlivPlugin.mjs`, `src/oliv/boot.js`, and `src/oliv/mobileUx.js` (rebrand `GOD'S EYE` + `VIEW` -> `O.L.I.V.` + `OMNI`, `GEV CHAT` / `Ask GEV` -> `O.L.I.V. CHAT` / `Ask O.L.I.V.`, Stories `O.L.I.V. · Scene`, authenticated standalone PWA manifest/icons/network-only SW, mobile `< 768px` HUD/modal/orbital decluttering, and Carto CDN tile fallback replacing 403 volunteer `tile.openstreetmap.org`).
+   - Cloud Run & Codespace admission (`server/oliv/cloudrunServer.mjs`, `server/oliv/cloudAuthGate.mjs`, `build/allowedHosts.js`, `src/localRequestGate.mjs`, `server/providers/gemini/request.js`) authenticating both HTTP and WebSocket `Upgrade` handshakes with stateless 90-day `HttpOnly` HMAC `oliv_session` cookies while keeping strict local-only security outside Codespaces/Cloud Run.
+   - Gemini-first wiring & Runtime Key Bridge (`server/oliv/geminiHudSummary.mjs`, `server/oliv/runtimeKeyBridge.mjs`): `O.L.I.V. CHAT` `/api/gemini/chat`, Gemini Live `/api/gemini/token`, Gemini 5-word HUD summary fallback with 2026 `AQ.` Auth Key sanitization (`x-goog-api-key` on `generativelanguage.googleapis.com`), zero server-secret exposure in client bundles, CSP-safe `<meta>` injection for domain-restricted `CESIUM_ION_TOKEN`/`GOOGLE_MAPS_API_KEY`, `FIRMS_MAP_KEY` & optional Upstash Redis (`server/oliv/upstashCache.mjs`) capability reporting, and read-only Cloud Run `POWER UP` status.
+   - Sovereign baseline live feeds: keyless Open Waters AIS (`server/oliv/openWatersAis.mjs`, `openwaters.io`, optional `OPENWATERS_API_KEY`) replacing `aisstream.io`, plus 3.5s resilient OpenSky -> `adsb.fi` (`<= 1 req/s`, 60s `4xx`/`429` circuit breaker) -> `adsb.lol` (`>= 2s`, 15s `429` cooldown) flight fallback (zero deprecated `airplanes.live`) and bounded GDELT/Google News regional briefings (`server/oliv/resilientProxies.mjs`).
+   - Gated 48-hour upstream sync workflow (`.github/workflows/upstream-sync.yml`): gated Pull Requests only, immutable pre-sync backup tags, explicit sovereign-path protection (`Dockerfile.cloudrun`, `AGENTS.md`, `src/oliv/`, `server/oliv/`, `public/oliv/`), never force-pushing or auto-merging `main`.
 2. **Stage 2 — Deterministic Headless Math & Backtest Core (Phase 3A):**
    - Port all 19 genuine Ophis v12 source files (`src/oliv/ophis/`), Context-Aware Situation Math Router (`src/oliv/mathRouter.js`), PSYFR 3.0 Dual-Track Matrix (`src/oliv/psyfr/`), Null-Hypothesis Saturation Guard, and historical backtesting against `My predictions data` before attaching heavy 3D visuals.
 3. **Stage 3 — Modular Archive, Anomaly, Sensor & Logistics Plug-Ins (Phases 3B–6):**
@@ -51,19 +51,19 @@ Every audit, integration, bug fix, or upstream sync follows the 5-stage evidence
 
 ## 4. Zero-Touch Upstream Isolation Law
 
-To preserve 100% compatibility with upstream's 5,600+ unit tests and conflict-free weekly upstream syncs from `bilawalsidhu/gods-eye-view:main`:
+To preserve 100% compatibility with upstream's 5,600+ unit tests and conflict-free gated upstream syncs from `bilawalsidhu/gods-eye-view:main`:
 
 1. **Isolated O.L.I.V. Namespaces Only:**
    - Frontend plugins, UI drawers, shaders, math engines, and runtime hooks live in `src/oliv/`.
-   - Backend API routes, resilient proxy wrappers, Gemini HUD fallback, and ingest watchers live in `server/oliv/`.
-   - Static custom assets (CZML archives, Mallala 3D Tilesets, icons) live in `public/oliv/`.
+   - Backend API routes, Cloud Run server/auth gates, resilient proxy wrappers, Open Waters AIS relay, runtime key bridge, Gemini HUD fallback, and ingest watchers live in `server/oliv/`.
+   - Static custom assets (PWA manifest/icons, CZML archives, Mallala 3D Tilesets) live in `public/oliv/`.
    - Custom geospatial datasets integrate via upstream's **Data Library** manifest system (`src/library/entries/*.json` + `src/library/catalog.js` + `src/library/ledger.json`), **Director v5 Data Packs** (`public/scene-assets/`), or local GeoJSON/KML/KMZ/GPX drag-and-drop without modifying core upstream layer engines.
 2. **Minimal Upstream Hooks (1–2 Lines Max):**
-   - Never scatter direct edits across tracked upstream `src/`, `index.html`, `public/manifest.webmanifest`, or `node_modules/`.
+   - Never scatter direct edits across tracked upstream `src/`, `server/providers/`, `index.html`, `public/manifest.webmanifest`, or `node_modules/`.
    - Register O.L.I.V. transforms and server plugins through a minimal hook in `vite.config.js` (`withOlivConfig` from `server/oliv/viteConfig.mjs`).
-   - Keep security/gate hooks in `build/allowedHosts.js`, `src/localRequestGate.mjs`, and `server/providers/gemini/request.js` minimal, pure, and strictly scoped to Codespaces so all upstream local-only security invariants and unit tests stay green.
+   - Keep security/gate hooks in `build/allowedHosts.js`, `src/localRequestGate.mjs`, and `server/providers/gemini/request.js` minimal, pure, and strictly scoped to Codespaces and verified Cloud Run sessions so all upstream local-only security invariants and unit tests stay green.
 3. **Upstream Repository Guardrails (Enforced by CI):**
-   - **No Node Builtins or Server Imports in `src/`:** `scripts/check-import-directions.mjs` and `src/browserModuleBoundary.test.mjs` fail if any file under `src/` imports `node:*`, Node builtins, or `server/*`. `src/oliv/viteOlivPlugin.mjs` and `src/oliv/boot.js` MUST remain 100% pure JS without Node builtins.
+   - **No Node Builtins or Server Imports in `src/`:** `scripts/check-import-directions.mjs` and `src/browserModuleBoundary.test.mjs` fail if any file under `src/` imports `node:*`, Node builtins, or `server/*`. `src/oliv/viteOlivPlugin.mjs`, `src/oliv/boot.js`, and `src/oliv/mobileUx.js` MUST remain 100% pure JS without Node builtins.
    - **Package Boundary Ownership:** `scripts/check-package-boundaries.mjs` verifies every subpath in `package.json` `exports` against `scripts/package-boundaries.json`. Never import `src/oliv/` or `server/oliv/` from exported upstream package groups (fork-only additions belong in gitignored `scripts/package-boundaries.local.json`).
    - **Auto-Discovered Prettier Formatting:** `scripts/format.mjs` automatically discovers all runtime `.js`, `.mjs`, `.cjs`, and `.vue` files under `src/` and `server/` (excluding `*.test.mjs`). Always run `npm run format:check` (or `npm run format`) before committing.
    - **Unit Test Discovery:** `scripts/run-unit-tests.mjs` and `src/tooling/unitTestRunner.test.mjs` require every `*.test.mjs` in the repository to reside under `src/` or `server/`.

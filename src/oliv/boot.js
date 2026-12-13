@@ -5,16 +5,15 @@
  * Responsibilities:
  *  1. Runtime OSM 403 tile fallback: rewrites any dynamic volunteer
  *     `tile.openstreetmap.org` tile URL to Carto CDN.
- *  2. Client-side ADS-B fallback: when an Azure/datacenter proxy cannot reach
- *     OpenSky or adsb.lol within budget, seamlessly falls back from the user's
- *     browser to `https://api.airplanes.live/v2` and normalizes point responses
- *     into the OpenSky state-vector schema.
- *  3. Gemini-first default provider bootstrap: when only `GEMINI_API_KEY` is
- *     configured on the server and no provider preference is saved locally,
- *     seeds `gev.voice.provider` to `gemini` so O.L.I.V. CHAT & Gemini Live
- *     work out of the box without requiring an OpenAI key.
- *  4. Idempotent DOM branding observer: catches any dynamic or non-English
- *     fallback branding strings while preserving all upstream CSS classes.
+ *  2. Gemini-first default provider bootstrap + Cloud Run capability sync:
+ *     seeds `gev.voice.provider` to `gemini` when only `GEMINI_API_KEY` is
+ *     configured, and reflects Cloud Run read-only key management inside the
+ *     `POWER UP` (`#key-setup`) drawer without touching local `.env` files.
+ *  3. Idempotent DOM branding observer: catches any dynamic or non-English
+ *     fallback branding strings (including `O.L.I.V. · Scene` in Stories)
+ *     while preserving all upstream CSS classes.
+ *  4. 6-second mobile splash watchdog: clears stalled splash overlays and
+ *     surfaces a compact 1-tap reload pill if WebGL fails to mount.
  */
 
 import { installOlivMobileUx, registerOlivServiceWorker } from './mobileUx.js';
@@ -23,15 +22,10 @@ const FETCH_GUARD_SYMBOL = Symbol.for('oliv.fetchGuardInstalled');
 const WATCHDOG_SYMBOL = Symbol.for('oliv.splashWatchdogInstalled');
 const BOOT_SYMBOL = Symbol.for('oliv.runtimeBooted');
 const VOICE_PROVIDER_KEY = 'gev.voice.provider';
-const CLIENT_FALLBACK_TIMEOUT_MS = 3800;
 const CAPABILITIES_TIMEOUT_MS = 800;
 export const SPLASH_WATCHDOG_MS = 6000;
 const DEFAULT_CARTO_TILE_BASE =
   'https://a.basemaps.cartocdn.com/rastertiles/voyager';
-const AIRPLANES_LIVE_BASE = 'https://api.airplanes.live/v2';
-const FOOT_M = 0.3048;
-const KNOT_MPS = 0.514444;
-const FPM_TO_MPS = 0.00508;
 
 const VOLUNTEER_OSM_HOST_PARTS = Object.freeze([
   'tile',
@@ -42,27 +36,6 @@ const VOLUNTEER_OSM_TILE_PATTERN = new RegExp(
   `^https?:\\/\\/(?:[abc]\\.)?${VOLUNTEER_OSM_HOST_PARTS.join('\\.')}\\/(\\d+\\/\\d+\\/\\d+\\.png)(?:[?#].*)?$`,
   'i',
 );
-
-const EMITTER_CATEGORY_CODES = Object.freeze({
-  A0: 1,
-  A1: 2,
-  A2: 3,
-  A3: 4,
-  A4: 5,
-  A5: 6,
-  A6: 7,
-  A7: 8,
-  B0: 9,
-  B1: 10,
-  B2: 11,
-  B3: 12,
-  B4: 13,
-  B6: 14,
-  B7: 15,
-  C1: 16,
-  C2: 17,
-  C3: 18,
-});
 
 /**
  * Rewrite volunteer tile.openstreetmap.org tile URLs to Carto CDN.
@@ -78,101 +51,6 @@ export function rewriteVolunteerOsmUrl(
   return `${String(tileBase).replace(/\/+$/, '')}/${match[1]}`;
 }
 
-function finiteNumber(value) {
-  if (value === null || value === undefined || value === '') return null;
-  const n = Number(value);
-  return Number.isFinite(n) ? n : null;
-}
-
-/**
- * Normalize an `api.airplanes.live/v2/point/...` readsb payload into the
- * OpenSky `{ time, states }` structure consumed by the Flights layer.
- */
-export function normalizeAirplanesLivePointToOpenSky(payload) {
-  const responseNow = finiteNumber(payload?.now);
-  const nowSeconds =
-    responseNow === null
-      ? Math.floor(Date.now() / 1000)
-      : Math.floor(
-          responseNow > 10_000_000_000 ? responseNow / 1000 : responseNow,
-        );
-  const aircraft = Array.isArray(payload?.ac) ? payload.ac : [];
-  const states = [];
-  const emergencyByIcao = {};
-  const typeByIcao = {};
-  const seenHex = new Set();
-
-  for (const row of aircraft) {
-    const hex = String(row?.hex || '')
-      .trim()
-      .toLowerCase();
-    const lat = finiteNumber(row?.lat);
-    const lon = finiteNumber(row?.lon);
-    if (
-      !hex ||
-      lat === null ||
-      lon === null ||
-      Math.abs(lat) > 90 ||
-      Math.abs(lon) > 180 ||
-      seenHex.has(hex)
-    ) {
-      continue;
-    }
-    seenHex.add(hex);
-    const seenPos = Math.max(
-      0,
-      finiteNumber(row?.seen_pos) ?? finiteNumber(row?.seen) ?? 0,
-    );
-    const seen = Math.max(0, finiteNumber(row?.seen) ?? seenPos);
-    const onGround = row?.alt_baro === 'ground';
-    const altBaroFt = onGround ? null : finiteNumber(row?.alt_baro);
-    const altGeomFt = finiteNumber(row?.alt_geom);
-    const gsKt = finiteNumber(row?.gs);
-    const vrFpm =
-      finiteNumber(row?.baro_rate) ?? finiteNumber(row?.geom_rate) ?? null;
-    const track =
-      finiteNumber(row?.track) ?? finiteNumber(row?.true_heading) ?? null;
-    const categoryKey = String(row?.category || '')
-      .trim()
-      .toUpperCase();
-
-    states.push([
-      hex,
-      String(row?.flight || row?.r || '').trim() || null,
-      null,
-      Math.max(0, nowSeconds - seenPos),
-      Math.max(0, nowSeconds - seen),
-      lon,
-      lat,
-      altBaroFt === null ? null : altBaroFt * FOOT_M,
-      onGround,
-      gsKt === null ? null : gsKt * KNOT_MPS,
-      track,
-      vrFpm === null ? null : vrFpm * FPM_TO_MPS,
-      null,
-      altGeomFt === null ? null : altGeomFt * FOOT_M,
-      row?.squawk || null,
-      row?.spi === 1,
-      0,
-      EMITTER_CATEGORY_CODES[categoryKey] || 0,
-    ]);
-
-    if (typeof row?.emergency === 'string' && row.emergency.trim()) {
-      emergencyByIcao[hex] = row.emergency.trim().toLowerCase();
-    }
-    if (typeof row?.t === 'string' && row.t.trim()) {
-      typeByIcao[hex] = row.t.trim().toUpperCase();
-    }
-  }
-
-  return {
-    time: nowSeconds,
-    states,
-    ...(Object.keys(emergencyByIcao).length ? { emergencyByIcao } : {}),
-    ...(Object.keys(typeByIcao).length ? { typeByIcao } : {}),
-  };
-}
-
 /**
  * Rebrand runtime UI text without altering env var tokens like `GEV_ALLOWED_HOSTS`.
  */
@@ -186,6 +64,8 @@ export function rebrandText(value) {
     .replace(/\bask GEV\b/g, 'ask O.L.I.V.')
     .replace(/\bMessage GEV\b/g, 'Message O.L.I.V.')
     .replace(/\bTalk to GEV\b/g, 'Talk to O.L.I.V.')
+    .replace(/\bGEV\s*·\s*GEV scene\b/g, 'O.L.I.V. · Scene')
+    .replace(/\bGEV scene\b/g, 'Scene')
     .replace(/\bGEV Stories\b/g, 'O.L.I.V. Stories')
     .replace(/\bGEV Story\b/g, 'O.L.I.V. Story')
     .replace(/\bBack to GEV\b/g, 'Back to O.L.I.V.')
@@ -266,81 +146,55 @@ export function rebrandDomTree(root) {
   }
 }
 
-function parseRequestUrl(input, baseOrigin = 'http://localhost') {
-  try {
-    if (typeof input === 'string') return new URL(input, baseOrigin);
-    if (input instanceof URL) return input;
-    if (typeof input?.url === 'string') return new URL(input.url, baseOrigin);
-  } catch {
-    return null;
+/**
+ * Replace local `.env` save messaging inside `#key-setup` ("POWER UP") when
+ * running on Google Cloud Run (`meta[name="oliv-cloudrun"]` or
+ * `body[data-oliv-cloudrun="true"]`).
+ */
+export function syncCloudRunKeySetupNote(doc) {
+  if (!doc?.body) return false;
+  const isCloudRun =
+    doc.body.getAttribute?.('data-oliv-cloudrun') === 'true' ||
+    doc
+      .querySelector?.('meta[name="oliv-cloudrun"]')
+      ?.getAttribute?.('content') === 'true';
+  if (!isCloudRun) return false;
+
+  if (doc.body.getAttribute?.('data-oliv-cloudrun') !== 'true') {
+    doc.body.setAttribute?.('data-oliv-cloudrun', 'true');
   }
-  return null;
-}
 
-async function fetchBrowserAirplanesLiveFlights(url, nativeFetch, signal) {
-  const lat = finiteNumber(url.searchParams.get('lat'));
-  const lon = finiteNumber(url.searchParams.get('lon'));
-  if (lat === null || lon === null) return null;
-  const roundedLat = Math.round(lat * 4) / 4;
-  const roundedLon = Math.round(lon * 4) / 4;
-  const timeout = AbortSignal.timeout(CLIENT_FALLBACK_TIMEOUT_MS);
-  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  const upstream = await nativeFetch(
-    `${AIRPLANES_LIVE_BASE}/point/${roundedLat}/${roundedLon}/250`,
-    {
-      headers: { Accept: 'application/json' },
-      credentials: 'omit',
-      signal: combined,
-    },
-  );
-  if (!upstream.ok) return null;
-  const payload = await upstream.json();
-  const normalized = normalizeAirplanesLivePointToOpenSky(payload);
-  return new Response(JSON.stringify(normalized), {
-    status: 200,
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
-      'X-Feed-Source': 'airplanes.live (browser)',
-      'X-Flight-Source': 'airplanes.live',
-      'X-Flight-Coverage': '250nm browser fallback',
-      'X-Flight-Count': String(normalized.states.length),
-    },
-  });
-}
+  const keySetup = doc.getElementById?.('key-setup');
+  if (!keySetup) return true;
 
-async function fetchBrowserAirplanesLiveMilitary(nativeFetch, signal) {
-  const timeout = AbortSignal.timeout(CLIENT_FALLBACK_TIMEOUT_MS);
-  const combined = signal ? AbortSignal.any([signal, timeout]) : timeout;
-  const upstream = await nativeFetch(`${AIRPLANES_LIVE_BASE}/mil`, {
-    headers: { Accept: 'application/json' },
-    credentials: 'omit',
-    signal: combined,
-  });
-  if (!upstream.ok) return null;
-  const body = await upstream.text();
-  return new Response(body, {
-    status: 200,
-    headers: {
-      'Content-Type': 'application/json; charset=utf-8',
-      'Cache-Control': 'no-store',
-      'X-Feed-Source': 'airplanes.live',
-      'X-Feed-Cache': 'MISS',
-    },
-  });
+  const desc = keySetup.querySelector?.('#key-setup-description');
+  const cloudRunCopy =
+    'Running on Google Cloud Run (read-only configuration). Manage GEMINI_API_KEY, FIRMS_MAP_KEY, CESIUM_ION_TOKEN, GOOGLE_MAPS_API_KEY, OPENWATERS_API_KEY, and Upstash Redis variables in Cloud Run / Secret Manager; local .env writes are disabled.'; // i18n-ignore: O.L.I.V. Cloud Run setup
+  if (desc && desc.textContent !== cloudRunCopy) {
+    desc.textContent = cloudRunCopy;
+  }
+
+  const applyBtn = keySetup.querySelector?.('.key-setup-apply');
+  if (applyBtn) {
+    applyBtn.hidden = true;
+    applyBtn.disabled = true;
+  }
+
+  return true;
 }
 
 /**
- * Install an idempotent fetch guard that:
- *  - Rewrites volunteer `tile.openstreetmap.org` tiles to Carto CDN.
- *  - Provides browser-side `api.airplanes.live/v2` failover for `/api/flights`
- *    and `/api/military` when server-side datacenter IPs are throttled.
+ * Install an idempotent fetch guard that rewrites volunteer
+ * `tile.openstreetmap.org` tiles to Carto CDN.
+ *
+ * Flight failovers (`adsb.fi` primary + `adsb.lol` secondary) and keyless
+ * maritime AIS (`openwaters.io`) run strictly server-side with pacing and
+ * circuit breakers — zero feeders-only browser fallbacks.
  */
 export function installOlivFetchGuard(targetWindow = globalThis) {
   if (!targetWindow || typeof targetWindow.fetch !== 'function') return false;
   if (targetWindow[FETCH_GUARD_SYMBOL]) return false;
   const nativeFetch = targetWindow.fetch.bind(targetWindow);
-  const baseOrigin = targetWindow.location?.origin || 'http://localhost';
 
   targetWindow[FETCH_GUARD_SYMBOL] = true;
   targetWindow.fetch = async (input, init) => {
@@ -356,67 +210,37 @@ export function installOlivFetchGuard(targetWindow = globalThis) {
         return nativeFetch(new Request(rewritten, input), init);
       }
     }
-
-    const parsed = parseRequestUrl(input, baseOrigin);
-    const method = String(init?.method || input?.method || 'GET').toUpperCase();
-    const isFlights =
-      method === 'GET' &&
-      parsed?.origin === baseOrigin &&
-      parsed.pathname === '/api/flights';
-    const isMilitary =
-      method === 'GET' &&
-      parsed?.origin === baseOrigin &&
-      parsed.pathname === '/api/military';
-
-    if (!isFlights && !isMilitary) {
-      return nativeFetch(input, init);
-    }
-
-    const signal = init?.signal ?? input?.signal;
-    let response = null;
-    let firstError = null;
-    try {
-      response = await nativeFetch(input, init);
-      if (response.ok) return response;
-    } catch (error) {
-      if (signal?.aborted) throw error;
-      firstError = error;
-    }
-
-    const fallbackAllowed =
-      firstError !== null ||
-      [429, 502, 503, 504].includes(response?.status) ||
-      response?.headers?.get?.('x-oliv-client-fallback') === 'airplanes.live';
-
-    if (fallbackAllowed) {
-      try {
-        const direct = isFlights
-          ? await fetchBrowserAirplanesLiveFlights(parsed, nativeFetch, signal)
-          : await fetchBrowserAirplanesLiveMilitary(nativeFetch, signal);
-        if (direct) return direct;
-      } catch {
-        /* preserve original server response or error */
-      }
-    }
-
-    if (response) return response;
-    throw firstError;
+    return nativeFetch(input, init);
   };
   return true;
 }
 
 /**
  * Auto-select Gemini as default voice/chat provider when only GEMINI_API_KEY
- * is configured on the server and the user has not stored a preference yet.
+ * is configured on the server and the user has not stored a preference yet,
+ * and mirror Cloud Run capability flags onto `document.body`.
  */
 export async function seedGeminiDefaultProvider(targetWindow = globalThis) {
   try {
+    const doc = targetWindow?.document;
     const storage = targetWindow?.localStorage;
-    if (!storage || storage.getItem(VOICE_PROVIDER_KEY)) return null;
-    const metaProvider = targetWindow?.document
+    const isCloudRunMeta =
+      doc
+        ?.querySelector?.('meta[name="oliv-cloudrun"]')
+        ?.getAttribute?.('content') === 'true';
+    if (isCloudRunMeta) {
+      doc?.body?.setAttribute?.('data-oliv-cloudrun', 'true');
+      syncCloudRunKeySetupNote(doc);
+    }
+
+    const metaProvider = doc
       ?.querySelector?.('meta[name="oliv-default-provider"]')
       ?.getAttribute?.('content');
-    if (metaProvider === 'gemini') {
+    if (
+      metaProvider === 'gemini' &&
+      storage &&
+      !storage.getItem(VOICE_PROVIDER_KEY)
+    ) {
       storage.setItem(VOICE_PROVIDER_KEY, 'gemini');
       return 'gemini';
     }
@@ -427,8 +251,13 @@ export async function seedGeminiDefaultProvider(targetWindow = globalThis) {
     });
     if (!response.ok) return null;
     const data = await response.json();
+    if (data?.cloudRun && doc?.body) {
+      doc.body.setAttribute?.('data-oliv-cloudrun', 'true');
+      syncCloudRunKeySetupNote(doc);
+    }
     if (
       data?.defaultProvider === 'gemini' &&
+      storage &&
       !storage.getItem(VOICE_PROVIDER_KEY)
     ) {
       storage.setItem(VOICE_PROVIDER_KEY, 'gemini');
@@ -741,6 +570,7 @@ export function bootOliv(targetWindow = globalThis) {
   const applyBrand = () => {
     scheduled = false;
     rebrandDomTree(doc);
+    syncCloudRunKeySetupNote(doc);
   };
   const scheduleBrand = () => {
     if (scheduled) return;

@@ -105,6 +105,11 @@ export function registerOlivServiceWorker(targetWindow = globalThis) {
 }
 
 const MOBILE_UX_STYLES = `
+/* ── O.L.I.V. Cloud Run Read-Only POWER UP Guard (all viewports) ── */
+body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
+  display: none !important;
+}
+
 /* ── O.L.I.V. Mobile UX Overhaul (strictly < 768px; Desktop >= 768px untouched) ── */
 #oliv-mobile-hud-triggers,
 #oliv-mobile-search-backdrop,
@@ -202,9 +207,45 @@ const MOBILE_UX_STYLES = `
     justify-content: center;
   }
 
-  /* Shift HUD bottom-left readout clear of top trigger row */
+  /* ── 1b. Live Loading Toast Pill Clearance (strictly below [Search][Mic][Ask] row) ── */
+  body.oliv-mobile #global-loading-status,
+  body.oliv-mobile #traffic-sync-chip,
+  body.oliv-mobile #cctv-sync-chip {
+    top: calc(env(safe-area-inset-top, 0px) + 106px) !important;
+    left: 10px !important;
+    right: auto !important;
+    transform: none !important;
+    max-width: calc(100vw - 20px) !important;
+    padding: 6px 12px !important;
+    gap: 8px !important;
+    box-sizing: border-box !important;
+    overflow: hidden !important;
+    justify-content: flex-start !important;
+    text-align: left !important;
+    z-index: 160 !important;
+  }
+
+  body.oliv-mobile #global-loading-label {
+    flex: 0 1 auto !important;
+    min-width: 0 !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    white-space: nowrap !important;
+  }
+
+  body.oliv-mobile #global-loading-detail {
+    flex: 1 1 auto !important;
+    min-width: 0 !important;
+    max-width: 44vw !important;
+    overflow: hidden !important;
+    text-overflow: ellipsis !important;
+    white-space: nowrap !important;
+    text-align: left !important;
+  }
+
+  /* Shift HUD bottom-left readout clear of top trigger row & live status pill */
   body.mobile-shell #intel-hud .hud-bottom-left {
-    top: calc(env(safe-area-inset-top, 0px) + 104px) !important;
+    top: calc(env(safe-area-inset-top, 0px) + 140px) !important;
   }
 
   /* Collapse always-open bottom search dock by default on mobile */
@@ -212,7 +253,33 @@ const MOBILE_UX_STYLES = `
     display: none !important;
   }
 
-  body.oliv-mobile:not(.oliv-mobile-chat-open):not(.oliv-mobile-voice-active) #command-dock {
+  /* Cleanly hide bottom voice waveform bar whenever voice is inactive / exited */
+  body.oliv-mobile:not(.oliv-mobile-chat-open):not(.oliv-mobile-voice-active) #command-dock,
+  body.oliv-mobile:not(.oliv-mobile-chat-open):not(.oliv-mobile-voice-active) #command-dock .gev-voice-visualizer,
+  body.oliv-mobile:not(.oliv-mobile-chat-open):not(.oliv-mobile-voice-active) #command-dock #gev-assistant-phase {
+    display: none !important;
+    visibility: hidden !important;
+    pointer-events: none !important;
+  }
+
+  /* Active voice dock sits cleanly above bottom tabs without colliding with pills */
+  body.oliv-mobile.oliv-mobile-voice-active:not(.oliv-mobile-chat-open) #command-dock {
+    position: fixed !important;
+    left: 10px !important;
+    right: 10px !important;
+    bottom: calc(var(--oliv-tab-space) + 10px) !important;
+    width: auto !important;
+    max-width: none !important;
+    transform: none !important;
+    z-index: 225 !important;
+  }
+
+  body.oliv-mobile.oliv-mobile-voice-active:not(.oliv-mobile-chat-open) :is(
+    #oliv-mobile-timeline-pill,
+    #oliv-mobile-attribution-btn,
+    #oliv-mobile-attribution-popover,
+    #view-switcher
+  ) {
     display: none !important;
   }
 
@@ -283,11 +350,27 @@ const MOBILE_UX_STYLES = `
     border-radius: 0 0 12px 12px !important;
   }
 
-  body.oliv-mobile.oliv-mobile-search-open :is(#oliv-mobile-hud-triggers, #oliv-mobile-timeline-pill, #world-timeline, #oliv-mobile-attribution-btn, #oliv-mobile-attribution-popover, #view-switcher) {
+  /* Hide right-edge floating globe/video/Stories buttons & status chips while Search is open */
+  body.oliv-mobile.oliv-mobile-search-open :is(
+    #oliv-mobile-hud-triggers,
+    #oliv-mobile-timeline-pill,
+    #world-timeline,
+    #oliv-mobile-attribution-btn,
+    #oliv-mobile-attribution-popover,
+    #view-switcher,
+    #corner-actions,
+    #hStories,
+    #hPop,
+    #global-loading-status,
+    #traffic-sync-chip,
+    #cctv-sync-chip
+  ) {
     display: none !important;
+    visibility: hidden !important;
+    pointer-events: none !important;
   }
 
-  /* ── 2. O.L.I.V. CHAT Fullscreen Mobile Modal + Complete Background Occlusion ── */
+  /* ── 2. O.L.I.V. CHAT & DATA LIBRARY Fullscreen Mobile Modal Isolation ── */
   body.oliv-mobile.oliv-mobile-chat-open #command-dock {
     position: fixed !important;
     inset: 0 !important;
@@ -376,17 +459,28 @@ const MOBILE_UX_STYLES = `
     font-size: 16px !important;
   }
 
-  /* Occlude ALL background HUD chrome, right-edge buttons, search, timeline, and credits while chat is open */
-  body.oliv-mobile.oliv-mobile-chat-open :is(
+  body.oliv-mobile.oliv-mobile-library-open dialog#data-library[open] {
+    z-index: 960 !important;
+    max-height: 100dvh !important;
+    padding-bottom: env(safe-area-inset-bottom, 0px) !important;
+  }
+
+  /* Occlude ALL background HUD chrome, STORIES button, 4-tab bar, right-edge buttons, search, timeline, and credits while Chat or Data Library is open */
+  body.oliv-mobile:is(.oliv-mobile-chat-open, .oliv-mobile-library-open) :is(
     #gev-omnibar,
     #gev-omnibar .omnibar-results,
     #oliv-mobile-search-backdrop,
     #oliv-mobile-hud-triggers,
+    #hStories,
+    #hPop,
     #view-switcher,
     #corner-actions,
     #top-center-actions,
     #title-bar,
     #intel-hud,
+    #global-loading-status,
+    #traffic-sync-chip,
+    #cctv-sync-chip,
     #mobile-tab-bar,
     #mobile-sheet-backdrop,
     #left-panel-stack,
@@ -403,12 +497,25 @@ const MOBILE_UX_STYLES = `
     pointer-events: none !important;
   }
 
+  /* ── 2b. Orbital (> 4,500 km) HTML/DOM Storm & Callout Decluttering ── */
+  body.oliv-mobile[data-oliv-orbital-declutter='true'] :is(
+    #world-overlay-root > :not(canvas):not([data-selected='true']):not(.is-selected),
+    #world-overlay-action-list button:not([aria-pressed='true']),
+    #military-awareness-direction-overlay .military-awareness-direction-marker:not([data-selected='true']),
+    .gev-cyclone-callout:not(.is-selected):not([data-selected='true']),
+    .storm-callout:not(.is-selected):not([data-selected='true'])
+  ) {
+    display: none !important;
+    visibility: hidden !important;
+    pointer-events: none !important;
+  }
+
   /* ── 3. Collapsed Timeline Pill (● LIVE · HH:MM UTC) ── */
   body.oliv-mobile:not(.oliv-mobile-timeline-expanded) #world-timeline {
     display: none !important;
   }
 
-  body.oliv-mobile.oliv-has-timeline:not([data-mobile-sheet]):not(.oliv-mobile-chat-open):not(.oliv-mobile-search-open):not(.cockpit-mode):not(.recording-mode):not(.ui-clean-view) #oliv-mobile-timeline-pill {
+  body.oliv-mobile.oliv-has-timeline:not([data-mobile-sheet]):not(.oliv-mobile-chat-open):not(.oliv-mobile-library-open):not(.oliv-mobile-search-open):not(.cockpit-mode):not(.recording-mode):not(.ui-clean-view) #oliv-mobile-timeline-pill {
     position: fixed;
     left: 50%;
     bottom: calc(var(--oliv-tab-space) + 10px);
@@ -450,7 +557,7 @@ const MOBILE_UX_STYLES = `
     font-size: 10px;
   }
 
-  body.oliv-mobile.oliv-mobile-timeline-expanded:not([data-mobile-sheet]):not(.oliv-mobile-chat-open):not(.oliv-mobile-search-open) #world-timeline {
+  body.oliv-mobile.oliv-mobile-timeline-expanded:not([data-mobile-sheet]):not(.oliv-mobile-chat-open):not(.oliv-mobile-library-open):not(.oliv-mobile-search-open) #world-timeline {
     position: fixed !important;
     left: 10px !important;
     right: 10px !important;
@@ -480,7 +587,7 @@ const MOBILE_UX_STYLES = `
     display: none !important;
   }
 
-  body.oliv-mobile:not([data-mobile-sheet]):not(.oliv-mobile-chat-open):not(.oliv-mobile-search-open):not(.cockpit-mode):not(.recording-mode):not(.ui-clean-view) #oliv-mobile-attribution-btn {
+  body.oliv-mobile:not([data-mobile-sheet]):not(.oliv-mobile-chat-open):not(.oliv-mobile-library-open):not(.oliv-mobile-search-open):not(.cockpit-mode):not(.recording-mode):not(.ui-clean-view) #oliv-mobile-attribution-btn {
     position: fixed;
     left: 10px;
     bottom: calc(var(--oliv-tab-space) + 10px);
@@ -502,7 +609,7 @@ const MOBILE_UX_STYLES = `
     cursor: pointer;
   }
 
-  body.oliv-mobile.oliv-mobile-attribution-open:not([data-mobile-sheet]):not(.oliv-mobile-chat-open):not(.oliv-mobile-search-open) #oliv-mobile-attribution-popover {
+  body.oliv-mobile.oliv-mobile-attribution-open:not([data-mobile-sheet]):not(.oliv-mobile-chat-open):not(.oliv-mobile-library-open):not(.oliv-mobile-search-open) #oliv-mobile-attribution-popover {
     position: fixed;
     left: 10px;
     right: 10px;
@@ -779,6 +886,36 @@ function isLayerRowActive(row) {
   );
 }
 
+const INACTIVE_VOICE_STATUSES = new Set([
+  '',
+  'idle',
+  'off',
+  'disconnected',
+  'closed',
+  'stopped',
+  'error',
+  'unavailable',
+]);
+
+/**
+ * Determine whether a live voice session (connecting / listening / speaking)
+ * is actively running so exiting/canceling voice mode immediately hides the
+ * mobile bottom waveform bar without lingering over bottom HUD controls.
+ */
+export function isVoiceSessionActive(voiceCtrl) {
+  if (!voiceCtrl) return false;
+  if (voiceCtrl.getAttribute?.('data-assistant-mode') !== 'voice') {
+    return false;
+  }
+  const status = String(voiceCtrl.getAttribute?.('data-status') || '')
+    .trim()
+    .toLowerCase();
+  if (INACTIVE_VOICE_STATUSES.has(status)) {
+    return false;
+  }
+  return true;
+}
+
 function extractAttributionText(doc) {
   const parts = [];
   const seen = new Set();
@@ -811,10 +948,33 @@ function extractAttributionText(doc) {
     addText(cesiumCredits.textContent);
   }
 
+  const joinedLower = parts.join(' ').toLowerCase();
+  const vesselsRow = doc.querySelector?.(
+    '.data-toggle-row[data-layer-id="ais-live-vessels"]',
+  );
+  if (isLayerRowActive(vesselsRow) && !joinedLower.includes('open waters')) {
+    // i18n-ignore: O.L.I.V. mobile UX
+    addText('Open Waters AIS (openwaters.io)');
+  }
+  const flightsRow = doc.querySelector?.(
+    '.data-toggle-row[data-layer-id="flights"]',
+  );
+  const milRow = doc.querySelector?.(
+    '.data-toggle-row[data-layer-id="military"]',
+  );
+  if (
+    (isLayerRowActive(flightsRow) || isLayerRowActive(milRow)) &&
+    !joinedLower.includes('adsb.fi') &&
+    !joinedLower.includes('adsb.lol')
+  ) {
+    // i18n-ignore: O.L.I.V. mobile UX
+    addText('adsb.fi / adsb.lol');
+  }
+
   // i18n-ignore: O.L.I.V. mobile UX
   return parts.length > 0
     ? parts.join(' · ')
-    : 'Esri, CARTO, OpenStreetMap, Cesium';
+    : 'Esri, CARTO, OpenStreetMap, Cesium, Open Waters AIS, adsb.fi';
 }
 
 function pickPrimaryOmnibarPlaceRow(listEl) {
@@ -984,10 +1144,26 @@ export function installOlivMobileUx(targetWindow = globalThis) {
     }
   };
 
+  const syncOrbitalDeclutterAttribute = (altitudeMeters) => {
+    if (!doc.body) return;
+    const declutter =
+      isMobileViewport(targetWindow) &&
+      Number.isFinite(altitudeMeters) &&
+      altitudeMeters > MOBILE_ALTITUDE_DECLUTTER_M;
+    if (declutter) {
+      if (doc.body.getAttribute('data-oliv-orbital-declutter') !== 'true') {
+        doc.body.setAttribute('data-oliv-orbital-declutter', 'true');
+      }
+    } else if (doc.body.hasAttribute('data-oliv-orbital-declutter')) {
+      doc.body.removeAttribute('data-oliv-orbital-declutter');
+    }
+  };
+
   const syncCesiumViewerDeclutter = (viewer) => {
     if (!viewer || viewer.isDestroyed?.()) return;
     const mobile = isMobileViewport(targetWindow);
     const altitude = getCesiumCameraAltitude(viewer);
+    syncOrbitalDeclutterAttribute(altitude);
     const declutter = shouldDeclutterMobileLabel({
       isMobile: mobile,
       altitudeMeters: altitude,
@@ -1067,10 +1243,12 @@ export function installOlivMobileUx(targetWindow = globalThis) {
     syncCesiumViewerDeclutter(viewer);
   };
 
-  // Expose zero-touch hooks called by injected Vite transforms in worldOverlay.js
-  // and applicationViewer.js.
+  // Expose zero-touch hooks called by injected Vite transforms in worldOverlay.js,
+  // applicationViewer.js, and cyclones/index.js.
   const prevSkipHook = targetWindow.__OLIV_SKIP_OVERLAY_LANE__;
   const prevViewerHook = targetWindow.__OLIV_ON_CESIUM_VIEWER__;
+  const prevEyeHeightHook = targetWindow.__OLIV_ON_EYE_HEIGHT__;
+  const prevIsMobileHook = targetWindow.__OLIV_IS_MOBILE__;
   targetWindow.__OLIV_SKIP_OVERLAY_LANE__ = (laneId, eyeHeight) =>
     shouldDeclutterMobileLabel({
       isMobile: isMobileViewport(targetWindow),
@@ -1081,11 +1259,18 @@ export function installOlivMobileUx(targetWindow = globalThis) {
     attachCesiumViewer(viewer);
     if (typeof prevViewerHook === 'function') prevViewerHook(viewer);
   };
+  targetWindow.__OLIV_ON_EYE_HEIGHT__ = (eyeHeight) => {
+    syncOrbitalDeclutterAttribute(eyeHeight);
+    if (typeof prevEyeHeightHook === 'function') prevEyeHeightHook(eyeHeight);
+  };
+  targetWindow.__OLIV_IS_MOBILE__ = () => isMobileViewport(targetWindow);
   if (globalThis !== targetWindow) {
     globalThis.__OLIV_SKIP_OVERLAY_LANE__ =
       targetWindow.__OLIV_SKIP_OVERLAY_LANE__;
     globalThis.__OLIV_ON_CESIUM_VIEWER__ =
       targetWindow.__OLIV_ON_CESIUM_VIEWER__;
+    globalThis.__OLIV_ON_EYE_HEIGHT__ = targetWindow.__OLIV_ON_EYE_HEIGHT__;
+    globalThis.__OLIV_IS_MOBILE__ = targetWindow.__OLIV_IS_MOBILE__;
   }
 
   // ── Search Overlay Control ──
@@ -1674,19 +1859,25 @@ export function installOlivMobileUx(targetWindow = globalThis) {
     const mobile = isMobileViewport(targetWindow);
     const chatPanel = doc.getElementById('gev-chat-panel');
     const voiceCtrl = doc.getElementById('gev-voice-control');
+    const dataLibrary = doc.getElementById('data-library');
     const chatOpen =
       mobile &&
       Boolean(chatPanel) &&
       !chatPanel.hidden &&
       chatPanel.getAttribute('data-minimized') !== 'true';
-    const voiceActive =
-      mobile && voiceCtrl?.getAttribute('data-assistant-mode') === 'voice';
+    const dataLibraryOpen =
+      mobile && Boolean(dataLibrary?.hasAttribute?.('open'));
+    const voiceActive = mobile && !chatOpen && isVoiceSessionActive(voiceCtrl);
 
     const wasChatOpen = doc.body.classList.contains('oliv-mobile-chat-open');
+    const wasLibraryOpen = doc.body.classList.contains(
+      'oliv-mobile-library-open',
+    );
     toggleClassIfChanged(doc.body, 'oliv-mobile-chat-open', chatOpen);
+    toggleClassIfChanged(doc.body, 'oliv-mobile-library-open', dataLibraryOpen);
     toggleClassIfChanged(doc.body, 'oliv-mobile-voice-active', voiceActive);
 
-    if (chatOpen && !wasChatOpen) {
+    if ((chatOpen && !wasChatOpen) || (dataLibraryOpen && !wasLibraryOpen)) {
       if (searchOpen) setSearchOpen(false);
       if (attributionOpen) setAttributionOpen(false);
     }
@@ -1720,8 +1911,10 @@ export function installOlivMobileUx(targetWindow = globalThis) {
           toggleClassIfChanged(doc.body, 'oliv-mobile-attribution-open', false);
         }
         toggleClassIfChanged(doc.body, 'oliv-mobile-chat-open', false);
+        toggleClassIfChanged(doc.body, 'oliv-mobile-library-open', false);
         toggleClassIfChanged(doc.body, 'oliv-mobile-voice-active', false);
         toggleClassIfChanged(doc.body, 'oliv-mobile-timeline-expanded', false);
+        removeAttrIfPresent(doc.body, 'data-oliv-orbital-declutter');
         syncInputHints();
         syncAllCesiumViewers();
         return;
@@ -1949,8 +2142,9 @@ export function installOlivMobileUx(targetWindow = globalThis) {
     syncAllCesiumViewers();
   });
 
-  // Observe DOM mutations so Vue re-renders (tabs, chat open/close, timeline ticks,
-  // layer toggle updates, omnibar mounts) stay continuously synced.
+  // Observe DOM mutations so Vue re-renders (tabs, chat/library open/close,
+  // voice status changes, timeline ticks, layer toggle updates, omnibar mounts)
+  // stay continuously synced.
   const ObserverCtor = targetWindow.MutationObserver;
   if (typeof ObserverCtor === 'function' && doc.documentElement) {
     observer = new ObserverCtor((mutations) => {
@@ -1962,10 +2156,12 @@ export function installOlivMobileUx(targetWindow = globalThis) {
           m.type === 'childList' ||
           (m.type === 'attributes' &&
             (m.attributeName === 'hidden' ||
+              m.attributeName === 'open' ||
               m.attributeName === 'class' ||
               m.attributeName === 'data-mobile-sheet' ||
               m.attributeName === 'data-chat-open' ||
               m.attributeName === 'data-assistant-mode' ||
+              m.attributeName === 'data-status' ||
               m.attributeName === 'data-minimized' ||
               m.attributeName === 'datetime' ||
               m.attributeName === 'aria-pressed'))
@@ -1981,10 +2177,12 @@ export function installOlivMobileUx(targetWindow = globalThis) {
       attributes: true,
       attributeFilter: [
         'hidden',
+        'open',
         'class',
         'data-mobile-sheet',
         'data-chat-open',
         'data-assistant-mode',
+        'data-status',
         'data-minimized',
         'datetime',
         'aria-pressed',
@@ -2025,12 +2223,22 @@ export function installOlivMobileUx(targetWindow = globalThis) {
       if (prevViewerHook)
         targetWindow.__OLIV_ON_CESIUM_VIEWER__ = prevViewerHook;
       else delete targetWindow.__OLIV_ON_CESIUM_VIEWER__;
+      if (prevEyeHeightHook)
+        targetWindow.__OLIV_ON_EYE_HEIGHT__ = prevEyeHeightHook;
+      else delete targetWindow.__OLIV_ON_EYE_HEIGHT__;
+      if (prevIsMobileHook) targetWindow.__OLIV_IS_MOBILE__ = prevIsMobileHook;
+      else delete targetWindow.__OLIV_IS_MOBILE__;
       if (globalThis !== targetWindow) {
         if (prevSkipHook) globalThis.__OLIV_SKIP_OVERLAY_LANE__ = prevSkipHook;
         else delete globalThis.__OLIV_SKIP_OVERLAY_LANE__;
         if (prevViewerHook)
           globalThis.__OLIV_ON_CESIUM_VIEWER__ = prevViewerHook;
         else delete globalThis.__OLIV_ON_CESIUM_VIEWER__;
+        if (prevEyeHeightHook)
+          globalThis.__OLIV_ON_EYE_HEIGHT__ = prevEyeHeightHook;
+        else delete globalThis.__OLIV_ON_EYE_HEIGHT__;
+        if (prevIsMobileHook) globalThis.__OLIV_IS_MOBILE__ = prevIsMobileHook;
+        else delete globalThis.__OLIV_IS_MOBILE__;
       }
       delete targetWindow[MOBILE_UX_SYMBOL];
     },

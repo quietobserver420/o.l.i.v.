@@ -50,11 +50,17 @@ import { apiNotFoundPlugin } from '../standalone/api-not-found.js';
 import { googleTokenUnavailablePlugin } from '../standalone/google-token-unavailable.js';
 import { standaloneVoiceTools } from '../standalone/voiceTools.js';
 import {
+  attachCloudAuthUpgradeGate,
   createCloudAuthGateMiddleware,
   isCloudRunEnvironment,
   isProtectedApiPath,
   OLIV_CLOUD_AUTH_VERIFIED,
 } from './cloudAuthGate.mjs';
+import {
+  createCloudRunKeySetupMiddleware,
+  injectRuntimeClientMeta,
+  sanitizeRuntimeEnvKeys,
+} from './runtimeKeyBridge.mjs';
 import { createOlivServiceWorkerMiddleware } from './serviceWorker.mjs';
 import { olivServerPlugin } from './viteConfig.mjs';
 
@@ -292,22 +298,6 @@ function resolveSafeStaticPath(distDir, pathname) {
   return candidate;
 }
 
-function injectGeminiDefaultMeta(html, currentEnv) {
-  const hasGemini = Boolean(String(currentEnv?.GEMINI_API_KEY || '').trim());
-  const hasOpenAi = Boolean(String(currentEnv?.OPENAI_API_KEY || '').trim());
-  if (
-    !hasGemini ||
-    hasOpenAi ||
-    html.includes('name="oliv-default-provider"')
-  ) {
-    return html;
-  }
-  return html.replace(
-    /<\/head>/i,
-    '  <meta name="oliv-default-provider" content="gemini" />\n</head>',
-  );
-}
-
 function createStaticDistHandler({
   distDir = DEFAULT_DIST_DIR,
   env = () => process.env,
@@ -394,7 +384,7 @@ function createStaticDistHandler({
         res.setHeader(header, value);
       }
       const rawHtml = readFileSync(filePath, 'utf8');
-      const finalHtml = injectGeminiDefaultMeta(rawHtml, env());
+      const finalHtml = injectRuntimeClientMeta(rawHtml, env());
       const bodyBuffer = Buffer.from(finalHtml, 'utf8');
       const encoding = selectCompression(req, ext, bodyBuffer.length);
       res.setHeader('Content-Type', contentType);
@@ -492,6 +482,9 @@ export function createCloudRunServer({
     stack.handle(req, res, staticHandler);
   });
 
+  // 0. WebSocket / HTTP Upgrade HMAC cookie authentication gate (runs before any upgrade listener).
+  attachCloudAuthUpgradeGate(httpServer, { env, now });
+
   // 1. Healthcheck + fail-closed Cloud Run passcode gate (always runs first).
   stack.use(createCloudAuthGateMiddleware({ env, now }));
 
@@ -579,7 +572,10 @@ export function createCloudRunServer({
     },
   };
 
-  // 5. O.L.I.V. Stage 1 server spine (resilient proxies + Gemini HUD + capabilities).
+  // 4b. Read-only Cloud Run POWER UP status & write refusal (`/api/setup/*`).
+  stack.use('/api/setup', createCloudRunKeySetupMiddleware({ env }));
+
+  // 5. O.L.I.V. Stage 1 server spine (Open Waters AIS, resilient proxies, Gemini HUD, capabilities).
   olivServerPlugin({ env }).configurePreviewServer(serverShim);
 
   // Ensure ephemeral /tmp runtime directories exist (Cloud Run mounts a fresh
@@ -656,6 +652,9 @@ export function startCloudRunServer({
   port = resolveListenPort(process.env.PORT),
   distDir = DEFAULT_DIST_DIR,
 } = {}) {
+  // Sanitize Cloud Run Secret Manager / env keys (including `AQ.` Gemini keys)
+  // before upstream provider middlewares initialize.
+  sanitizeRuntimeEnvKeys(process.env);
   const server = createCloudRunServer({ distDir });
   server.listen(port, host, () => {
     const mode = process.env.K_SERVICE ? 'cloudrun' : 'standalone';

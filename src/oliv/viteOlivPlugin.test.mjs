@@ -26,6 +26,7 @@ import {
 import {
   MOBILE_ALTITUDE_DECLUTTER_M,
   installOlivMobileUx,
+  isVoiceSessionActive,
   registerOlivServiceWorker,
   shouldDeclutterMobileLabel,
 } from './mobileUx.js';
@@ -35,10 +36,10 @@ const {
   SPLASH_WATCHDOG_MS,
   installOlivFetchGuard,
   installSplashWatchdog,
-  normalizeAirplanesLivePointToOpenSky,
   rebrandDomTree,
   rewriteVolunteerOsmUrl,
   seedGeminiDefaultProvider,
+  syncCloudRunKeySetupNote,
 } = await import('./boot.js');
 
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -218,7 +219,7 @@ test('viteOlivPlugin serves rebranded manifest in dev/preview and emits it in bu
   assert.equal(JSON.parse(emitted[0].source).short_name, 'O.L.I.V.');
 });
 
-test('boot.js rewrites runtime OSM URLs, rebrands DOM split spans, and falls back to airplanes.live', async () => {
+test('boot.js rewrites runtime OSM URLs, rebrands DOM split spans & Stories, syncs Cloud Run POWER UP note, and never calls airplanes.live', async () => {
   assert.equal(
     rewriteVolunteerOsmUrl('https://tile.openstreetmap.org/5/12/18.png'),
     'https://a.basemaps.cartocdn.com/rastertiles/voyager/5/12/18.png',
@@ -232,34 +233,20 @@ test('boot.js rewrites runtime OSM URLs, rebrands DOM split spans, and falls bac
     'https://tile.googleapis.com/v1/3dtiles/root.json',
   );
 
-  const normalized = normalizeAirplanesLivePointToOpenSky({
-    now: 1733212800000,
-    ac: [
-      {
-        hex: '7C1234',
-        flight: 'QFA401 ',
-        lat: -34.44,
-        lon: 138.51,
-        alt_baro: 10000,
-        gs: 250,
-        track: 180,
-        t: 'B738',
-        category: 'A3',
-      },
-    ],
-  });
-  assert.equal(normalized.states.length, 1);
-  assert.equal(normalized.states[0][0], '7c1234');
-  assert.equal(normalized.states[0][1], 'QFA401');
-  assert.equal(normalized.typeByIcao['7c1234'], 'B738');
-
   const win = new Window();
+  win.document.head.innerHTML =
+    '<meta name="oliv-cloudrun" content="true" />';
   win.document.title = "God's Eye View";
   win.document.body.innerHTML = `
     <span id="title-wordmark" translate="no">GOD'S EYE <span class="title-accent">VIEW</span></span>
     <strong>GEV CHAT</strong>
+    <span class="story-subtitle">GEV · GEV scene</span>
     <textarea aria-label="Message GEV" placeholder="Ask GEV anything about the map…"></textarea>
     <p>GEV_ALLOWED_HOSTS stays intact</p>
+    <aside id="key-setup">
+      <p id="key-setup-description">Local .env setup</p>
+      <button class="key-setup-apply">SAVE KEYS</button>
+    </aside>
   `;
   rebrandDomTree(win.document);
   assert.equal(win.document.title, 'O.L.I.V. — Omni Live Intelligence View');
@@ -273,6 +260,10 @@ test('boot.js rewrites runtime OSM URLs, rebrands DOM split spans, and falls bac
   );
   assert.equal(win.document.querySelector('strong').textContent, 'O.L.I.V. CHAT');
   assert.equal(
+    win.document.querySelector('.story-subtitle').textContent,
+    'O.L.I.V. · Scene',
+  );
+  assert.equal(
     win.document.querySelector('textarea').getAttribute('placeholder'),
     'Ask O.L.I.V. anything about the map…',
   );
@@ -281,7 +272,17 @@ test('boot.js rewrites runtime OSM URLs, rebrands DOM split spans, and falls bac
     'GEV_ALLOWED_HOSTS stays intact',
   );
 
-  // Fetch guard: OSM tile rewrite + airplanes.live browser failover
+  // Cloud Run read-only POWER UP note hides SAVE KEYS button
+  assert.equal(syncCloudRunKeySetupNote(win.document), true);
+  assert.equal(win.document.body.getAttribute('data-oliv-cloudrun'), 'true');
+  assert.match(
+    win.document.querySelector('#key-setup-description').textContent,
+    /Google Cloud Run.*read-only/i,
+  );
+  assert.equal(win.document.querySelector('.key-setup-apply').hidden, true);
+  assert.equal(win.document.querySelector('.key-setup-apply').disabled, true);
+
+  // Fetch guard: OSM tile rewrite to Carto CDN only (zero airplanes.live calls)
   const requestedUrls = [];
   const fakeWindow = {
     location: { origin: 'https://test-4173.app.github.dev' },
@@ -290,22 +291,10 @@ test('boot.js rewrites runtime OSM URLs, rebrands DOM split spans, and falls bac
       if (String(url).startsWith('https://a.basemaps.cartocdn.com/')) {
         return new Response('png', { status: 200 });
       }
-      if (String(url).includes('/api/flights')) {
-        return new Response('{"error":"throttled"}', {
-          status: 503,
-          headers: { 'X-Oliv-Client-Fallback': 'airplanes.live' },
-        });
-      }
-      if (String(url).startsWith('https://api.airplanes.live/v2/point/')) {
-        return Response.json({
-          now: 1733212800,
-          ac: [{ hex: 'abc001', lat: -34.5, lon: 138.5, alt_baro: 5000 }],
-        });
-      }
       if (String(url) === '/api/oliv/capabilities') {
-        return Response.json({ defaultProvider: 'gemini' });
+        return Response.json({ defaultProvider: 'gemini', cloudRun: true });
       }
-      return new Response('', { status: 404 });
+      return new Response('', { status: 503 });
     },
     localStorage: (() => {
       const store = new Map();
@@ -326,11 +315,13 @@ test('boot.js rewrites runtime OSM URLs, rebrands DOM split spans, and falls bac
     'https://a.basemaps.cartocdn.com/rastertiles/voyager/4/10/11.png',
   );
 
+  // Failing /api/flights passes through server error cleanly without hitting airplanes.live
   const flightsRes = await fakeWindow.fetch('/api/flights?lat=-34.44&lon=138.51');
-  assert.equal(flightsRes.status, 200);
-  assert.equal(flightsRes.headers.get('x-flight-source'), 'airplanes.live');
-  const flightsBody = await flightsRes.json();
-  assert.equal(flightsBody.states[0][0], 'abc001');
+  assert.equal(flightsRes.status, 503);
+  assert.equal(
+    requestedUrls.some((u) => u.includes('airplanes.live')),
+    false,
+  );
 
   const seeded = await seedGeminiDefaultProvider(fakeWindow);
   assert.equal(seeded, 'gemini');
@@ -882,6 +873,131 @@ test('mobileUx.js manages mobile chat occlusion, keyboard enterkeyhint, place En
   win.__OLIV_ON_CESIUM_VIEWER__(fakeViewer); // idempotent; trigger altitude sync via resize
   win.dispatchEvent(new win.Event('resize'));
   assert.equal(e1.label.show, true, 'label restored below 4,500 km');
+
+  ux.disconnect();
+});
+
+test('Step 1B transforms rebrand Stories, unlock keyless Open Waters AIS, guard mobile cyclone auto-select, and bridge runtime tile meta keys', () => {
+  const storyCatalog = readRepo('src/stories/catalog.js');
+  const rebrandedCatalog = rebrandSource(storyCatalog, '/app/src/stories/catalog.js');
+  assert.match(rebrandedCatalog, /creator:\s*'O\.L\.I\.V\.'/);
+  assert.match(rebrandedCatalog, /An O\.L\.I\.V\. scene, played on the live globe\./);
+
+  const storyMeta = readRepo('src/stories/storyMeta.js');
+  const rebrandedMeta = rebrandSource(storyMeta, '/app/src/stories/storyMeta.js');
+  assert.equal(rebrandedMeta.includes("'GEV scene'"), false);
+  assert.ok(rebrandedMeta.includes("t('Scene')"));
+
+  const vesselsQueries = readRepo('src/layers/vessels/queries.js');
+  const unlockedVessels = injectOlivRuntimeHooks(
+    vesselsQueries,
+    '/app/src/layers/vessels/queries.js',
+  );
+  assert.ok(unlockedVessels.includes("source: 'Open Waters AIS',"));
+  assert.ok(unlockedVessels.includes('requiresKeyId: null,'));
+  assert.equal(unlockedVessels.includes("requiresKeyId: 'aisstream'"), false);
+
+  const cyclonesIndex = readRepo('src/layers/cyclones/index.js');
+  const guardedCyclones = injectOlivRuntimeHooks(
+    cyclonesIndex,
+    '/app/src/layers/cyclones/index.js',
+  );
+  assert.ok(guardedCyclones.includes('globalThis.__OLIV_IS_MOBILE__?.()'));
+
+  const worldOverlay = readRepo('src/overlays/worldOverlay.js');
+  const hookedOverlay = injectOlivRuntimeHooks(
+    worldOverlay,
+    '/app/src/overlays/worldOverlay.js',
+  );
+  assert.ok(hookedOverlay.includes('__OLIV_ON_EYE_HEIGHT__'));
+  assert.ok(hookedOverlay.includes('__OLIV_SKIP_OVERLAY_LANE__'));
+
+  const mainJs = readRepo('src/main.js');
+  const bridgedMain = injectOlivRuntimeHooks(mainJs, '/app/src/main.js');
+  assert.ok(bridgedMain.includes('meta[name="oliv-google-maps-key"]'));
+  assert.ok(bridgedMain.includes('meta[name="oliv-cesium-token"]'));
+});
+
+test('Step 1B mobile micro-polish: top toast clearance, Chat & Data Library modal isolation, Search right-edge hide, voice waveform exit cleanup, and orbital DOM callout declutter', () => {
+  const win = new Window({ url: 'https://oliv-test.a.run.app/' });
+  win.innerWidth = 390;
+  win.matchMedia = (q) => ({
+    matches: q.includes('767.98'),
+    media: q,
+    addEventListener() {},
+    removeEventListener() {},
+  });
+
+  win.document.body.className = 'mobile-shell';
+  win.document.body.innerHTML = `
+    <div id="global-loading-status"><span id="global-loading-label">REFRESHING LIVE DATA</span><span id="global-loading-detail">LIVE FLIGHTS</span></div>
+    <div id="gev-stories-host"><button id="hStories">STORIES</button></div>
+    <div id="view-switcher"></div>
+    <div id="corner-actions"></div>
+    <div id="gev-omnibar"><div class="omnibar-field"><input id="gev-omnibar-input" /></div></div>
+    <div id="command-dock">
+      <div id="gev-voice-control" data-assistant-mode="voice" data-status="connecting">
+        <div class="gev-voice-visualizer"></div>
+        <div id="gev-assistant-phase">Connecting…</div>
+        <section id="gev-chat-panel" hidden></section>
+      </div>
+    </div>
+    <dialog id="data-library"></dialog>
+    <div id="data-panel"><div id="data-toggles">
+      <div class="data-toggle-row" data-layer-id="ais-live-vessels"><button class="data-toggle-btn active" aria-pressed="true">Vessels</button></div>
+      <div class="data-toggle-row" data-layer-id="flights"><button class="data-toggle-btn active" aria-pressed="true">Flights</button></div>
+    </div></div>
+    <nav id="mobile-tab-bar"><button class="mobile-tab" data-mobile-sheet="layers"></button></nav>
+    <div id="gev-credits"><span class="gev-credits-suppliers">Esri</span></div>
+  `;
+
+  const ux = installOlivMobileUx(win);
+  const cssText = win.document.getElementById('oliv-mobile-ux-styles').textContent;
+
+  // 1. Top-left toast sits below [Search][Mic][Ask] row with ellipsis & padding
+  assert.match(cssText, /body\.oliv-mobile #global-loading-status[\s\S]*top:\s*calc\(env\(safe-area-inset-top,\s*0px\)\s*\+\s*106px\)/);
+  assert.match(cssText, /body\.oliv-mobile #global-loading-label[\s\S]*text-overflow:\s*ellipsis/);
+
+  // 2. Modal isolation rules hide #hStories and #mobile-tab-bar in Chat & Data Library, and right-edge buttons in Search
+  assert.match(cssText, /body\.oliv-mobile:is\(\.oliv-mobile-chat-open,\s*\.oliv-mobile-library-open\)[\s\S]*#hStories[\s\S]*#mobile-tab-bar/);
+  assert.match(cssText, /body\.oliv-mobile\.oliv-mobile-search-open[\s\S]*#view-switcher[\s\S]*#corner-actions[\s\S]*#hStories/);
+
+  // 3. Active connecting voice session sets oliv-mobile-voice-active; exiting/canceling clears it immediately
+  const voiceCtrl = win.document.getElementById('gev-voice-control');
+  assert.equal(isVoiceSessionActive(voiceCtrl), true);
+  assert.equal(win.document.body.classList.contains('oliv-mobile-voice-active'), true);
+
+  voiceCtrl.setAttribute('data-status', 'idle');
+  ux.sync();
+  assert.equal(isVoiceSessionActive(voiceCtrl), false);
+  assert.equal(win.document.body.classList.contains('oliv-mobile-voice-active'), false);
+
+  voiceCtrl.setAttribute('data-status', 'error');
+  assert.equal(isVoiceSessionActive(voiceCtrl), false);
+
+  // 4. Opening DATA LIBRARY dialog toggles oliv-mobile-library-open and closes Search overlay
+  ux.setSearchOpen(true);
+  assert.equal(win.document.body.classList.contains('oliv-mobile-search-open'), true);
+  win.document.getElementById('data-library').setAttribute('open', '');
+  ux.sync();
+  assert.equal(win.document.body.classList.contains('oliv-mobile-library-open'), true);
+  assert.equal(win.document.body.classList.contains('oliv-mobile-search-open'), false);
+  win.document.getElementById('data-library').removeAttribute('open');
+  ux.sync();
+  assert.equal(win.document.body.classList.contains('oliv-mobile-library-open'), false);
+
+  // 5. Orbital > 4,500 km hook toggles data-oliv-orbital-declutter="true" for HTML/DOM storm callouts
+  assert.equal(win.__OLIV_IS_MOBILE__(), true);
+  win.__OLIV_ON_EYE_HEIGHT__(8_000_000);
+  assert.equal(win.document.body.getAttribute('data-oliv-orbital-declutter'), 'true');
+  win.__OLIV_ON_EYE_HEIGHT__(2_000_000);
+  assert.equal(win.document.body.hasAttribute('data-oliv-orbital-declutter'), false);
+
+  // 6. Attribution popover includes Open Waters AIS and adsb.fi / adsb.lol when feeds are active
+  win.document.getElementById('oliv-mobile-attribution-btn').click();
+  const attrText = win.document.querySelector('#oliv-mobile-attribution-popover .oliv-attr-body').textContent;
+  assert.match(attrText, /Open Waters AIS/);
+  assert.match(attrText, /adsb\.fi/);
 
   ux.disconnect();
 });

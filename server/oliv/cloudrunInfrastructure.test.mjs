@@ -9,6 +9,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { request as httpRequest } from 'node:http';
+import net from 'node:net';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
@@ -29,13 +30,20 @@ import { isGeminiRequestOriginAllowed } from '../providers/gemini/request.js';
 import {
   buildSessionSetCookieHeader,
   createSessionToken,
+  OLIV_CLOUD_AUTH_VERIFIED,
   OLIV_SESSION_COOKIE_NAME,
   OLIV_SESSION_MAX_AGE_SECONDS,
   verifyPasscodeTimingSafe,
   verifySessionToken,
+  verifyUpgradeRequestAuth,
 } from './cloudAuthGate.mjs';
 import { ensurePinokioSharingBoundary } from '../../scripts/pinokio-environment.mjs';
 import { createCloudRunServer, resolveListenPort } from './cloudrunServer.mjs';
+import { createGeminiHudSummaryHandler } from './geminiHudSummary.mjs';
+import {
+  sanitizeGeminiApiKey,
+  sanitizeRuntimeEnvKeys,
+} from './runtimeKeyBridge.mjs';
 import { OLIV_SW_PATH, OLIV_SW_SOURCE } from './serviceWorker.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
@@ -505,13 +513,32 @@ test('cloudrunServer.mjs full Cloud Run auth flow: healthz 200, unauth /api 401,
   assert.equal(unknownApi.status, 404);
   assert.deepEqual(JSON.parse(unknownApi.body), { error: 'Unknown API route' });
 
-  // Dev-only /api/setup/status is NOT mounted in production
+  // Cloud Run /api/setup/status returns read-only external key status; POST /api/setup/keys is refused
   const setupRoute = await sendRawHttp({
     port,
     reqPath: '/api/setup/status',
     headers: cloudRunHeaders,
   });
-  assert.equal(setupRoute.status, 404);
+  assert.equal(setupRoute.status, 200);
+  const setupJson = JSON.parse(setupRoute.body);
+  assert.equal(setupJson.readOnly, true);
+  assert.equal(setupJson.cloudRun, true);
+  assert.equal(setupJson.store, 'cloudrun-env');
+  assert.ok(setupJson.keys.every((k) => k.managed === 'external'));
+  assert.equal(
+    setupJson.keys.find((k) => k.id === 'aisstream')?.set,
+    true,
+    'Open Waters keyless vessels unlocks Live Vessels row',
+  );
+  const setupWriteRefused = await sendRawHttp({
+    port,
+    method: 'POST',
+    reqPath: '/api/setup/keys',
+    headers: { ...cloudRunHeaders, 'content-type': 'application/json' },
+    body: JSON.stringify({ GEMINI_API_KEY: 'cannot-write' }),
+  });
+  assert.equal(setupWriteRefused.status, 403);
+  assert.equal(JSON.parse(setupWriteRefused.body).code, 'cloudrun-readonly');
 
   // Foreign Host even with valid cookie is rejected with 403
   const evilHost = await sendRawHttp({
@@ -778,4 +805,316 @@ test('Authenticated PWA manifest, PNG icons, and network-only /oliv/sw.js stay b
     ),
   );
   assert.deepEqual(manifest, diskManifest);
+});
+
+function sendRawUpgrade({ port, reqPath = '/ws', headers = {} }) {
+  return new Promise((resolve, reject) => {
+    const socket = net.connect(port, '127.0.0.1');
+    const chunks = [];
+    socket.on('connect', () => {
+      const headerLines = Object.entries({
+        Host: `127.0.0.1:${port}`,
+        Upgrade: 'websocket',
+        Connection: 'Upgrade',
+        'Sec-WebSocket-Key': 'dGhlIHNhbXBsZSBub25jZQ==',
+        'Sec-WebSocket-Version': '13',
+        ...headers,
+      })
+        .map(([k, v]) => `${k}: ${v}`)
+        .join('\r\n');
+      socket.write(`GET ${reqPath} HTTP/1.1\r\n${headerLines}\r\n\r\n`);
+    });
+    socket.on('data', (chunk) => chunks.push(chunk));
+    socket.on('end', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    socket.on('close', () => resolve(Buffer.concat(chunks).toString('utf8')));
+    socket.on('error', reject);
+  });
+}
+
+test('Cloud Run WebSocket HTTP Upgrade gate enforces 90-day HttpOnly HMAC session cookie before downstream upgrade listeners', async (t) => {
+  const distDir = makeTempDist(t);
+  const accessKey = 'ws-upgrade-auth-key-2026';
+  const runHost = 'oliv-ws-test-ts.a.run.app';
+  let currentEnv = {
+    K_SERVICE: 'oliv-ws',
+    OLIV_ACCESS_KEY: accessKey,
+  };
+
+  // Pure unit verdict check
+  assert.equal(
+    verifyUpgradeRequestAuth(
+      { headers: { host: runHost } },
+      { env: () => ({ K_SERVICE: 'oliv-ws' }) },
+    ).status,
+    503,
+  );
+  assert.equal(
+    verifyUpgradeRequestAuth(
+      { headers: { host: runHost } },
+      { env: () => currentEnv },
+    ).status,
+    401,
+  );
+
+  const server = createCloudRunServer({
+    distDir,
+    env: () => currentEnv,
+    includeProviders: false,
+  });
+
+  const admittedUpgrades = [];
+  server.on('upgrade', (req, socket) => {
+    admittedUpgrades.push({
+      url: req.url,
+      verified: Boolean(req[OLIV_CLOUD_AUTH_VERIFIED]),
+    });
+    socket.write(
+      'HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\n\r\n',
+    );
+    socket.end();
+  });
+
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((r) => server.close(r)));
+  const { port } = server.address();
+
+  // 1. Unauthenticated WebSocket upgrade is rejected with 401 and never reaches downstream listener
+  const unauthResp = await sendRawUpgrade({
+    port,
+    reqPath: '/api/live-voice',
+    headers: { Host: runHost },
+  });
+  assert.match(unauthResp, /^HTTP\/1\.1 401 Unauthorized/);
+  assert.equal(admittedUpgrades.length, 0);
+
+  // 2. Missing OLIV_ACCESS_KEY on Cloud Run fails closed with 503
+  currentEnv = { K_SERVICE: 'oliv-ws' };
+  const lockedResp = await sendRawUpgrade({
+    port,
+    reqPath: '/api/live-voice',
+    headers: { Host: runHost },
+  });
+  assert.match(lockedResp, /^HTTP\/1\.1 503 Service Unavailable/);
+  assert.equal(admittedUpgrades.length, 0);
+
+  // 3. Valid 90-day HMAC cookie on foreign Host is rejected with 403
+  currentEnv = { K_SERVICE: 'oliv-ws', OLIV_ACCESS_KEY: accessKey };
+  const token = createSessionToken(accessKey);
+  const evilResp = await sendRawUpgrade({
+    port,
+    reqPath: '/api/live-voice',
+    headers: {
+      Host: 'evil.example',
+      Cookie: `${OLIV_SESSION_COOKIE_NAME}=${token}`,
+    },
+  });
+  assert.match(evilResp, /^HTTP\/1\.1 403 Forbidden/);
+  assert.equal(admittedUpgrades.length, 0);
+
+  // 4. Valid 90-day HMAC cookie on .run.app is admitted and stamped with OLIV_CLOUD_AUTH_VERIFIED
+  const okResp = await sendRawUpgrade({
+    port,
+    reqPath: '/api/live-voice',
+    headers: {
+      Host: runHost,
+      Cookie: `${OLIV_SESSION_COOKIE_NAME}=${token}`,
+    },
+  });
+  assert.match(okResp, /^HTTP\/1\.1 101 Switching Protocols/);
+  assert.equal(admittedUpgrades.length, 1);
+  assert.equal(admittedUpgrades[0].verified, true);
+});
+
+test('Gemini AQ. key sanitization, runtime tile key meta bridge, FIRMS/Upstash capabilities, and zero server-secret exposure', async (t) => {
+  // Sanitizer removes accidental quotes & newlines from 2026 AQ. Gemini keys
+  assert.equal(
+    sanitizeGeminiApiKey('  "AQ.Ab8RN6CleanTestKey123"\r\n '),
+    'AQ.Ab8RN6CleanTestKey123',
+  );
+  const envCopy = {
+    GEMINI_API_KEY: " 'AQ.Ab8RN6QuotedKey999'\n",
+    FIRMS_MAP_KEY: ' "firms_key_123" ',
+  };
+  sanitizeRuntimeEnvKeys(envCopy);
+  assert.equal(envCopy.GEMINI_API_KEY, 'AQ.Ab8RN6QuotedKey999');
+  assert.equal(envCopy.FIRMS_MAP_KEY, 'firms_key_123');
+
+  // Gemini HUD summary handler uses sanitized AQ. key on generativelanguage.googleapis.com via x-goog-api-key
+  let capturedEndpoint = '';
+  let capturedKeyHeader = '';
+  const hudHandler = createGeminiHudSummaryHandler({
+    env: () => ({ GEMINI_API_KEY: '"AQ.Ab8RN6HudSummaryKey777"\n' }),
+    fetchImpl: async (url, init) => {
+      capturedEndpoint = String(url);
+      capturedKeyHeader = init?.headers?.['x-goog-api-key'] || '';
+      return Response.json({
+        candidates: [
+          {
+            content: {
+              parts: [
+                {
+                  text: JSON.stringify({
+                    summary: 'CLEAR SKIES OVER ADELAIDE',
+                    feedState: 'live',
+                  }),
+                },
+              ],
+            },
+          },
+        ],
+      });
+    },
+  });
+
+  // Test runtime key bridge end-to-end over Cloud Run HTTP server
+  const distDir = makeTempDist(t);
+  const accessKey = 'bridge-access-key';
+  const runHost = 'oliv-bridge-ts.a.run.app';
+  const serverSecrets = {
+    GEMINI_API_KEY: '"AQ.Ab8RN6ServerSecretNeverClient"\n',
+    FIRMS_MAP_KEY: 'firms_secret_map_key_999',
+    OPENWATERS_API_KEY: 'ak1_secret_openwaters_token',
+    UPSTASH_REDIS_REST_URL: 'https://redis.upstash.example',
+    UPSTASH_REDIS_REST_TOKEN: 'upstash_secret_token_888',
+  };
+  const clientTileKeys = {
+    CESIUM_ION_TOKEN: 'eyJ_domain_restricted_cesium_ion_token',
+    GOOGLE_MAPS_API_KEY: 'AIza_domain_restricted_browser_maps_key',
+  };
+  const bridgeEnv = {
+    K_SERVICE: 'oliv-bridge',
+    OLIV_ACCESS_KEY: accessKey,
+    ...serverSecrets,
+    ...clientTileKeys,
+  };
+  const savedProcessEnv = {
+    K_SERVICE: process.env.K_SERVICE,
+    OLIV_ACCESS_KEY: process.env.OLIV_ACCESS_KEY,
+  };
+  process.env.K_SERVICE = bridgeEnv.K_SERVICE;
+  process.env.OLIV_ACCESS_KEY = bridgeEnv.OLIV_ACCESS_KEY;
+  t.after(() => {
+    for (const [k, v] of Object.entries(savedProcessEnv)) {
+      if (v === undefined) delete process.env[k];
+      else process.env[k] = v;
+    }
+  });
+
+  const server = createCloudRunServer({
+    distDir,
+    env: () => bridgeEnv,
+    includeProviders: false,
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise((r) => server.close(r)));
+  const { port } = server.address();
+
+  const token = createSessionToken(accessKey);
+  const authedHeaders = {
+    host: runHost,
+    origin: `https://${runHost}`,
+    'sec-fetch-site': 'same-origin',
+    'x-forwarded-for': '203.0.113.55',
+    'x-forwarded-proto': 'https',
+    forwarded: 'for="203.0.113.55";proto=https',
+    cookie: `${OLIV_SESSION_COOKIE_NAME}=${token}`,
+  };
+
+  // Authenticated HTML injects ONLY domain-restricted tile meta tags & non-secret flags — ZERO server secrets
+  const htmlRes = await sendRawHttp({
+    port,
+    reqPath: '/',
+    headers: authedHeaders,
+  });
+  assert.equal(htmlRes.status, 200);
+  assert.ok(htmlRes.body.includes('name="oliv-cloudrun" content="true"'));
+  assert.ok(htmlRes.body.includes('name="oliv-default-provider" content="gemini"'));
+  assert.ok(
+    htmlRes.body.includes(
+      `name="oliv-cesium-token" content="${clientTileKeys.CESIUM_ION_TOKEN}"`,
+    ),
+  );
+  assert.ok(
+    htmlRes.body.includes(
+      `name="oliv-google-maps-key" content="${clientTileKeys.GOOGLE_MAPS_API_KEY}"`,
+    ),
+  );
+  for (const secretVal of [
+    'AQ.Ab8RN6ServerSecretNeverClient',
+    serverSecrets.FIRMS_MAP_KEY,
+    serverSecrets.OPENWATERS_API_KEY,
+    serverSecrets.UPSTASH_REDIS_REST_TOKEN,
+    accessKey,
+  ]) {
+    assert.equal(
+      htmlRes.body.includes(secretVal),
+      false,
+      `HTML must never leak server secret ${secretVal.slice(0, 8)}`,
+    );
+  }
+
+  // Capabilities endpoint exposes boolean readiness for FIRMS, tiles, Open Waters, Upstash, and Cloud Run
+  const capsRes = await sendRawHttp({
+    port,
+    reqPath: '/api/oliv/capabilities',
+    headers: authedHeaders,
+  });
+  assert.equal(capsRes.status, 200);
+  const caps = JSON.parse(capsRes.body);
+  assert.equal(caps.cloudRun, true);
+  assert.equal(caps.providers.gemini, true);
+  assert.equal(caps.feeds.openWaters, true);
+  assert.equal(caps.feeds.openWatersToken, true);
+  assert.equal(caps.feeds.firms, true);
+  assert.deepEqual(caps.feeds.flightsFallback, ['adsb.fi', 'adsb.lol']);
+  assert.equal(caps.tiles.cesiumIon, true);
+  assert.equal(caps.tiles.googleMaps, true);
+  assert.equal(caps.cache.upstashRedis, true);
+  assert.equal(capsRes.body.includes('AQ.Ab8RN6ServerSecretNeverClient'), false);
+  assert.equal(capsRes.body.includes(serverSecrets.FIRMS_MAP_KEY), false);
+
+  // Verify Gemini HUD summary handler directly against mock endpoint with AQ. key
+  const { PassThrough } = await import('node:stream');
+  const { EventEmitter } = await import('node:events');
+  const hudResult = await new Promise((resolve) => {
+    const req = Object.assign(new PassThrough(), {
+      method: 'POST',
+      url: '/',
+      headers: {
+        host: 'localhost:4173',
+        origin: 'http://localhost:4173',
+        'sec-fetch-site': 'same-origin',
+        'content-type': 'application/json',
+      },
+      socket: { remoteAddress: '127.0.0.1', encrypted: false },
+    });
+    const chunks = [];
+    const res = Object.assign(new EventEmitter(), {
+      statusCode: 200,
+      writableEnded: false,
+      destroyed: false,
+      setHeader() {},
+      writeHead(code) {
+        this.statusCode = code;
+      },
+      end(chunk) {
+        if (chunk) chunks.push(Buffer.from(chunk));
+        this.writableEnded = true;
+        resolve({
+          statusCode: this.statusCode,
+          body: Buffer.concat(chunks).toString('utf8'),
+        });
+      },
+    });
+    hudHandler(req, res, () => {});
+    req.end(JSON.stringify({ locale: 'en' }));
+  });
+  assert.equal(hudResult.statusCode, 200);
+  assert.ok(
+    capturedEndpoint.startsWith('https://generativelanguage.googleapis.com/v1beta/models/'),
+  );
+  assert.equal(capturedKeyHeader, 'AQ.Ab8RN6HudSummaryKey777');
+  assert.equal(JSON.parse(hudResult.body).summary, 'CLEAR SKIES OVER ADELAIDE');
 });

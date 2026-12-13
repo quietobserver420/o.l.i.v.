@@ -1,12 +1,19 @@
 /**
- * Isolated O.L.I.V. resilient 3–4s failover proxies for Azure/Codespace
+ * Isolated O.L.I.V. resilient 3–4s failover proxies for Cloud Run / Codespace
  * datacenter environments where OpenSky, adsb.lol, or GDELT throttle or stall
  * cloud egress IPs.
  *
  * Keeps upstream `server/providers/aircraft/*`, `server/providers/news/*`, and
- * `server/providers/regional/*` clean on disk while guaranteeing fast failover
- * (`<= 3.5s` per upstream attempt) with `https://api.airplanes.live/v2` and
- * browser-side fallback signaling (`X-Oliv-Client-Fallback: airplanes.live`).
+ * `server/providers/regional/*` clean on disk while guaranteeing fast failover:
+ *  - Civilian `/api/flights`: tries OpenSky within a 3.5s budget; on timeout or
+ *    429/403 (common on Cloud Run IPs without `OPENSKY_CLIENT_ID`), falls back
+ *    to `adsb.fi` Open Data (`<= 1 req/s`, 60s circuit-breaker cooldown on any
+ *    `4xx`/`429`) and secondary `adsb.lol` (`>= 2s` pacing, 15s cooldown on
+ *    `429`), backed by a 12s server-side cache (and optional Upstash Redis).
+ *  - Military `/api/military`: uses `adsb.lol/v2/mil` (`>= 2s` pacing, 15s
+ *    cooldown on `429`) with `opendata.adsb.fi/api/v3/mil` fallback (`<= 1
+ *    req/s`, 60s cooldown on `4xx`/`429`).
+ *  - Feeders-only deprecated ADS-B hosts are completely excluded.
  */
 
 import { normalizeAdsbLolPointResponse } from '../../src/data/adsbLolFallback.js';
@@ -33,21 +40,29 @@ import { createKeyedNews } from '../providers/news/keyed.js';
 import { fetchRegionalPlace } from '../providers/regional/place.js';
 import { validRegionalPoint } from '../providers/regional/query.js';
 import { fetchRegionalWeather } from '../providers/regional/weather.js';
+import { createUpstashCache, sanitizeEnvSecret } from './upstashCache.mjs';
 
 export const RESILIENT_UPSTREAM_TIMEOUT_MS = 3500;
 const OPENSKY_STATES_URL =
   'https://opensky-network.org/api/states/all?extended=1';
-const AIRPLANES_LIVE_BASE = 'https://api.airplanes.live/v2';
-const ADSBLOL_BASE = 'https://api.adsb.lol/v2';
+export const ADSB_FI_BASE = 'https://opendata.adsb.fi/api/v3';
+export const ADSB_LOL_BASE = 'https://api.adsb.lol/v2';
+export const ADSB_FI_MIN_INTERVAL_MS = 1_000;
+export const ADSB_FI_COOLDOWN_MS = 60_000;
+export const ADSB_LOL_MIN_INTERVAL_MS = 2_000;
+export const ADSB_LOL_COOLDOWN_MS = 15_000;
+export const REGIONAL_POINT_CACHE_MS = 12_000;
+export const REGIONAL_RADIUS_MAX_NM = 250;
+
 const MAX_FLIGHT_BYTES = 8 * 1024 * 1024;
-const OPENSKY_CACHE_MS = 9000;
-const REGIONAL_POINT_CACHE_MS = 12_000;
+const OPENSKY_CACHE_MS = 9_000;
 const REGIONAL_POINT_CACHE_MAX = 80;
-const REGIONAL_RADIUS_NM = 250;
 const MIL_CACHE_MS = 12_000;
 const DEFAULT_COOLDOWN_MS = 60_000;
 const REGIONAL_BRIEF_CACHE_MS = 5 * 60_000;
 const REGIONAL_BRIEF_MAX_CACHE = 120;
+const FLIGHT_USER_AGENT =
+  'OLIV/3.2 (https://github.com/quietobserver420/o.l.i.v.)';
 
 function withTimeoutSignal(timeoutMs, outerSignal) {
   const timeout = AbortSignal.timeout(timeoutMs);
@@ -55,9 +70,68 @@ function withTimeoutSignal(timeoutMs, outerSignal) {
 }
 
 /**
- * Create a resilient `/api/flights` middleware with 3.5s OpenSky budget and
- * immediate failover to `api.airplanes.live/v2` + `api.adsb.lol/v2` (and
- * client-side browser fallback header if datacenter egress is blocked).
+ * Normalize readsb payloads from either `adsb.fi` (`aircraft` array) or
+ * `adsb.lol` (`ac` array) into the OpenSky `{ time, states }` contract.
+ */
+export function normalizeReadsbPointResponse(payload) {
+  const list = Array.isArray(payload?.ac)
+    ? payload.ac
+    : Array.isArray(payload?.aircraft)
+      ? payload.aircraft
+      : [];
+  return normalizeAdsbLolPointResponse({
+    ...(payload && typeof payload === 'object' ? payload : {}),
+    ac: list,
+  });
+}
+
+function createPacedGate({ minIntervalMs, now, sleep }) {
+  let lastCallAt = -Infinity;
+  let chain = Promise.resolve();
+  return async () => {
+    let release;
+    const prev = chain;
+    chain = new Promise((resolve) => {
+      release = resolve;
+    });
+    await prev;
+    try {
+      const elapsed = now() - lastCallAt;
+      if (elapsed < minIntervalMs) {
+        await sleep(minIntervalMs - elapsed);
+      }
+      lastCallAt = now();
+    } finally {
+      release();
+    }
+  };
+}
+
+function resolveRegionalRadiusNm(req) {
+  try {
+    const incoming = new URL(req?.url || '', 'http://localhost');
+    const raw =
+      incoming.searchParams.get('dist') ??
+      incoming.searchParams.get('radius_nm');
+    if (raw !== null && raw !== '') {
+      const n = Number(raw);
+      if (Number.isFinite(n) && n > 0) {
+        return Math.max(10, Math.min(REGIONAL_RADIUS_MAX_NM, Math.round(n)));
+      }
+    }
+  } catch {
+    /* default 250nm */
+  }
+  return REGIONAL_RADIUS_MAX_NM;
+}
+
+/**
+ * Create a resilient `/api/flights` middleware with a 3.5s OpenSky budget and
+ * ordered regional failover:
+ *  1. Primary: `adsb.fi` Open Data (`<= 1 req/s`, 60s circuit-breaker cooldown
+ *     on any `4xx`/`429`).
+ *  2. Secondary: `adsb.lol` (`>= 2s` pacing, 15s cooldown on `429`).
+ * Backed by a 12s server-side regional cache (plus optional Upstash Redis).
  */
 export function createResilientFlightsMiddleware({
   fetchImpl = (...args) => globalThis.fetch(...args),
@@ -65,73 +139,190 @@ export function createResilientFlightsMiddleware({
   now = () => Date.now(),
   timeoutMs = RESILIENT_UPSTREAM_TIMEOUT_MS,
   resolveToken = getOpenSkyToken,
+  adsbFiMinIntervalMs = ADSB_FI_MIN_INTERVAL_MS,
+  adsbFiCooldownMs = ADSB_FI_COOLDOWN_MS,
+  adsbLolMinIntervalMs = ADSB_LOL_MIN_INTERVAL_MS,
+  adsbLolCooldownMs = ADSB_LOL_COOLDOWN_MS,
+  upstashCache = null,
+  sleep = (ms) =>
+    new Promise((resolve) => {
+      const t = setTimeout(resolve, ms);
+      t.unref?.();
+    }),
 } = {}) {
   let cacheBody = null;
   let cacheGzip = null;
   let cacheAt = 0;
   let cooldownUntil = 0;
   let cooldownStatus = 503;
+  let adsbFiCooldownUntil = 0;
+  let adsbLolCooldownUntil = 0;
   const globalInFlight = new Map();
   const pointCache = new Map();
   const pointInFlight = new Map();
+  const redis = upstashCache || createUpstashCache({ env, fetchImpl });
+  const paceAdsbFi = createPacedGate({
+    minIntervalMs: adsbFiMinIntervalMs,
+    now,
+    sleep,
+  });
+  const paceAdsbLol = createPacedGate({
+    minIntervalMs: adsbLolMinIntervalMs,
+    now,
+    sleep,
+  });
+
+  async function tryAdsbFiPoint(roundedLat, roundedLon, distNm) {
+    if (now() < adsbFiCooldownUntil) {
+      return null;
+    }
+    await paceAdsbFi();
+    if (now() < adsbFiCooldownUntil) {
+      return null;
+    }
+    const signal = withTimeoutSignal(timeoutMs);
+    const url = `${ADSB_FI_BASE}/lat/${roundedLat}/lon/${roundedLon}/dist/${distNm}`;
+    try {
+      const upstream = await fetchImpl(url, {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': FLIGHT_USER_AGENT,
+        },
+        signal,
+      });
+      if (!upstream.ok) {
+        if (
+          upstream.status === 429 ||
+          (upstream.status >= 400 && upstream.status < 500)
+        ) {
+          adsbFiCooldownUntil = now() + adsbFiCooldownMs;
+        }
+        void upstream.body?.cancel?.().catch?.(() => {});
+        return null;
+      }
+      const payload = await readResponseJsonCapped(
+        upstream,
+        MAX_FLIGHT_BYTES,
+        signal,
+      );
+      const normalized = normalizeReadsbPointResponse(payload);
+      const body = JSON.stringify(normalized);
+      return {
+        source: 'adsb.fi',
+        attribution: 'adsb.fi Open Data',
+        distNm,
+        body,
+        gzip: await gzipBody(body),
+        cachedAt: now(),
+        count: normalized.states.length,
+      };
+    } catch {
+      adsbFiCooldownUntil = now() + adsbFiCooldownMs;
+      return null;
+    }
+  }
+
+  async function tryAdsbLolPoint(roundedLat, roundedLon, distNm) {
+    if (now() < adsbLolCooldownUntil) {
+      return null;
+    }
+    await paceAdsbLol();
+    if (now() < adsbLolCooldownUntil) {
+      return null;
+    }
+    const signal = withTimeoutSignal(timeoutMs);
+    const url = `${ADSB_LOL_BASE}/point/${roundedLat}/${roundedLon}/${distNm}`;
+    try {
+      const upstream = await fetchImpl(url, {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': FLIGHT_USER_AGENT,
+        },
+        signal,
+      });
+      if (!upstream.ok) {
+        if (upstream.status === 429) {
+          adsbLolCooldownUntil = now() + adsbLolCooldownMs;
+        }
+        void upstream.body?.cancel?.().catch?.(() => {});
+        return null;
+      }
+      const payload = await readResponseJsonCapped(
+        upstream,
+        MAX_FLIGHT_BYTES,
+        signal,
+      );
+      const normalized = normalizeReadsbPointResponse(payload);
+      const body = JSON.stringify(normalized);
+      return {
+        source: 'adsb.lol',
+        attribution: 'adsb.lol',
+        distNm,
+        body,
+        gzip: await gzipBody(body),
+        cachedAt: now(),
+        count: normalized.states.length,
+      };
+    } catch {
+      return null;
+    }
+  }
 
   async function fetchRegionalPoint(req) {
     const anchor = adsbLolFallbackAnchor(req);
     if (!anchor) return null;
     const roundedLat = Math.round(anchor.latitude * 4) / 4;
     const roundedLon = Math.round(anchor.longitude * 4) / 4;
-    const key = `${roundedLat.toFixed(2)},${roundedLon.toFixed(2)}`;
+    const distNm = resolveRegionalRadiusNm(req);
+    const key = `${roundedLat.toFixed(2)},${roundedLon.toFixed(2)},${distNm}`;
     const cached = pointCache.get(key);
     if (cached && now() - cached.cachedAt < REGIONAL_POINT_CACHE_MS) {
       return { ...cached, cacheStatus: 'HIT' };
     }
 
-    const request = coalesceProxyRequest(pointInFlight, key, async () => {
-      const providers = [
-        {
-          source: 'airplanes.live',
-          url: `${AIRPLANES_LIVE_BASE}/point/${roundedLat}/${roundedLon}/${REGIONAL_RADIUS_NM}`,
-        },
-        {
-          source: 'adsb.lol',
-          url: `${ADSBLOL_BASE}/lat/${roundedLat}/lon/${roundedLon}/dist/${REGIONAL_RADIUS_NM}`,
-        },
-      ];
-
-      const raceEntry = async ({ source, url }) => {
-        const signal = withTimeoutSignal(timeoutMs);
-        const upstream = await fetchImpl(url, {
-          headers: {
-            Accept: 'application/json',
-            'User-Agent': 'oliv-flight-proxy/1.0',
-          },
-          signal,
-        });
-        if (!upstream.ok) {
-          void upstream.body?.cancel?.().catch?.(() => {});
-          throw new Error(`${source} HTTP ${upstream.status}`);
-        }
-        const payload = await readResponseJsonCapped(
-          upstream,
-          MAX_FLIGHT_BYTES,
-          signal,
-        );
-        const normalized = normalizeAdsbLolPointResponse(payload);
-        const body = JSON.stringify(normalized);
-        return {
-          source,
-          body,
-          gzip: await gzipBody(body),
+    if (!cached && redis.isEnabled()) {
+      const remote = await redis.getJson(`flights:${key}`);
+      if (remote && typeof remote.body === 'string') {
+        const entry = {
+          source: remote.source || 'adsb.fi',
+          attribution: remote.attribution || 'adsb.fi Open Data',
+          distNm,
+          body: remote.body,
+          gzip: await gzipBody(remote.body),
           cachedAt: now(),
-          count: normalized.states.length,
+          count: Number(remote.count) || 0,
         };
-      };
+        pointCache.set(key, entry);
+        return { ...entry, cacheStatus: 'UPSTASH-HIT' };
+      }
+    }
 
-      const record = await Promise.any(providers.map(raceEntry));
+    const request = coalesceProxyRequest(pointInFlight, key, async () => {
+      // Ordered fallback: primary adsb.fi (1 req/s, 60s 4xx/429 circuit breaker),
+      // secondary adsb.lol (>= 2s pace, 15s 429 cooldown).
+      let record = await tryAdsbFiPoint(roundedLat, roundedLon, distNm);
+      if (!record) {
+        record = await tryAdsbLolPoint(roundedLat, roundedLon, distNm);
+      }
+      if (!record) {
+        throw new Error('All regional ADS-B providers unavailable');
+      }
       pointCache.delete(key);
       pointCache.set(key, record);
       while (pointCache.size > REGIONAL_POINT_CACHE_MAX) {
         pointCache.delete(pointCache.keys().next().value);
+      }
+      if (redis.isEnabled()) {
+        void redis.setJson(
+          `flights:${key}`,
+          {
+            source: record.source,
+            attribution: record.attribution,
+            body: record.body,
+            count: record.count,
+          },
+          Math.max(10, Math.round(REGIONAL_POINT_CACHE_MS / 1000)),
+        );
       }
       return record;
     });
@@ -153,7 +344,8 @@ export function createResilientFlightsMiddleware({
       'Cache-Control': 'no-store',
       'X-Feed-Source': fallback.source,
       'X-Flight-Source': fallback.source,
-      'X-Flight-Coverage': `${REGIONAL_RADIUS_NM}nm regional fallback`,
+      'X-Flight-Attribution': fallback.attribution,
+      'X-Flight-Coverage': `${fallback.distNm}nm regional fallback`,
       'X-Flight-Count': String(fallback.count),
       'X-OpenSky-Cache': fallback.cacheStatus,
       'X-OpenSky-Auth-Reason': reason,
@@ -165,11 +357,18 @@ export function createResilientFlightsMiddleware({
 
   async function fetchOpenSkyFast() {
     return coalesceProxyRequest(globalInFlight, 'global', async () => {
-      const headers = { Accept: 'application/json' };
-      const mode = String(env().OPENSKY_AUTH_MODE || 'oauth')
+      const currentEnv = env() || {};
+      const headers = {
+        Accept: 'application/json',
+        'User-Agent': FLIGHT_USER_AGENT,
+      };
+      const hasOpenSkyClient = Boolean(
+        sanitizeEnvSecret(currentEnv.OPENSKY_CLIENT_ID),
+      );
+      const mode = String(currentEnv.OPENSKY_AUTH_MODE || 'oauth')
         .trim()
         .toLowerCase();
-      if (mode === 'oauth' || mode === 'auto') {
+      if (hasOpenSkyClient && (mode === 'oauth' || mode === 'auto')) {
         try {
           const token = await Promise.race([
             resolveToken(),
@@ -265,11 +464,10 @@ export function createResilientFlightsMiddleware({
         res.writeHead(503, {
           'Content-Type': 'application/json',
           'Cache-Control': 'no-store',
-          'X-Oliv-Client-Fallback': 'airplanes.live',
         });
         res.end(
           JSON.stringify({
-            error: 'Flight upstreams unavailable; browser fallback eligible.',
+            error: 'Flight upstreams temporarily unavailable.',
             status: cooldownStatus,
           }),
         );
@@ -309,11 +507,7 @@ export function createResilientFlightsMiddleware({
       }
 
       if (
-        await serveRegionalFallback(
-          req,
-          res,
-          'opensky_timeout_regional_fallback',
-        )
+        await serveRegionalFallback(req, res, 'opensky_fallback_adsbfi_adsblol')
       ) {
         return undefined;
       }
@@ -321,11 +515,10 @@ export function createResilientFlightsMiddleware({
       res.writeHead(503, {
         'Content-Type': 'application/json',
         'Cache-Control': 'no-store',
-        'X-Oliv-Client-Fallback': 'airplanes.live',
       });
       res.end(
         JSON.stringify({
-          error: 'Flight upstreams timed out; browser fallback eligible.',
+          error: 'Flight upstreams temporarily unavailable.',
         }),
       );
       return undefined;
@@ -333,7 +526,6 @@ export function createResilientFlightsMiddleware({
       res.writeHead(502, {
         'Content-Type': 'application/json',
         'Cache-Control': 'no-store',
-        'X-Oliv-Client-Fallback': 'airplanes.live',
       });
       res.end(JSON.stringify({ error: 'Flight proxy error' }));
       return undefined;
@@ -342,19 +534,40 @@ export function createResilientFlightsMiddleware({
 }
 
 /**
- * Create a resilient `/api/military` middleware racing `api.adsb.lol/v2/mil`
- * and `api.airplanes.live/v2/mil` within a 3.5s budget.
+ * Create a resilient `/api/military` middleware querying `api.adsb.lol/v2/mil`
+ * (paced `>= 2s`, 15s cooldown on `429`) with fallback to
+ * `opendata.adsb.fi/api/v3/mil` (paced `<= 1 req/s`, 60s cooldown on `4xx`/`429`).
  */
 export function createResilientMilitaryMiddleware({
   fetchImpl = (...args) => globalThis.fetch(...args),
   now = () => Date.now(),
   timeoutMs = RESILIENT_UPSTREAM_TIMEOUT_MS,
+  adsbLolMinIntervalMs = ADSB_LOL_MIN_INTERVAL_MS,
+  adsbLolCooldownMs = ADSB_LOL_COOLDOWN_MS,
+  adsbFiMinIntervalMs = ADSB_FI_MIN_INTERVAL_MS,
+  adsbFiCooldownMs = ADSB_FI_COOLDOWN_MS,
+  sleep = (ms) =>
+    new Promise((resolve) => {
+      const t = setTimeout(resolve, ms);
+      t.unref?.();
+    }),
 } = {}) {
   let cache = null;
   let cacheSource = 'adsb.lol';
   let cacheAt = 0;
-  let cooldownUntil = 0;
+  let adsbLolCooldownUntil = 0;
+  let adsbFiCooldownUntil = 0;
   const inFlight = new Map();
+  const paceAdsbLol = createPacedGate({
+    minIntervalMs: adsbLolMinIntervalMs,
+    now,
+    sleep,
+  });
+  const paceAdsbFi = createPacedGate({
+    minIntervalMs: adsbFiMinIntervalMs,
+    now,
+    sleep,
+  });
 
   function serve(res, status, body, source, cacheStatus, extra = {}) {
     res.writeHead(status, {
@@ -368,6 +581,81 @@ export function createResilientMilitaryMiddleware({
       ...extra,
     });
     res.end(body);
+  }
+
+  async function queryAdsbLolMil() {
+    if (now() < adsbLolCooldownUntil) return null;
+    await paceAdsbLol();
+    if (now() < adsbLolCooldownUntil) return null;
+    const signal = withTimeoutSignal(timeoutMs);
+    try {
+      const upstream = await fetchImpl(`${ADSB_LOL_BASE}/mil`, {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': FLIGHT_USER_AGENT,
+        },
+        signal,
+      });
+      if (!upstream.ok) {
+        if (upstream.status === 429) {
+          adsbLolCooldownUntil = now() + adsbLolCooldownMs;
+        }
+        void upstream.body?.cancel?.().catch?.(() => {});
+        return null;
+      }
+      const body = await readResponseTextCapped(
+        upstream,
+        MAX_FLIGHT_BYTES,
+        signal,
+      );
+      return { source: 'adsb.lol', body };
+    } catch {
+      return null;
+    }
+  }
+
+  async function queryAdsbFiMil() {
+    if (now() < adsbFiCooldownUntil) return null;
+    await paceAdsbFi();
+    if (now() < adsbFiCooldownUntil) return null;
+    const signal = withTimeoutSignal(timeoutMs);
+    try {
+      const upstream = await fetchImpl(`${ADSB_FI_BASE}/mil`, {
+        headers: {
+          Accept: 'application/json',
+          'User-Agent': FLIGHT_USER_AGENT,
+        },
+        signal,
+      });
+      if (!upstream.ok) {
+        if (
+          upstream.status === 429 ||
+          (upstream.status >= 400 && upstream.status < 500)
+        ) {
+          adsbFiCooldownUntil = now() + adsbFiCooldownMs;
+        }
+        void upstream.body?.cancel?.().catch?.(() => {});
+        return null;
+      }
+      const payload = await readResponseJsonCapped(
+        upstream,
+        MAX_FLIGHT_BYTES,
+        signal,
+      );
+      // Upstream military consumer reads `payload.ac`; alias `aircraft` -> `ac`.
+      const body = JSON.stringify({
+        ...payload,
+        ac: Array.isArray(payload?.ac)
+          ? payload.ac
+          : Array.isArray(payload?.aircraft)
+            ? payload.aircraft
+            : [],
+      });
+      return { source: 'adsb.fi', body };
+    } catch {
+      adsbFiCooldownUntil = now() + adsbFiCooldownMs;
+      return null;
+    }
   }
 
   return async (req, res, next) => {
@@ -390,52 +678,17 @@ export function createResilientMilitaryMiddleware({
         return undefined;
       }
 
-      if (currentNow < cooldownUntil) {
-        if (cache) {
-          serve(res, 200, cache, cacheSource, 'STALE');
-          return undefined;
-        }
-        serve(
-          res,
-          503,
-          JSON.stringify({ error: 'Military ADS-B upstreams cooling down' }),
-          cacheSource,
-          'NONE',
-          { 'X-Oliv-Client-Fallback': 'airplanes.live' },
-        );
-        return undefined;
-      }
-
       const refresh = coalesceProxyRequest(inFlight, 'mil', async () => {
-        const candidates = [
-          { source: 'adsb.lol', url: `${ADSBLOL_BASE}/mil` },
-          { source: 'airplanes.live', url: `${AIRPLANES_LIVE_BASE}/mil` },
-        ];
-        const queryOne = async ({ source, url }) => {
-          const signal = withTimeoutSignal(timeoutMs);
-          const upstream = await fetchImpl(url, {
-            headers: {
-              Accept: 'application/json',
-              'User-Agent': 'oliv-military-proxy/1.0',
-            },
-            signal,
-          });
-          if (!upstream.ok) {
-            void upstream.body?.cancel?.().catch?.(() => {});
-            throw new Error(`${source} HTTP ${upstream.status}`);
-          }
-          const body = await readResponseTextCapped(
-            upstream,
-            MAX_FLIGHT_BYTES,
-            signal,
-          );
-          return { source, body };
-        };
-        const winner = await Promise.any(candidates.map(queryOne));
+        let winner = await queryAdsbLolMil();
+        if (!winner) {
+          winner = await queryAdsbFiMil();
+        }
+        if (!winner) {
+          throw new Error('All military ADS-B upstreams unavailable');
+        }
         cache = winner.body;
         cacheSource = winner.source;
         cacheAt = now();
-        cooldownUntil = 0;
         return winner;
       });
 
@@ -443,7 +696,6 @@ export function createResilientMilitaryMiddleware({
       serve(res, 200, result.body, result.source, 'MISS');
       return undefined;
     } catch {
-      cooldownUntil = now() + 30_000;
       if (cache) {
         serve(res, 200, cache, cacheSource, 'STALE');
         return undefined;
@@ -452,12 +704,10 @@ export function createResilientMilitaryMiddleware({
         res,
         503,
         JSON.stringify({
-          error:
-            'Military ADS-B upstreams unavailable; browser fallback eligible.',
+          error: 'Military ADS-B upstreams temporarily unavailable.',
         }),
-        'airplanes.live',
+        'adsb.lol',
         'NONE',
-        { 'X-Oliv-Client-Fallback': 'airplanes.live' },
       );
       return undefined;
     }

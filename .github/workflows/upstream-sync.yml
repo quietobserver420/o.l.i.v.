@@ -1,4 +1,4 @@
-name: Guarded Upstream Auto-Sync v2
+name: Guarded Upstream Sync (Gated PRs Only)
 
 on:
   schedule:
@@ -12,7 +12,7 @@ on:
         default: 'main'
         type: string
       dry_run:
-        description: 'Run full merge + build + integrity + test gates without pushing main'
+        description: 'Run full merge + sovereign guard + build + integrity + test gates without opening/updating a PR'
         required: false
         default: false
         type: boolean
@@ -27,7 +27,7 @@ concurrency:
 
 jobs:
   sync:
-    name: Guarded 48h Upstream Sync (Node 24)
+    name: Guarded 48h Upstream Sync — Gated PRs Only (Node 24)
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
@@ -123,12 +123,12 @@ jobs:
             git merge --abort || true
             echo "conflict_status=conflicts" >> "$GITHUB_OUTPUT"
             # Commit a clean empty quarantine marker so GitHub can open/update
-            # a [SYNC QUARANTINE] PR without committing broken conflict markers
-            # and without touching main.
+            # a [SYNC QUARANTINE] draft PR without committing broken conflict
+            # markers and without ever touching main.
             git commit --allow-empty -m "chore(sync): quarantine upstream merge conflicts (${UPSTREAM_SHORT})"
           fi
 
-      - name: Run full gated verification (ci, build, integrity, doctor, boundaries, tests)
+      - name: Run full gated verification (sovereign guard, ci, build, integrity, doctor, boundaries, tests)
         id: verify
         if: steps.fetch.outputs.has_updates == 'true' && steps.merge.outputs.conflict_status == 'clean'
         run: |
@@ -159,6 +159,29 @@ jobs:
             fi
           }
 
+          check_sovereign_files() {
+            local touched
+            touched="$(git diff --name-only origin/main..HEAD -- \
+              Dockerfile.cloudrun \
+              AGENTS.md \
+              src/oliv \
+              server/oliv \
+              public/oliv)"
+            if [ -n "$touched" ]; then
+              echo "Upstream merge attempted to modify or delete protected O.L.I.V. sovereign paths:"
+              echo "$touched"
+              return 1
+            fi
+            for required in Dockerfile.cloudrun AGENTS.md src/oliv/viteOlivPlugin.mjs src/oliv/boot.js server/oliv/cloudrunServer.mjs public/oliv/manifest.webmanifest; do
+              if [ ! -s "$required" ]; then
+                echo "Protected sovereign file missing after merge: $required"
+                return 1
+              fi
+            done
+            echo "Sovereign guard passed: Dockerfile.cloudrun, AGENTS.md, src/oliv/, server/oliv/, and public/oliv/ are 100% untouched."
+          }
+
+          SOVEREIGN_STATUS="skipped"
           INSTALL_STATUS="skipped"
           BUILD_STATUS="skipped"
           INTEGRITY_STATUS="skipped"
@@ -166,6 +189,12 @@ jobs:
           FORMAT_STATUS="skipped"
           BOUNDARIES_STATUS="skipped"
           TEST_STATUS="skipped"
+
+          if run_gate "sovereign-guard" check_sovereign_files; then
+            SOVEREIGN_STATUS="passed"
+          else
+            SOVEREIGN_STATUS="failed"
+          fi
 
           if run_gate "npm-ci" npm ci; then
             INSTALL_STATUS="passed"
@@ -226,6 +255,7 @@ jobs:
             fi
           fi
 
+          echo "sovereign_status=${SOVEREIGN_STATUS}" >> "$GITHUB_OUTPUT"
           echo "install_status=${INSTALL_STATUS}" >> "$GITHUB_OUTPUT"
           echo "build_status=${BUILD_STATUS}" >> "$GITHUB_OUTPUT"
           echo "integrity_status=${INTEGRITY_STATUS}" >> "$GITHUB_OUTPUT"
@@ -234,7 +264,8 @@ jobs:
           echo "boundaries_status=${BOUNDARIES_STATUS}" >> "$GITHUB_OUTPUT"
           echo "test_status=${TEST_STATUS}" >> "$GITHUB_OUTPUT"
 
-          if [ "$INSTALL_STATUS" = "passed" ] \
+          if [ "$SOVEREIGN_STATUS" = "passed" ] \
+            && [ "$INSTALL_STATUS" = "passed" ] \
             && [ "$BUILD_STATUS" = "passed" ] \
             && [ "$INTEGRITY_STATUS" = "passed" ] \
             && [ "$DOCTOR_STATUS" = "passed" ] \
@@ -246,46 +277,68 @@ jobs:
             echo "overall_status=failed" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Promote verified upstream-sync to origin/main
+      - name: Open or update gated Pull Request (never auto-merges or pushes main)
         if: steps.fetch.outputs.has_updates == 'true' && steps.merge.outputs.conflict_status == 'clean' && steps.verify.outputs.overall_status == 'passed'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           CURRENT_BRANCH="$(git rev-parse --abbrev-ref HEAD)"
-          if [ "$CURRENT_BRANCH" != "$STAGING_BRANCH" ]; then
-            echo "Refusing to promote from unexpected branch: ${CURRENT_BRANCH}" >&2
+          if [ "$CURRENT_BRANCH" != "$STAGING_BRANCH" ] || [ "$CURRENT_BRANCH" = "main" ]; then
+            echo "Refusing to push unexpected branch: ${CURRENT_BRANCH}" >&2
             exit 1
           fi
           # Confirm fast-forward descendant of origin/main (never force-push main).
           git merge-base --is-ancestor origin/main HEAD
 
+          UPSTREAM_REF="${{ steps.fetch.outputs.upstream_ref }}"
           UPSTREAM_SHA="${{ steps.fetch.outputs.upstream_sha }}"
           UPSTREAM_SHORT="${{ steps.fetch.outputs.upstream_short }}"
           COMMIT_COUNT="${{ steps.fetch.outputs.commit_count }}"
           BACKUP_TAG="${{ steps.backup.outputs.backup_tag }}"
 
-          if [ "${{ inputs.dry_run }}" = "true" ]; then
-            echo "Dry run enabled: all gates passed; skipping push to origin/main."
-          else
-            git push origin "${STAGING_BRANCH}:main"
-            # Close any stale quarantine PR now that main is caught up cleanly.
-            STALE_PR="$(gh pr list --base main --head "$STAGING_BRANCH" --state open --json number --jq '.[0].number // empty')"
-            if [ -n "$STALE_PR" ]; then
-              gh pr close "$STALE_PR" --comment "Auto-closed: upstream sync ${UPSTREAM_SHORT} passed all integrity and test gates and promoted cleanly to \`main\`. Backup tag: \`${BACKUP_TAG}\`."
-            fi
-          fi
-
           {
-            echo "## Guarded Upstream Auto-Sync v2 — PROMOTED"
+            echo "## [UPSTREAM SYNC] \`bilawalsidhu/gods-eye-view:${UPSTREAM_REF}\` (${UPSTREAM_SHORT}) — Ready for Review"
+            echo ""
+            echo "\`main\` is **never auto-merged or force-pushed**. Review and merge this gated Pull Request when ready."
             echo ""
             echo "- **Upstream Commit:** \`${UPSTREAM_SHA}\` (\`${UPSTREAM_SHORT}\`, ${COMMIT_COUNT} commits)"
             echo "- **Immutable Safety Tag:** \`${BACKUP_TAG}\`"
-            echo "- **Dry Run:** \`${{ inputs.dry_run || false }}\`"
-            echo "- **All Gates Passed:** merge, \`npm ci\`, \`npm run build\`, \`verifyIntegrity.mjs\`, \`npm run doctor\`, \`format:check\`, \`check:boundaries\`, and unit tests."
-          } >> "$GITHUB_STEP_SUMMARY"
+            echo "- **Sovereign Protection:** Confirmed \`Dockerfile.cloudrun\`, \`AGENTS.md\`, \`src/oliv/\`, \`server/oliv/\`, and \`public/oliv/\` untouched."
+            echo "- **All Gates Passed:** merge, sovereign guard, \`npm ci\`, \`npm run build\`, \`verifyIntegrity.mjs\`, \`npm run doctor\`, \`format:check\`, \`check:boundaries\`, and unit tests."
+            echo ""
+            echo "### Incoming Upstream Commits (up to 25)"
+            echo ""
+            echo '```text'
+            cat /tmp/upstream-commits.txt
+            echo '```'
+          } > /tmp/pr-body.md
 
-      - name: Quarantine failed sync and open/update [SYNC QUARANTINE] Pull Request
+          cat /tmp/pr-body.md >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            echo "Dry run enabled: all gates passed; skipping staging branch push and PR creation."
+            exit 0
+          fi
+
+          if git ls-remote --exit-code --heads origin "$STAGING_BRANCH" >/dev/null 2>&1; then
+            git fetch --no-tags origin "$STAGING_BRANCH"
+            git push --force-with-lease origin "HEAD:refs/heads/${STAGING_BRANCH}"
+          else
+            git push origin "HEAD:refs/heads/${STAGING_BRANCH}"
+          fi
+
+          PR_TITLE="[UPSTREAM SYNC] Sync bilawalsidhu/gods-eye-view (${UPSTREAM_SHORT})"
+          EXISTING_PR="$(gh pr list --base main --head "$STAGING_BRANCH" --state open --json number --jq '.[0].number // empty')"
+          if [ -n "$EXISTING_PR" ]; then
+            gh pr edit "$EXISTING_PR" --title "$PR_TITLE" --body-file /tmp/pr-body.md
+            gh pr ready "$EXISTING_PR" 2>/dev/null || true
+            echo "Updated gated Pull Request #${EXISTING_PR}."
+          else
+            gh pr create --base main --head "$STAGING_BRANCH" --title "$PR_TITLE" --body-file /tmp/pr-body.md
+          fi
+
+      - name: Quarantine failed sync and open/update [SYNC QUARANTINE] Draft Pull Request
         if: steps.fetch.outputs.has_updates == 'true' && (steps.merge.outputs.conflict_status != 'clean' || steps.verify.outputs.overall_status != 'passed')
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -297,19 +350,13 @@ jobs:
             exit 1
           fi
 
-          if git ls-remote --exit-code --heads origin "$STAGING_BRANCH" >/dev/null 2>&1; then
-            git fetch --no-tags origin "$STAGING_BRANCH"
-            git push --force-with-lease origin "HEAD:refs/heads/${STAGING_BRANCH}"
-          else
-            git push origin "HEAD:refs/heads/${STAGING_BRANCH}"
-          fi
-
           UPSTREAM_REF="${{ steps.fetch.outputs.upstream_ref }}"
           UPSTREAM_SHA="${{ steps.fetch.outputs.upstream_sha }}"
           UPSTREAM_SHORT="${{ steps.fetch.outputs.upstream_short }}"
           COMMIT_COUNT="${{ steps.fetch.outputs.commit_count }}"
           BACKUP_TAG="${{ steps.backup.outputs.backup_tag }}"
           CONFLICT_STATUS="${{ steps.merge.outputs.conflict_status }}"
+          SOVEREIGN_STATUS="${{ steps.verify.outputs.sovereign_status || 'skipped' }}"
           INSTALL_STATUS="${{ steps.verify.outputs.install_status || 'skipped' }}"
           BUILD_STATUS="${{ steps.verify.outputs.build_status || 'skipped' }}"
           INTEGRITY_STATUS="${{ steps.verify.outputs.integrity_status || 'skipped' }}"
@@ -332,6 +379,7 @@ jobs:
             echo "| Gate | Status |"
             echo "| :--- | :--- |"
             echo "| \`git merge --no-edit upstream/${UPSTREAM_REF}\` | ${CONFLICT_STATUS} |"
+            echo "| Sovereign file protection (\`Dockerfile.cloudrun\`, \`AGENTS.md\`, \`*/oliv/*\`) | ${SOVEREIGN_STATUS} |"
             echo "| \`npm ci\` | ${INSTALL_STATUS} |"
             echo "| \`npm run build\` | ${BUILD_STATUS} |"
             echo "| \`node src/oliv/verifyIntegrity.mjs\` | ${INTEGRITY_STATUS} |"
@@ -368,6 +416,18 @@ jobs:
           } > /tmp/pr-body.md
 
           cat /tmp/pr-body.md >> "$GITHUB_STEP_SUMMARY"
+
+          if [ "${{ inputs.dry_run }}" = "true" ]; then
+            echo "Dry run enabled: skipping quarantine PR update."
+            exit 1
+          fi
+
+          if git ls-remote --exit-code --heads origin "$STAGING_BRANCH" >/dev/null 2>&1; then
+            git fetch --no-tags origin "$STAGING_BRANCH"
+            git push --force-with-lease origin "HEAD:refs/heads/${STAGING_BRANCH}"
+          else
+            git push origin "HEAD:refs/heads/${STAGING_BRANCH}"
+          fi
 
           PR_TITLE="[SYNC QUARANTINE] Upstream sync blocked (${UPSTREAM_SHORT})"
           EXISTING_PR="$(gh pr list --base main --head "$STAGING_BRANCH" --state open --json number --jq '.[0].number // empty')"

@@ -1,9 +1,11 @@
 /**
  * Isolated O.L.I.V. Gemini HUD Scene Summary & Capabilities routes.
  *
- * Powers the live 5-word tactical HUD readout using `GEMINI_API_KEY` whenever
- * `OPENAI_API_KEY` is absent, while preserving graceful unconfigured fallback
- * (HTTP 200 `OPENAI_NOT_CONFIGURED`) when neither key is set.
+ * Powers the live 5-word tactical HUD readout using `GEMINI_API_KEY` (including
+ * 2026 `AQ.` Google Auth Keys via `x-goog-api-key` on
+ * `generativelanguage.googleapis.com`) whenever `OPENAI_API_KEY` is absent,
+ * while preserving graceful unconfigured fallback (HTTP 200
+ * `OPENAI_NOT_CONFIGURED`) when neither key is set.
  */
 
 import {
@@ -12,7 +14,6 @@ import {
   hudSummaryInstructions,
   keylessHudSummaryResponse,
 } from '../../src/hudSummaryResponse.js';
-import { isCodespacesProxyEnabled } from '../../src/localRequestGate.mjs';
 import { readResponseJsonCapped } from '../providers/common/http.js';
 import {
   clientKey,
@@ -23,6 +24,11 @@ import { sameSiteGated } from '../providers/common/same-site.js';
 import { GEMINI_DEFAULT_PER_MIN } from '../providers/gemini/chat.js';
 import { normalizeGeminiModel } from '../providers/gemini/config.js';
 import { parseHudSummaryReply } from '../providers/openai/hud-summary.js';
+import {
+  buildOlivCapabilities,
+  sanitizeGeminiApiKey,
+} from './runtimeKeyBridge.mjs';
+import { sanitizeEnvSecret } from './upstashCache.mjs';
 
 const HUD_SUMMARY_TIMEOUT_MS = 10_000;
 const HUD_SUMMARY_MAX_RESPONSE_BYTES = 256 * 1024;
@@ -64,7 +70,7 @@ export function createGeminiHudSummaryHandler({
 
   const handler = async (req, res) => {
     const currentEnv = env();
-    const apiKey = String(currentEnv.GEMINI_API_KEY || '').trim();
+    const apiKey = sanitizeGeminiApiKey(currentEnv.GEMINI_API_KEY);
     const pathname = String(req.url || '/').split('?', 1)[0];
 
     if (req.method === 'GET' && pathname === '/status') {
@@ -181,8 +187,8 @@ export function createOpenAiHudSummaryFallbackMiddleware(options = {}) {
   const geminiHandler = createGeminiHudSummaryHandler(options);
   return (req, res, next) => {
     const currentEnv = env();
-    const hasOpenAi = Boolean(String(currentEnv.OPENAI_API_KEY || '').trim());
-    const hasGemini = Boolean(String(currentEnv.GEMINI_API_KEY || '').trim());
+    const hasOpenAi = Boolean(sanitizeEnvSecret(currentEnv.OPENAI_API_KEY));
+    const hasGemini = Boolean(sanitizeGeminiApiKey(currentEnv.GEMINI_API_KEY));
     if (!hasOpenAi && hasGemini) {
       return geminiHandler(req, res, next);
     }
@@ -202,18 +208,7 @@ export function createOlivCapabilitiesHandler({
       res.setHeader('Allow', 'GET');
       return sendJson(res, 405, { error: 'Method not allowed' });
     }
-    const currentEnv = env();
-    const hasGemini = Boolean(String(currentEnv.GEMINI_API_KEY || '').trim());
-    const hasOpenAi = Boolean(String(currentEnv.OPENAI_API_KEY || '').trim());
-    return sendJson(res, 200, {
-      providers: {
-        gemini: hasGemini,
-        openai: hasOpenAi,
-      },
-      defaultProvider: hasGemini && !hasOpenAi ? 'gemini' : 'openai',
-      hudSummaryProvider: hasOpenAi ? 'openai' : hasGemini ? 'gemini' : 'none',
-      codespaces: isCodespacesProxyEnabled(currentEnv),
-    });
+    return sendJson(res, 200, buildOlivCapabilities(env()));
   };
   return sameSiteGated(handler);
 }
