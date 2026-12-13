@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { Window } from 'happy-dom';
+import sharp from 'sharp';
 import {
   CARTO_DARK_MATTER_TILE_URL,
   CARTO_VOYAGER_TILE_URL,
@@ -31,6 +32,15 @@ import {
   shouldDeclutterMobileLabel,
 } from './mobileUx.js';
 
+import {
+  OLIV_BRAND_COLORS,
+  OLIV_BRAND_MOTION_STYLES,
+  OLIV_HUD_CREST_SVG,
+  OLIV_HUD_STATES,
+  installOlivBrandMotion,
+  isFeedRefreshUrl,
+} from './brandMotion.js';
+
 globalThis.__OLIV_DISABLE_AUTOBOOT__ = true;
 const {
   SPLASH_WATCHDOG_MS,
@@ -45,7 +55,7 @@ const {
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const readRepo = (rel) => readFileSync(path.join(REPO_ROOT, rel), 'utf8');
 
-test('rebrandHtml transforms real index.html with credentialed PWA manifest, icons, theme-color, and mobile viewport without modifying disk', () => {
+test('rebrandHtml transforms real index.html with Phoenix v3.3 manifest, favicons, apple-touch-icon, #080C14 theme-color, boot curtain, and mobile viewport without modifying disk', () => {
   const original = readRepo('index.html');
   assert.match(original, /<title>God's Eye View<\/title>/);
   assert.match(original, /GOD'S EYE <span class="title-accent">VIEW<\/span>/);
@@ -66,22 +76,39 @@ test('rebrandHtml transforms real index.html with credentialed PWA manifest, ico
     'viewport includes viewport-fit=cover and interactive-widget=resizes-content',
   );
   assert.ok(
-    transformed.includes(
-      '<link rel="manifest" href="/oliv/manifest.webmanifest" crossorigin="use-credentials" />',
-    ),
-    'manifest uses /oliv/manifest.webmanifest with crossorigin=use-credentials',
+    transformed.includes('<link rel="manifest" href="/manifest.webmanifest" />'),
+    'manifest uses fixed /manifest.webmanifest URL',
   );
   assert.ok(
     transformed.includes(
-      '<link rel="apple-touch-icon" sizes="192x192" href="/oliv/icon-192.png" />',
+      '<link rel="apple-touch-icon" sizes="180x180" href="/oliv/brand/apple-touch-icon-v33.png" />',
     ),
-    'apple-touch-icon points to /oliv/icon-192.png',
+    'apple-touch-icon points to /oliv/brand/apple-touch-icon-v33.png',
+  );
+  assert.ok(
+    transformed.includes(
+      '<link rel="icon" type="image/svg+xml" href="/oliv/brand/favicon-v33.svg" />',
+    ),
+    'favicon points to /oliv/brand/favicon-v33.svg',
   );
   assert.ok(
     transformed.includes(
       `<meta name="theme-color" content="${OLIV_THEME_COLOR}" />`,
     ),
-    'theme-color is #050a0f',
+    'theme-color is #080C14',
+  );
+  assert.ok(
+    transformed.includes('src="/oliv/brand/crest-hero-v33.png"'),
+    'boot curtain uses crest-hero-v33.png',
+  );
+  assert.ok(
+    transformed.includes('oliv-boot-outer-ring') &&
+      transformed.includes('oliv-boot-inner-ring'),
+    'boot curtain embeds counter-rotating cyan & gold SVG rings',
+  );
+  assert.ok(
+    transformed.includes('4D SPATIAL &amp; TEMPORAL INTELLIGENCE'),
+    'boot curtain displays 4D SPATIAL & TEMPORAL INTELLIGENCE tagline',
   );
   assert.match(
     transformed,
@@ -94,7 +121,7 @@ test('rebrandHtml transforms real index.html with credentialed PWA manifest, ico
   );
 });
 
-test('rebrandSource transforms Vue views and JS strings while preserving CSS classes', () => {
+test('rebrandSource transforms Vue views, HUD Phoenix crest, subtitle, and JS strings while preserving CSS classes', () => {
   const sceneChrome = rebrandSource(
     readRepo('src/ui/views/SceneChromeView.vue'),
     '/repo/src/ui/views/SceneChromeView.vue',
@@ -102,6 +129,23 @@ test('rebrandSource transforms Vue views and JS strings while preserving CSS cla
   assert.match(
     sceneChrome,
     /<span id="title-wordmark" translate="no">O\.L\.I\.V\. <span class="title-accent">OMNI<\/span><\/span>/,
+  );
+  assert.ok(
+    sceneChrome.includes('data-oliv-hud-crest="true"'),
+    'SceneChromeView title-logo receives Phoenix HUD crest marker',
+  );
+  assert.ok(
+    sceneChrome.includes('/oliv/brand/oliv-crest-hud.svg'),
+    'SceneChromeView title-logo points to oliv-crest-hud.svg',
+  );
+  assert.equal(
+    sceneChrome.includes('data-logo-gaze'),
+    false,
+    'removes upstream eye data-logo-gaze so logoGaze cannot overwrite Phoenix crest',
+  );
+  assert.ok(
+    sceneChrome.includes('4D SPATIAL &amp; TEMPORAL INTELLIGENCE'),
+    'SceneChromeView desktop subtitle updated to 4D SPATIAL & TEMPORAL INTELLIGENCE',
   );
 
   const storiesHeader = rebrandSource(
@@ -178,7 +222,7 @@ test('rewriteOsmTiles replaces volunteer OSM tiles with Carto CDN while preservi
   assert.ok(globePanel.includes('https://a.basemaps.cartocdn.com'));
 });
 
-test('viteOlivPlugin serves rebranded manifest in dev/preview and emits it in build', () => {
+test('viteOlivPlugin serves rebranded manifest in dev/preview and emits manifest.webmanifest + oliv-manifest.webmanifest in build', () => {
   const plugin = viteOlivPlugin();
   assert.equal(plugin.name, 'oliv-isolation');
   assert.equal(plugin.enforce, 'pre');
@@ -209,13 +253,20 @@ test('viteOlivPlugin serves rebranded manifest in dev/preview and emits it in bu
       const parsed = JSON.parse(ended);
       assert.equal(parsed.name, OLIV_MANIFEST.name);
       assert.equal(parsed.short_name, 'O.L.I.V.');
+      assert.equal(parsed.background_color, '#080C14');
+      assert.equal(parsed.theme_color, '#080C14');
+      assert.equal(parsed.icons.length, 2);
+      assert.ok(parsed.icons.every((i) => i.purpose === 'any'));
     }
   }
 
   const emitted = [];
   plugin.generateBundle.call({ emitFile: (asset) => emitted.push(asset) });
-  assert.equal(emitted.length, 1);
-  assert.equal(emitted[0].fileName, 'oliv-manifest.webmanifest');
+  assert.equal(emitted.length, 2);
+  assert.deepEqual(
+    emitted.map((e) => e.fileName),
+    ['manifest.webmanifest', 'oliv-manifest.webmanifest'],
+  );
   assert.equal(JSON.parse(emitted[0].source).short_name, 'O.L.I.V.');
 });
 
@@ -433,7 +484,7 @@ test('verifyIntegrity.mjs validates sovereign wiring and compiled dist invariant
   // Clean compiled dist passes
   const cleanDist = verifyCompiledDist({
     indexHtml:
-      '<!doctype html><head><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" /><link rel="manifest" href="/oliv/manifest.webmanifest" crossorigin="use-credentials" /><link rel="apple-touch-icon" sizes="192x192" href="/oliv/icon-192.png" /><meta name="theme-color" content="#050a0f" /><title>O.L.I.V. — Omni Live Intelligence View</title></head><body><h2>O.L.I.V. <span class="title-accent">OMNI</span></h2></body>',
+      '<!doctype html><head><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" /><link rel="manifest" href="/manifest.webmanifest" /><link rel="icon" type="image/svg+xml" href="/oliv/brand/favicon-v33.svg" /><link rel="apple-touch-icon" sizes="180x180" href="/oliv/brand/apple-touch-icon-v33.png" /><meta name="theme-color" content="#080C14" /><title>O.L.I.V. — Omni Live Intelligence View</title></head><body><img src="/oliv/brand/crest-hero-v33.png" /><h2>O.L.I.V. <span class="title-accent">OMNI</span></h2></body>',
     manifestJson: JSON.stringify(OLIV_MANIFEST),
     chunks: {
       'assets/index-123456.js':
@@ -445,7 +496,7 @@ test('verifyIntegrity.mjs validates sovereign wiring and compiled dist invariant
   // Volunteer OSM URL or OpenStreetMapImageryProvider in compiled chunk fails
   const pollutedDist = verifyCompiledDist({
     indexHtml:
-      '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" /><link rel="manifest" href="/oliv/manifest.webmanifest" crossorigin="use-credentials" /><link rel="apple-touch-icon" sizes="192x192" href="/oliv/icon-192.png" /><meta name="theme-color" content="#050a0f" /><title>O.L.I.V.</title><span>OMNI</span>',
+      '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" /><link rel="manifest" href="/manifest.webmanifest" /><link rel="icon" type="image/svg+xml" href="/oliv/brand/favicon-v33.svg" /><link rel="apple-touch-icon" sizes="180x180" href="/oliv/brand/apple-touch-icon-v33.png" /><meta name="theme-color" content="#080C14" /><title>O.L.I.V.</title><img src="/oliv/brand/crest-hero-v33.png" /><span>OMNI</span>',
     manifestJson: JSON.stringify(OLIV_MANIFEST),
     chunks: {
       'assets/bad-chunk.js':
@@ -693,7 +744,7 @@ test('mobileUx.js manages mobile chat occlusion, keyboard enterkeyhint, place En
   await Promise.resolve();
   assert.equal(win.navigator.serviceWorker.registerCalls.length, 1);
   assert.deepEqual(win.navigator.serviceWorker.registerCalls[0], {
-    url: '/oliv/sw.js',
+    url: '/sw.js',
     opts: { scope: '/' },
   });
 
@@ -1111,3 +1162,248 @@ test('Step 1C Mapillary runtime hydration, flight altitude forwarding, mobile 68
   delete globalThis.__OLIV_CAMERA_ALTITUDE_M__;
   delete globalThis.__OLIV_RUNTIME_CONFIG__;
 });
+
+test('Step 1D: Phoenix brand asset pack, palette custom properties, compositor-only 5-state motion, HUD crest, and window.olivSetHudState()', async () => {
+  // 1. Validate all 4 PNG assets in public/oliv/brand/ have exact dimensions,
+  //    #080C14 obsidian corners, and ~14% outer safe-zone margin (no clipping by Android masks)
+  const expectedPngs = [
+    { file: 'crest-hero-v33.png', size: 1024 },
+    { file: 'icon-512-v33.png', size: 512 },
+    { file: 'icon-192-v33.png', size: 192 },
+    { file: 'apple-touch-icon-v33.png', size: 180 },
+  ];
+  for (const { file, size } of expectedPngs) {
+    const absPath = path.join(REPO_ROOT, 'public', 'oliv', 'brand', file);
+    const img = sharp(absPath);
+    const meta = await img.metadata();
+    assert.equal(meta.format, 'png', `${file} must be PNG`);
+    assert.equal(meta.width, size, `${file} width`);
+    assert.equal(meta.height, size, `${file} height`);
+
+    const { data, info } = await img
+      .ensureAlpha()
+      .raw()
+      .toBuffer({ resolveWithObject: true });
+    const samplePixel = (x, y) => {
+      const idx = (y * info.width + x) * info.channels;
+      return [data[idx], data[idx + 1], data[idx + 2], data[idx + 3]];
+    };
+    // Four corners + 10% safe-zone perimeter pixels must match #080C14 obsidian (8, 12, 20)
+    const padPx = Math.floor(size * 0.08);
+    const checks = [
+      [0, 0],
+      [size - 1, 0],
+      [0, size - 1],
+      [size - 1, size - 1],
+      [Math.floor(size / 2), padPx],
+      [padPx, Math.floor(size / 2)],
+    ];
+    for (const [x, y] of checks) {
+      const [r, g, b, a] = samplePixel(x, y);
+      assert.ok(
+        Math.abs(r - 8) <= 6 &&
+          Math.abs(g - 12) <= 6 &&
+          Math.abs(b - 20) <= 6 &&
+          a === 255,
+        `${file} safe-zone pixel (${x},${y}) expected #080C14, got rgba(${r},${g},${b},${a})`,
+      );
+    }
+    // Center crest must contain bright non-obsidian pixels (artwork actually rendered)
+    let brightCenterPixels = 0;
+    const midStart = Math.floor(size * 0.35);
+    const midEnd = Math.floor(size * 0.65);
+    for (let y = midStart; y < midEnd; y += 2) {
+      for (let x = midStart; x < midEnd; x += 2) {
+        const [r, g, b] = samplePixel(x, y);
+        if (r + g + b > 140) brightCenterPixels += 1;
+      }
+    }
+    assert.ok(
+      brightCenterPixels > 25,
+      `${file} should have visible bright crest detail in center`,
+    );
+  }
+
+  // 2. Validate precision vector emblems (oliv-crest-hud.svg & favicon-v33.svg)
+  const hudSvg = readRepo('public/oliv/brand/oliv-crest-hud.svg');
+  assert.ok(hudSvg.includes('#080C14'));
+  assert.ok(hudSvg.includes('#00E5FF'));
+  assert.ok(hudSvg.includes('#D4AF37'));
+  assert.ok(hudSvg.includes('id="oliv-hud-outer-ring"'));
+  assert.ok(hudSvg.includes('id="oliv-hud-inner-ring"'));
+  assert.ok(hudSvg.includes('id="oliv-hud-voice-aura"'));
+  assert.ok(hudSvg.includes('id="oliv-hud-gold-beacon"'));
+  assert.ok(hudSvg.includes('id="oliv-hud-phi-spiral"'));
+
+  const faviconSvg = readRepo('public/oliv/brand/favicon-v33.svg');
+  assert.ok(faviconSvg.includes('#080C14'));
+  assert.ok(faviconSvg.includes('#00E5FF'));
+  assert.ok(faviconSvg.includes('#D4AF37'));
+  assert.ok(faviconSvg.includes('viewBox="0 0 64 64"'));
+
+  // 3. Validate palette custom properties, compositor-only keyframes, reduced-motion,
+  //    <1.4s boot curtain fade-out, and 0% GPU draw at idle
+  assert.deepEqual(OLIV_BRAND_COLORS, {
+    cyan: '#00E5FF',
+    gold: '#D4AF37',
+    obsidian: '#080C14',
+  });
+  assert.deepEqual(OLIV_HUD_STATES, [
+    'idle',
+    'refreshing',
+    'voice',
+    'alert-gold',
+  ]);
+  assert.ok(OLIV_BRAND_MOTION_STYLES.includes('--oliv-cyan: #00E5FF;'));
+  assert.ok(OLIV_BRAND_MOTION_STYLES.includes('--oliv-gold: #D4AF37;'));
+  assert.ok(OLIV_BRAND_MOTION_STYLES.includes('--oliv-obsidian: #080C14;'));
+  assert.ok(
+    OLIV_BRAND_MOTION_STYLES.includes('@media (prefers-reduced-motion: reduce)'),
+  );
+  assert.match(
+    OLIV_BRAND_MOTION_STYLES,
+    /#loading-screen\s*\{[\s\S]*transition:\s*opacity\s+0\.85s/,
+  );
+  assert.match(
+    OLIV_BRAND_MOTION_STYLES,
+    /#title-bar \.title-logo\[data-oliv-hud-state='idle'\] \.oliv-hud-outer-ring[\s\S]*animation:\s*none;/,
+  );
+  // Every @keyframes block in OLIV_BRAND_MOTION_STYLES must animate ONLY transform & opacity
+  const keyframeBlocks = [
+    ...OLIV_BRAND_MOTION_STYLES.matchAll(
+      /@keyframes\s+[a-z0-9-]+\s*\{([\s\S]*?\n\})/gi,
+    ),
+  ];
+  assert.ok(keyframeBlocks.length >= 4);
+  for (const [, block] of keyframeBlocks) {
+    const props = [...block.matchAll(/\b([a-z-]+)\s*:/gi)].map((m) =>
+      m[1].toLowerCase(),
+    );
+    for (const prop of props) {
+      assert.ok(
+        prop === 'transform' || prop === 'opacity',
+        `Non-compositor keyframe property detected: ${prop}`,
+      );
+    }
+  }
+
+  // 4. Live feed URL detector for State 3 (refreshing)
+  assert.equal(isFeedRefreshUrl('/api/flights?lat=-34.9&lon=138.6'), true);
+  assert.equal(isFeedRefreshUrl('/api/vessels?south=-40'), true);
+  assert.equal(isFeedRefreshUrl('/api/openaq?lat=-34.9'), true);
+  assert.equal(isFeedRefreshUrl('/api/oliv/runtime-config'), false);
+  assert.equal(isFeedRefreshUrl('https://evil.example/api/flights'), false);
+
+  // 5. Runtime DOM & 5-state transitions (idle -> refreshing -> voice -> alert-gold -> auto)
+  const win = new Window({ url: 'https://oliv-sydney.a.run.app/', width: 1280, height: 800 });
+  win.document.body.innerHTML = `
+    <div id="loading-screen">
+      <div class="loader-content">
+        <div class="loader-logo" data-logo-gaze data-logo-src="/logo.svg"></div>
+        <h2>O.L.I.V. <span class="title-accent">OMNI</span></h2>
+      </div>
+    </div>
+    <header id="title-bar">
+      <button type="button" class="title-logo" data-logo-gaze data-logo-src="/logo.svg"></button>
+      <div class="title-text">
+        <h1>O.L.I.V. <span class="title-accent">OMNI</span></h1>
+        <span class="subtitle">YOUR WINDOW TO THE WORLD</span>
+      </div>
+    </header>
+    <div id="global-loading-status" hidden data-state="complete"></div>
+    <div id="gev-voice-control" data-assistant-mode="idle" data-status="idle">
+      <button id="gev-voice-button" aria-pressed="false"></button>
+    </div>
+  `;
+
+  let resolveFeedFetch;
+  win.fetch = (input) => {
+    const url = typeof input === 'string' ? input : input?.url || '';
+    if (url.includes('/api/flights')) {
+      return new Promise((resolve) => {
+        resolveFeedFetch = () => resolve(new Response('{}', { status: 200 }));
+      });
+    }
+    return Promise.resolve(new Response('{}', { status: 200 }));
+  };
+
+  installOlivFetchGuard(win);
+  const motion = installOlivBrandMotion(win);
+
+  // Verify boot curtain upgrade + HUD crest swap + data-logo-gaze removed + desktop subtitle
+  assert.ok(win.document.getElementById('oliv-brand-motion-styles'));
+  const loaderLogo = win.document.querySelector('#loading-screen .loader-logo');
+  assert.equal(loaderLogo.hasAttribute('data-logo-gaze'), false);
+  assert.ok(loaderLogo.querySelector('img[src="/oliv/brand/crest-hero-v33.png"]'));
+  assert.ok(loaderLogo.querySelector('.oliv-boot-outer-ring'));
+  assert.ok(loaderLogo.querySelector('.oliv-boot-inner-ring'));
+  assert.equal(
+    win.document.querySelector('#loading-screen .oliv-boot-subtitle')?.textContent,
+    '4D SPATIAL & TEMPORAL INTELLIGENCE',
+  );
+
+  const hudLogo = win.document.querySelector('#title-bar .title-logo');
+  assert.equal(hudLogo.hasAttribute('data-logo-gaze'), false);
+  assert.equal(hudLogo.getAttribute('data-oliv-hud-crest'), 'true');
+  assert.ok(hudLogo.querySelector('.oliv-hud-crest-svg'));
+  assert.equal(
+    win.document.querySelector('#title-bar .subtitle').textContent,
+    '4D SPATIAL & TEMPORAL INTELLIGENCE',
+  );
+  assert.ok(OLIV_HUD_CREST_SVG.includes('oliv-hud-outer-ring'));
+
+  // State 2: Idle by default
+  assert.equal(motion.getHudState(), 'idle');
+  assert.equal(hudLogo.getAttribute('data-oliv-hud-state'), 'idle');
+
+  // State 3: Active live feed fetch drives refreshing state, then settles back to idle
+  const flightPromise = win.fetch('/api/flights?lat=-34.9&lon=138.6');
+  assert.equal(motion.getHudState(), 'refreshing');
+  assert.equal(hudLogo.getAttribute('data-oliv-hud-state'), 'refreshing');
+  resolveFeedFetch();
+  await flightPromise;
+  await new Promise((r) => setTimeout(r, 420));
+  assert.equal(motion.getHudState(), 'idle');
+  assert.equal(hudLogo.getAttribute('data-oliv-hud-state'), 'idle');
+
+  // State 3 via #global-loading-status visibility
+  const loadingEl = win.document.getElementById('global-loading-status');
+  loadingEl.removeAttribute('hidden');
+  loadingEl.setAttribute('data-state', 'loading');
+  motion.sync();
+  assert.equal(motion.getHudState(), 'refreshing');
+  assert.equal(hudLogo.getAttribute('data-oliv-hud-state'), 'refreshing');
+
+  // State 4: Voice Live takes precedence over refreshing
+  const voiceCtrl = win.document.getElementById('gev-voice-control');
+  voiceCtrl.setAttribute('data-assistant-mode', 'voice');
+  voiceCtrl.setAttribute('data-status', 'listening');
+  motion.sync();
+  assert.equal(motion.getHudState(), 'voice');
+  assert.equal(hudLogo.getAttribute('data-oliv-hud-state'), 'voice');
+
+  // Return to idle once voice stops and loading completes
+  voiceCtrl.setAttribute('data-assistant-mode', 'idle');
+  voiceCtrl.setAttribute('data-status', 'idle');
+  loadingEl.setAttribute('hidden', '');
+  loadingEl.setAttribute('data-state', 'complete');
+  motion.sync();
+  assert.equal(motion.getHudState(), 'idle');
+
+  // State 5: window.olivSetHudState('alert-gold') triggers Stage 2 Ophis Gold beacon
+  assert.equal(typeof win.olivSetHudState, 'function');
+  assert.equal(win.olivSetHudState('alert-gold'), 'alert-gold');
+  assert.equal(hudLogo.getAttribute('data-oliv-hud-state'), 'alert-gold');
+  assert.equal(
+    win.document.documentElement.getAttribute('data-oliv-hud-state'),
+    'alert-gold',
+  );
+  // Invalid states are ignored safely
+  assert.equal(win.olivSetHudState('invalid-state'), 'alert-gold');
+  // Calling 'auto' resumes telemetry-driven idle state
+  assert.equal(win.olivSetHudState('auto'), 'idle');
+  assert.equal(hudLogo.getAttribute('data-oliv-hud-state'), 'idle');
+
+  motion.disconnect();
+});
+

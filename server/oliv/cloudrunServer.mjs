@@ -54,6 +54,7 @@ import {
   createCloudAuthGateMiddleware,
   isCloudRunEnvironment,
   isProtectedApiPath,
+  isPublicPwaBrandPath,
   OLIV_CLOUD_AUTH_VERIFIED,
 } from './cloudAuthGate.mjs';
 import {
@@ -503,14 +504,23 @@ export function createCloudRunServer({
     next();
   });
 
-  // 3. Host allowlist check (admits .run.app ONLY for verified Cloud Run sessions).
+  // 3. Host allowlist check (admits .run.app for verified Cloud Run sessions,
+  //    plus strictly whitelisted public PWA/brand GET/HEAD assets for Android
+  //    WebAPK icon minting and the Passcode Gate crest; foreign hosts stay 403).
   stack.use((req, res, next) => {
     const currentEnv = env();
     const hostHeader = req.headers?.host;
+    const method = String(req.method || 'GET').toUpperCase();
+    const publicBrandOnCloudRun =
+      isCloudRunEnvironment(currentEnv) &&
+      isCloudRunHost(hostHeader) &&
+      (method === 'GET' || method === 'HEAD') &&
+      isPublicPwaBrandPath(req.url);
     const verifiedCloudRun =
       isCloudRunHost(hostHeader) && Boolean(req[OLIV_CLOUD_AUTH_VERIFIED]);
     const cloudRunAllowed =
-      verifiedCloudRun && cloudRunOptionsFromEnv(currentEnv).cloudRun;
+      publicBrandOnCloudRun ||
+      (verifiedCloudRun && cloudRunOptionsFromEnv(currentEnv).cloudRun);
     const allowedHosts = resolveAllowedHosts(currentEnv.GEV_ALLOWED_HOSTS, {
       ...codespacesOptionsFromEnv(currentEnv),
       cloudRun: cloudRunAllowed,

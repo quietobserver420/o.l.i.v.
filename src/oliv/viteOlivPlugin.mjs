@@ -19,41 +19,39 @@
  * invariants remain strictly satisfied.
  */
 
+import { OLIV_BOOT_RINGS_SVG } from './brandMotion.js';
+
 export const CARTO_VOYAGER_TILE_URL =
   'https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png';
 export const CARTO_DARK_MATTER_TILE_URL =
   'https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png';
 
+export const OLIV_THEME_COLOR = '#080C14';
+
 export const OLIV_MANIFEST = Object.freeze({
   id: '/',
   name: 'O.L.I.V. — Omni Live Intelligence View',
   short_name: 'O.L.I.V.',
-  description: 'Sovereign live spatial intelligence in the browser.',
+  description: '4D Spatial & Temporal Intelligence.',
   start_url: '/',
   scope: '/',
   display: 'standalone',
   display_override: ['standalone', 'minimal-ui'],
   orientation: 'any',
-  background_color: '#050a0f',
-  theme_color: '#050a0f',
+  background_color: '#080C14',
+  theme_color: '#080C14',
   icons: [
     {
-      src: '/oliv/icon-192.png',
+      src: '/oliv/brand/icon-192-v33.png',
       sizes: '192x192',
       type: 'image/png',
       purpose: 'any',
     },
     {
-      src: '/oliv/icon-512.png',
+      src: '/oliv/brand/icon-512-v33.png',
       sizes: '512x512',
       type: 'image/png',
       purpose: 'any',
-    },
-    {
-      src: '/oliv/icon-512-maskable.png',
-      sizes: '512x512',
-      type: 'image/png',
-      purpose: 'maskable',
     },
   ],
 });
@@ -62,7 +60,6 @@ const OLIV_MANIFEST_JSON = `${JSON.stringify(OLIV_MANIFEST, null, 2)}\n`;
 
 export const OLIV_MOBILE_VIEWPORT_CONTENT =
   'width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content';
-export const OLIV_THEME_COLOR = '#050a0f';
 
 function normalizeModuleId(id) {
   return String(id || '')
@@ -86,8 +83,9 @@ function upsertHeadTag(html, pattern, tag) {
  *
  * Also enforces:
  *  - Mobile keyboard-safe viewport (`viewport-fit=cover, interactive-widget=resizes-content`)
- *  - Authenticated PWA manifest (`crossorigin="use-credentials"` -> `/oliv/manifest.webmanifest`)
- *  - O.L.I.V. PNG Apple touch icon (`/oliv/icon-192.png`) and `#050a0f` theme color
+ *  - Fixed `/manifest.webmanifest` URL with `#080C14` obsidian theme color and v3.3 Phoenix icons
+ *  - Apple touch icon (`/oliv/brand/apple-touch-icon-v33.png`) & SVG favicon (`/oliv/brand/favicon-v33.svg`)
+ *  - State 1 Phoenix First-Paint Boot Curtain (`crest-hero-v33.png` + counter-rotating SVG rings)
  */
 export function rebrandHtml(html) {
   let out = String(html || '');
@@ -106,13 +104,23 @@ export function rebrandHtml(html) {
   );
   out = upsertHeadTag(
     out,
+    /<link\s+rel="icon"\s+type="image\/png"[^>]*\/?>/i,
+    '<link rel="icon" type="image/png" sizes="192x192" href="/oliv/brand/icon-192-v33.png" />',
+  );
+  out = upsertHeadTag(
+    out,
+    /<link\s+rel="icon"\s+type="image\/svg\+xml"[^>]*\/?>/i,
+    '<link rel="icon" type="image/svg+xml" href="/oliv/brand/favicon-v33.svg" />',
+  );
+  out = upsertHeadTag(
+    out,
     /<link\s+rel="apple-touch-icon"[^>]*\/?>/i,
-    '<link rel="apple-touch-icon" sizes="192x192" href="/oliv/icon-192.png" />',
+    '<link rel="apple-touch-icon" sizes="180x180" href="/oliv/brand/apple-touch-icon-v33.png" />',
   );
   out = upsertHeadTag(
     out,
     /<link\s+rel="manifest"[^>]*\/?>/i,
-    '<link rel="manifest" href="/oliv/manifest.webmanifest" crossorigin="use-credentials" />',
+    '<link rel="manifest" href="/manifest.webmanifest" />',
   );
   out = upsertHeadTag(
     out,
@@ -120,9 +128,22 @@ export function rebrandHtml(html) {
     `<meta name="theme-color" content="${OLIV_THEME_COLOR}" />`,
   );
   out = out.replace(
+    /<span\s+class="loader-logo brand-logo"[^>]*>\s*<img[^>]*src="\/logo\.svg"[^>]*\/?>\s*<\/span>/i,
+    `<span class="loader-logo brand-logo oliv-boot-crest" aria-hidden="true"><span class="oliv-boot-aura" aria-hidden="true"></span><img class="oliv-boot-hero-img" src="/oliv/brand/crest-hero-v33.png" alt="" width="220" height="220" decoding="async" fetchpriority="high" />${OLIV_BOOT_RINGS_SVG}</span>`,
+  );
+  out = out.replace(
     /GOD'S EYE\s*(<span\s+class="title-accent">)\s*VIEW\s*(<\/span>)/g,
     'O.L.I.V. $1OMNI$2',
   );
+  if (
+    out.includes('id="loading-screen"') &&
+    !out.includes('oliv-boot-subtitle')
+  ) {
+    out = out.replace(
+      /(<h2\b[^>]*>O\.L\.I\.V\.\s*<span\s+class="title-accent">OMNI<\/span><\/h2>)/,
+      '$1\n      <p class="oliv-boot-subtitle" translate="no">4D SPATIAL &amp; TEMPORAL INTELLIGENCE</p>',
+    );
+  }
   if (!out.includes('/src/oliv/boot.js')) {
     out = out.replace(
       /(<script\s+type="module"\s+src="\/src\/main\.js"><\/script>)/,
@@ -133,6 +154,19 @@ export function rebrandHtml(html) {
 }
 
 const SOURCE_REBRAND_REPLACEMENTS = Object.freeze([
+  // Top-left HUD crest replacement (desktop & mobile) + subtitle update.
+  [
+    /class="title-logo brand-logo"\s+data-logo-gaze\s+data-logo-src="\/logo\.svg"/g,
+    'class="title-logo brand-logo" data-oliv-hud-crest="true" data-oliv-hud-state="idle" data-logo-src="/oliv/brand/oliv-crest-hud.svg"',
+  ],
+  [
+    /<img\s+src="\/logo\.svg"\s+alt=""\s*\/>/g,
+    '<img src="/oliv/brand/oliv-crest-hud.svg" alt="" />',
+  ],
+  [
+    /\{\{\s*t\('YOUR WINDOW TO THE WORLD'\)\s*\}\}/g,
+    '4D SPATIAL &amp; TEMPORAL INTELLIGENCE',
+  ],
   // Split wordmarks preserving existing CSS classes and bold wrappers.
   [
     /GOD'S EYE\s*(<span\s+class="title-accent">)\s*VIEW\s*(<\/span>)/g,
@@ -460,6 +494,11 @@ export function viteOlivPlugin(options = {}) {
       installManifestMiddleware(server.middlewares);
     },
     generateBundle() {
+      this.emitFile({
+        type: 'asset',
+        fileName: 'manifest.webmanifest',
+        source: OLIV_MANIFEST_JSON,
+      });
       this.emitFile({
         type: 'asset',
         fileName: 'oliv-manifest.webmanifest',

@@ -42,11 +42,41 @@ const MAX_AUTH_BODY_BYTES = 4096;
 const API_CSP = "default-src 'none'; sandbox";
 const LOGIN_CSP = [
   "default-src 'none'",
+  "img-src 'self' data:",
+  "manifest-src 'self'",
   "style-src 'unsafe-inline'",
   "form-action 'self'",
   "base-uri 'self'",
   "frame-ancestors 'none'",
 ].join('; ');
+
+const PUBLIC_PWA_EXACT_PATHS = new Set([
+  '/manifest.webmanifest',
+  '/oliv/manifest.webmanifest',
+  '/oliv-manifest.webmanifest',
+  '/sw.js',
+  '/oliv/sw.js',
+]);
+const PUBLIC_BRAND_ASSET_PATTERN =
+  /^\/oliv\/brand\/[a-z0-9][a-z0-9._-]*\.(?:png|svg|webp|ico)$/i;
+
+/**
+ * Whether a request targets a strictly whitelisted, read-only public PWA
+ * install or static brand icon path (`/manifest.webmanifest`, `/sw.js`,
+ * `/oliv/brand/*`) so Android Chrome WebAPK icon minting and the Passcode Gate
+ * crest render cleanly without hitting HTTP 401.
+ *
+ * Explicitly rejects path traversal (`..`, `%`, backslashes) and never matches
+ * app HTML, `/api/*`, `/assets/*`, or runtime config.
+ */
+export function isPublicPwaBrandPath(url) {
+  const raw = String(url || '').split(/[?#]/, 1)[0];
+  if (!raw || raw.includes('..') || raw.includes('\\') || raw.includes('%')) {
+    return false;
+  }
+  if (PUBLIC_PWA_EXACT_PATHS.has(raw)) return true;
+  return PUBLIC_BRAND_ASSET_PATTERN.test(raw);
+}
 
 /** Whether a request targets an `/api` or `/mcp` endpoint. */
 export function isProtectedApiPath(url) {
@@ -202,9 +232,10 @@ function escapeHtml(value) {
 }
 
 /**
- * Render the dark tactical `O.L.I.V. OMNI` passcode login screen (or Cloud Run
+ * Render the obsidian `O.L.I.V. OMNI` Phoenix Passcode Gate (or Cloud Run
  * missing-key setup notice when `setupMissingKey` is true). Pure HTML + inline
- * CSS with zero external dependencies so it renders cleanly under `script-src 'none'`.
+ * CSS + compositor-only SVG ring overlays with zero inline scripts so it
+ * renders cleanly under `default-src 'none'`.
  */
 export function renderPasscodeLoginPage({
   errorMessage = '',
@@ -212,10 +243,10 @@ export function renderPasscodeLoginPage({
 } = {}) {
   const heading = setupMissingKey
     ? 'ACCESS KEY REQUIRED'
-    : 'SOVEREIGN ACCESS GATE';
+    : '4D SPATIAL & TEMPORAL INTELLIGENCE';
   const subtitle = setupMissingKey
     ? 'Cloud Run fail-closed protection is active. Configure the OLIV_ACCESS_KEY environment variable or Secret Manager binding on this service to unlock O.L.I.V. OMNI.'
-    : 'Enter your O.L.I.V. access key to establish a 90-day encrypted session.';
+    : 'Enter your sovereign access key to establish a 90-day encrypted session.';
 
   const bodySection = setupMissingKey
     ? `<div class="notice notice-warn" role="alert">
@@ -246,30 +277,46 @@ export function renderPasscodeLoginPage({
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
-  <meta name="theme-color" content="#050a0f" />
+  <meta name="theme-color" content="#080C14" />
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/oliv/brand/favicon-v33.svg" />
+  <link rel="apple-touch-icon" sizes="180x180" href="/oliv/brand/apple-touch-icon-v33.png" />
   <title>O.L.I.V. OMNI — Access Gate</title>
   <style>
     :root {
       color-scheme: dark;
-      --bg: #07090f;
-      --panel: rgba(14, 19, 30, 0.92);
-      --border: rgba(56, 189, 248, 0.24);
-      --accent: #38bdf8;
-      --accent-strong: #0ea5e9;
-      --text: #e2e8f0;
+      --oliv-cyan: #00E5FF;
+      --oliv-gold: #D4AF37;
+      --oliv-obsidian: #080C14;
+      --panel: rgba(11, 17, 28, 0.92);
+      --border: rgba(0, 229, 255, 0.24);
+      --text: #e8f1f8;
       --muted: #94a3b8;
       --danger-bg: rgba(239, 68, 68, 0.14);
       --danger-border: rgba(248, 113, 113, 0.45);
-      --warn-bg: rgba(245, 158, 11, 0.12);
-      --warn-border: rgba(251, 191, 36, 0.45);
+      --warn-bg: rgba(212, 175, 55, 0.12);
+      --warn-border: rgba(212, 175, 55, 0.48);
     }
     * { box-sizing: border-box; }
+    @keyframes oliv-gate-spin-cw {
+      from { transform: rotate(0deg); }
+      to { transform: rotate(360deg); }
+    }
+    @keyframes oliv-gate-spin-ccw {
+      from { transform: rotate(360deg); }
+      to { transform: rotate(0deg); }
+    }
+    @keyframes oliv-gate-breathe {
+      0%, 100% { opacity: 0.42; transform: scale(0.96); }
+      50% { opacity: 0.88; transform: scale(1.04); }
+    }
     html, body {
       margin: 0;
       min-height: 100%;
       background:
-        radial-gradient(circle at 50% 20%, rgba(14, 165, 233, 0.14), transparent 52%),
-        linear-gradient(180deg, #05070c 0%, var(--bg) 100%);
+        radial-gradient(circle at 50% 18%, rgba(0, 229, 255, 0.12), transparent 52%),
+        radial-gradient(circle at 50% 82%, rgba(212, 175, 55, 0.08), transparent 48%),
+        var(--oliv-obsidian);
       color: var(--text);
       font-family: ui-monospace, 'JetBrains Mono', SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       display: flex;
@@ -279,12 +326,59 @@ export function renderPasscodeLoginPage({
     }
     .gate-card {
       width: 100%;
-      max-width: 420px;
+      max-width: 430px;
       background: var(--panel);
       border: 1px solid var(--border);
-      border-radius: 14px;
-      padding: 32px 28px;
-      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.65), 0 0 32px rgba(56, 189, 248, 0.08);
+      border-radius: 16px;
+      padding: 28px 26px 30px;
+      box-shadow: 0 24px 64px rgba(0, 0, 0, 0.72), 0 0 36px rgba(0, 229, 255, 0.08);
+    }
+    .crest-stage {
+      position: relative;
+      width: 196px;
+      height: 196px;
+      margin: 0 auto 18px;
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      border-radius: 50%;
+    }
+    .crest-aura {
+      position: absolute;
+      inset: -14%;
+      border-radius: 50%;
+      pointer-events: none;
+      background: radial-gradient(circle, rgba(0, 229, 255, 0.24) 0%, rgba(212, 175, 55, 0.15) 45%, transparent 72%);
+      will-change: transform, opacity;
+      animation: oliv-gate-breathe 3.8s ease-in-out infinite;
+    }
+    .crest-hero {
+      position: relative;
+      z-index: 1;
+      display: block;
+      width: 86%;
+      height: 86%;
+      border-radius: 50%;
+      object-fit: contain;
+    }
+    .crest-rings {
+      position: absolute;
+      inset: 0;
+      z-index: 2;
+      width: 100%;
+      height: 100%;
+      pointer-events: none;
+      overflow: visible;
+    }
+    .crest-outer-ring {
+      transform-origin: 120px 120px;
+      will-change: transform;
+      animation: oliv-gate-spin-cw 30s linear infinite;
+    }
+    .crest-inner-ring {
+      transform-origin: 120px 120px;
+      will-change: transform;
+      animation: oliv-gate-spin-ccw 22s linear infinite;
     }
     .brand {
       display: flex;
@@ -297,14 +391,14 @@ export function renderPasscodeLoginPage({
       margin: 0 0 6px;
     }
     .brand .accent {
-      color: var(--accent);
+      color: var(--oliv-cyan);
     }
     .eyebrow {
       text-align: center;
-      font-size: 11px;
+      font-size: 10.5px;
       letter-spacing: 0.18em;
-      color: var(--muted);
-      margin: 0 0 18px;
+      color: var(--oliv-gold);
+      margin: 0 0 14px;
     }
     .subtitle {
       font-family: Inter, -apple-system, BlinkMacSystemFont, 'Segoe UI', sans-serif;
@@ -312,7 +406,7 @@ export function renderPasscodeLoginPage({
       line-height: 1.55;
       color: var(--muted);
       text-align: center;
-      margin: 0 0 22px;
+      margin: 0 0 20px;
     }
     .field-label {
       display: block;
@@ -327,7 +421,7 @@ export function renderPasscodeLoginPage({
       padding: 12px 14px;
       border-radius: 10px;
       border: 1px solid rgba(148, 163, 184, 0.28);
-      background: rgba(5, 8, 15, 0.85);
+      background: rgba(8, 12, 20, 0.9);
       color: var(--text);
       font: inherit;
       font-size: 15px;
@@ -335,15 +429,15 @@ export function renderPasscodeLoginPage({
       margin-bottom: 14px;
     }
     input[type="password"]:focus {
-      border-color: var(--accent);
-      box-shadow: 0 0 0 3px rgba(56, 189, 248, 0.16);
+      border-color: var(--oliv-cyan);
+      box-shadow: 0 0 0 3px rgba(0, 229, 255, 0.18);
     }
     button[type="submit"] {
       width: 100%;
       min-height: 46px;
-      border: 0;
+      border: 1px solid rgba(0, 229, 255, 0.45);
       border-radius: 10px;
-      background: linear-gradient(135deg, var(--accent-strong), #0284c7);
+      background: linear-gradient(135deg, rgba(0, 229, 255, 0.24), rgba(14, 116, 144, 0.62));
       color: #f8fafc;
       font: inherit;
       font-size: 13px;
@@ -352,7 +446,7 @@ export function renderPasscodeLoginPage({
       cursor: pointer;
     }
     button[type="submit"]:hover {
-      filter: brightness(1.08);
+      background: linear-gradient(135deg, rgba(0, 229, 255, 0.34), rgba(14, 116, 144, 0.78));
     }
     .notice {
       border-radius: 10px;
@@ -380,12 +474,38 @@ export function renderPasscodeLoginPage({
       border-radius: 4px;
     }
     .notice p { margin: 8px 0 0; }
+    @media (prefers-reduced-motion: reduce) {
+      .crest-aura, .crest-outer-ring, .crest-inner-ring {
+        animation: none !important;
+        will-change: auto !important;
+      }
+    }
   </style>
 </head>
 <body>
   <main class="gate-card">
+    <div class="crest-stage" aria-hidden="true">
+      <div class="crest-aura"></div>
+      <img class="crest-hero" src="/oliv/brand/crest-hero-v33.png" alt="O.L.I.V. OMNI Phoenix Crest" width="168" height="168" decoding="async" />
+      <svg class="crest-rings" xmlns="http://www.w3.org/2000/svg" viewBox="0 0 240 240" width="196" height="196" fill="none">
+        <g class="crest-outer-ring">
+          <circle cx="120" cy="120" r="113" stroke="#00E5FF" stroke-width="1.4" stroke-opacity="0.74" stroke-dasharray="28 8 10 8" />
+          <circle cx="120" cy="120" r="106" stroke="#00E5FF" stroke-width="0.9" stroke-opacity="0.38" stroke-dasharray="4 6" />
+          <g stroke="#00E5FF" stroke-width="1.5" stroke-linecap="round" stroke-opacity="0.86">
+            <line x1="120" y1="3" x2="120" y2="11" />
+            <line x1="120" y1="229" x2="120" y2="237" />
+            <line x1="3" y1="120" x2="11" y2="120" />
+            <line x1="229" y1="120" x2="237" y2="120" />
+          </g>
+        </g>
+        <g class="crest-inner-ring">
+          <circle cx="120" cy="120" r="97" stroke="#D4AF37" stroke-width="1.35" stroke-opacity="0.78" stroke-dasharray="14 7 4 7" />
+          <circle cx="120" cy="120" r="91" stroke="#D4AF37" stroke-width="0.8" stroke-opacity="0.42" stroke-dasharray="2 6" />
+        </g>
+      </svg>
+    </div>
     <h1 class="brand" translate="no">O.L.I.V. <span class="accent">OMNI</span></h1>
-    <p class="eyebrow">${escapeHtml(heading)}</p>
+    <p class="eyebrow" translate="no">${escapeHtml(heading)}</p>
     <p class="subtitle">${escapeHtml(subtitle)}</p>
     ${bodySection}
   </main>
@@ -502,6 +622,19 @@ export function createCloudAuthGateMiddleware({
         'X-Content-Type-Options': 'nosniff',
       });
       res.end(method === 'HEAD' ? undefined : JSON.stringify(payload));
+      return;
+    }
+
+    // 1b. Whitelist read-only public PWA install metadata & Phoenix brand icons
+    //     (`/manifest.webmanifest`, `/sw.js`, `/oliv/brand/*`) so Android Chrome
+    //     WebAPK icon minting and the Auth Gate crest never hit HTTP 401.
+    //     Note: does NOT stamp OLIV_CLOUD_AUTH_VERIFIED, keeping all app HTML,
+    //     APIs, runtime-config, and WebSockets strictly passcode-gated.
+    if (
+      (method === 'GET' || method === 'HEAD') &&
+      isPublicPwaBrandPath(req.url)
+    ) {
+      next();
       return;
     }
 
@@ -634,23 +767,19 @@ export function createCloudAuthGateMiddleware({
       return;
     }
 
-    // 6. Unauthenticated API calls, non-GET/HEAD, and PWA machine subresources
-    //    (service worker, webmanifest, icons) immediately return 401 JSON with
-    //    no-store so Chrome never attempts to parse/cache an HTML gate as JS/JSON/PNG.
-    const isPwaSubresource =
-      pathname === '/oliv/sw.js' ||
-      pathname.endsWith('.webmanifest') ||
-      /^\/oliv\/icon-[^/]+\.png$/i.test(pathname);
+    // 6. Unauthenticated API calls, non-GET/HEAD, and non-whitelisted machine
+    //    subresources immediately return 401 JSON with no-store.
+    const isProtectedSubresource = /^\/oliv\/icon-[^/]+\.png$/i.test(pathname);
     if (
       isProtectedApiPath(req.url) ||
-      isPwaSubresource ||
+      isProtectedSubresource ||
       (method !== 'GET' && method !== 'HEAD')
     ) {
       sendJson(res, 401, { error: 'Unauthorized' });
       return;
     }
 
-    // 7. Unauthenticated browser GET/HEAD receives the dark passcode gate.
+    // 7. Unauthenticated browser GET/HEAD receives the obsidian Phoenix passcode gate.
     sendHtml(res, 401, method === 'HEAD' ? '' : renderPasscodeLoginPage());
   };
 }

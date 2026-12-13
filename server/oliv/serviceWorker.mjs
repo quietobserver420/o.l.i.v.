@@ -1,16 +1,20 @@
 /**
- * Authenticated PWA Service Worker middleware for O.L.I.V. OMNI.
+ * PWA Service Worker middleware for O.L.I.V. OMNI.
  *
- * Serves `/oliv/sw.js` with `Service-Worker-Allowed: /` behind `cloudAuthGate.mjs`.
- * The service worker is strictly network-only pass-through: it satisfies Chrome
+ * Serves `/sw.js` (and legacy alias `/oliv/sw.js`) with
+ * `Service-Worker-Allowed: /`. Whitelisted in `cloudAuthGate.mjs` alongside
+ * `/manifest.webmanifest` and `/oliv/brand/*` so Android WebAPK minting never
+ * hits HTTP 401. Strictly network-only pass-through: satisfies Chrome
  * standalone PWA installability without EVER caching `401` responses, API
  * payloads, authentication state, or secrets.
  */
 
-export const OLIV_SW_PATH = '/oliv/sw.js';
+export const OLIV_SW_PATH = '/sw.js';
+export const OLIV_SW_PATHS = Object.freeze(['/sw.js', '/oliv/sw.js']);
+const SW_PATH_SET = new Set(OLIV_SW_PATHS);
 
 export const OLIV_SW_SOURCE = `/* O.L.I.V. OMNI network-only pass-through service worker.
- * Satisfies standalone PWA installability behind authenticated Cloud Run gate
+ * Satisfies standalone PWA installability behind Cloud Run passcode gate
  * without ever caching 401 responses, API payloads, or secrets.
  */
 self.addEventListener('install', () => {
@@ -53,14 +57,14 @@ self.addEventListener('fetch', (event) => {
 `;
 
 /**
- * Create a Connect/Node HTTP middleware serving `/oliv/sw.js` with
- * `Service-Worker-Allowed: /` and strict no-store headers.
+ * Create a Connect/Node HTTP middleware serving `/sw.js` (and `/oliv/sw.js`)
+ * with `Service-Worker-Allowed: /` and strict no-store headers.
  */
 export function createOlivServiceWorkerMiddleware() {
   return (req, res, next) => {
     const pathname = String(req.url || '/').split(/[?#]/, 1)[0];
     const method = String(req.method || 'GET').toUpperCase();
-    if (pathname !== OLIV_SW_PATH) {
+    if (!SW_PATH_SET.has(pathname)) {
       next();
       return;
     }

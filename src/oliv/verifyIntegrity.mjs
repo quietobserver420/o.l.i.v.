@@ -34,6 +34,7 @@ export const REQUIRED_SOVEREIGN_FILES = Object.freeze([
   'AGENTS.md',
   'Dockerfile.cloudrun',
   'src/oliv/viteOlivPlugin.mjs',
+  'src/oliv/brandMotion.js',
   'src/oliv/boot.js',
   'src/oliv/mobileUx.js',
   'server/oliv/viteConfig.mjs',
@@ -46,12 +47,15 @@ export const REQUIRED_SOVEREIGN_FILES = Object.freeze([
   'server/oliv/runtimeKeyBridge.mjs',
   'server/oliv/upstashCache.mjs',
   'public/oliv/manifest.webmanifest',
+  'public/oliv/brand/oliv-crest-hud.svg',
+  'public/oliv/brand/favicon-v33.svg',
 ]);
 
 export const REQUIRED_PWA_ICONS = Object.freeze([
-  'oliv/icon-192.png',
-  'oliv/icon-512.png',
-  'oliv/icon-512-maskable.png',
+  'oliv/brand/crest-hero-v33.png',
+  'oliv/brand/icon-192-v33.png',
+  'oliv/brand/icon-512-v33.png',
+  'oliv/brand/apple-touch-icon-v33.png',
 ]);
 
 const VOLUNTEER_OSM_HOST_REGEX = new RegExp(
@@ -117,13 +121,16 @@ export function verifySovereignWiring(files = {}) {
     !olivPlugin.includes('/src/oliv/boot.js') ||
     !olivPlugin.includes('basemaps.cartocdn.com') ||
     !olivPlugin.includes('O.L.I.V.') ||
-    !olivPlugin.includes('crossorigin="use-credentials"') ||
+    !olivPlugin.includes('/manifest.webmanifest') ||
+    !olivPlugin.includes('/oliv/brand/icon-192-v33.png') ||
+    !olivPlugin.includes('/oliv/brand/oliv-crest-hud.svg') ||
+    !olivPlugin.includes('#080C14') ||
     !olivPlugin.includes('interactive-widget=resizes-content') ||
     !olivPlugin.includes('Open Waters AIS') ||
     !olivPlugin.includes('oliv-mapillary-token')
   ) {
     errors.push(
-      'src/oliv/viteOlivPlugin.mjs must inject /src/oliv/boot.js, O.L.I.V. rebrand, Carto CDN rewrites, Open Waters AIS unlock, credentialed PWA manifest, and mobile viewport meta',
+      'src/oliv/viteOlivPlugin.mjs must inject /src/oliv/boot.js, O.L.I.V. v3.3 Phoenix brand assets, Carto CDN rewrites, Open Waters AIS unlock, /manifest.webmanifest, and mobile viewport meta',
     );
   } else {
     checks.push('wiring:src/oliv/viteOlivPlugin.mjs');
@@ -133,12 +140,13 @@ export function verifySovereignWiring(files = {}) {
   if (
     !cloudrunServer.includes('cloudAuthGate.mjs') ||
     !cloudrunServer.includes('attachCloudAuthUpgradeGate') ||
+    !cloudrunServer.includes('isPublicPwaBrandPath') ||
     !cloudrunServer.includes('runtimeKeyBridge.mjs') ||
     !cloudrunServer.includes('localProviderPlugins') ||
     !cloudrunServer.includes('serviceWorker.mjs')
   ) {
     errors.push(
-      'server/oliv/cloudrunServer.mjs must wire cloudAuthGate.mjs (including attachCloudAuthUpgradeGate), runtimeKeyBridge.mjs, serviceWorker.mjs, and upstream localProviderPlugins',
+      'server/oliv/cloudrunServer.mjs must wire cloudAuthGate.mjs (including attachCloudAuthUpgradeGate and isPublicPwaBrandPath), runtimeKeyBridge.mjs, serviceWorker.mjs, and upstream localProviderPlugins',
     );
   } else {
     checks.push('wiring:server/oliv/cloudrunServer.mjs');
@@ -146,11 +154,11 @@ export function verifySovereignWiring(files = {}) {
 
   const swSource = String(files['server/oliv/serviceWorker.mjs'] || '');
   if (
-    !swSource.includes('/oliv/sw.js') ||
+    !swSource.includes('/sw.js') ||
     !swSource.includes('Service-Worker-Allowed')
   ) {
     errors.push(
-      'server/oliv/serviceWorker.mjs must serve /oliv/sw.js with Service-Worker-Allowed header',
+      'server/oliv/serviceWorker.mjs must serve /sw.js with Service-Worker-Allowed header',
     );
   } else {
     checks.push('wiring:server/oliv/serviceWorker.mjs');
@@ -162,10 +170,12 @@ export function verifySovereignWiring(files = {}) {
     !cloudAuthGate.includes('/healthz') ||
     !cloudAuthGate.includes('/oliv-auth') ||
     !cloudAuthGate.includes('OLIV_ACCESS_KEY') ||
-    !cloudAuthGate.includes('attachCloudAuthUpgradeGate')
+    !cloudAuthGate.includes('attachCloudAuthUpgradeGate') ||
+    !cloudAuthGate.includes('isPublicPwaBrandPath') ||
+    !cloudAuthGate.includes('crest-hero-v33.png')
   ) {
     errors.push(
-      'server/oliv/cloudAuthGate.mjs must enforce timingSafeEqual OLIV_ACCESS_KEY auth, WebSocket upgrade auth, /oliv-auth, and /healthz',
+      'server/oliv/cloudAuthGate.mjs must enforce timingSafeEqual OLIV_ACCESS_KEY auth, WebSocket upgrade auth, Phoenix crest login gate, public PWA/brand whitelist, /oliv-auth, and /healthz',
     );
   } else {
     checks.push('wiring:server/oliv/cloudAuthGate.mjs');
@@ -206,6 +216,8 @@ export function verifySovereignWiring(files = {}) {
     errors.push(
       'src/oliv/boot.js must not reference deprecated airplanes.live (403 feeders-only)',
     );
+  } else if (!bootJs.includes('installOlivBrandMotion')) {
+    errors.push('src/oliv/boot.js must wire installOlivBrandMotion');
   } else {
     checks.push('wiring:src/oliv/boot.js');
   }
@@ -279,17 +291,22 @@ export function verifyCompiledDist({
     if (/God's Eye View|GOD'S EYE/i.test(indexHtml)) {
       errors.push('dist/index.html still contains un-rebranded upstream title');
     }
-    if (
-      !indexHtml.includes('/oliv/manifest.webmanifest') ||
-      !indexHtml.includes('crossorigin="use-credentials"')
-    ) {
+    if (!indexHtml.includes('href="/manifest.webmanifest"')) {
+      errors.push('dist/index.html must reference fixed /manifest.webmanifest');
+    }
+    if (!indexHtml.includes('/oliv/brand/apple-touch-icon-v33.png')) {
       errors.push(
-        'dist/index.html must reference /oliv/manifest.webmanifest with crossorigin="use-credentials"',
+        'dist/index.html must reference /oliv/brand/apple-touch-icon-v33.png apple-touch-icon',
       );
     }
-    if (!indexHtml.includes('/oliv/icon-192.png')) {
+    if (!indexHtml.includes('/oliv/brand/favicon-v33.svg')) {
       errors.push(
-        'dist/index.html must reference /oliv/icon-192.png apple-touch-icon',
+        'dist/index.html must reference /oliv/brand/favicon-v33.svg favicon',
+      );
+    }
+    if (!indexHtml.includes('/oliv/brand/crest-hero-v33.png')) {
+      errors.push(
+        'dist/index.html boot curtain must reference /oliv/brand/crest-hero-v33.png',
       );
     }
     if (
@@ -300,8 +317,8 @@ export function verifyCompiledDist({
         'dist/index.html viewport meta must include viewport-fit=cover and interactive-widget=resizes-content',
       );
     }
-    if (!indexHtml.includes('content="#050a0f"')) {
-      errors.push('dist/index.html must set theme-color #050a0f');
+    if (!/content="#080C14"/i.test(indexHtml)) {
+      errors.push('dist/index.html must set theme-color #080C14');
     }
     if (
       VOLUNTEER_OSM_HOST_REGEX.test(indexHtml) ||
@@ -317,7 +334,7 @@ export function verifyCompiledDist({
   }
 
   if (typeof manifestJson !== 'string' || manifestJson.trim().length === 0) {
-    errors.push('Missing compiled dist/oliv/manifest.webmanifest');
+    errors.push('Missing compiled dist/manifest.webmanifest');
   } else {
     try {
       const parsed = JSON.parse(manifestJson);
@@ -325,24 +342,45 @@ export function verifyCompiledDist({
         !String(parsed?.name || '').includes('O.L.I.V.') ||
         parsed?.short_name !== 'O.L.I.V.'
       ) {
-        errors.push(
-          'dist/oliv/manifest.webmanifest is missing O.L.I.V. branding',
-        );
+        errors.push('dist/manifest.webmanifest is missing O.L.I.V. branding');
       }
       if (
         parsed?.id !== '/' ||
         parsed?.start_url !== '/' ||
         parsed?.scope !== '/' ||
         parsed?.display !== 'standalone' ||
-        parsed?.background_color !== '#050a0f' ||
-        parsed?.theme_color !== '#050a0f'
+        String(parsed?.background_color || '').toUpperCase() !== '#080C14' ||
+        String(parsed?.theme_color || '').toUpperCase() !== '#080C14'
       ) {
         errors.push(
-          'dist/oliv/manifest.webmanifest must define root-relative standalone PWA paths and #050a0f colors',
+          'dist/manifest.webmanifest must define root-relative standalone PWA paths and #080C14 obsidian colors',
+        );
+      }
+      const icons = Array.isArray(parsed?.icons) ? parsed.icons : [];
+      const has192 = icons.some(
+        (i) =>
+          i.src === '/oliv/brand/icon-192-v33.png' &&
+          i.sizes === '192x192' &&
+          i.purpose === 'any',
+      );
+      const has512 = icons.some(
+        (i) =>
+          i.src === '/oliv/brand/icon-512-v33.png' &&
+          i.sizes === '512x512' &&
+          i.purpose === 'any',
+      );
+      const hasDisallowed = icons.some(
+        (i) =>
+          String(i.purpose || '').includes('maskable') ||
+          String(i.type || '').includes('svg'),
+      );
+      if (!has192 || !has512 || hasDisallowed) {
+        errors.push(
+          'dist/manifest.webmanifest must declare padded -v33.png 192x192 and 512x512 icons with purpose: "any" and zero maskable/SVG entries',
         );
       }
     } catch {
-      errors.push('dist/oliv/manifest.webmanifest is not valid JSON');
+      errors.push('dist/manifest.webmanifest is not valid JSON');
     }
   }
 
@@ -520,6 +558,7 @@ export function verifyIntegrityOnDisk(repoRoot, { requireDist = true } = {}) {
     const distDir = path.join(root, 'dist');
     const envObj = typeof process === 'object' ? process.env : {};
     const manifestJson =
+      readOptionalUtf8(fs, path.join(distDir, 'manifest.webmanifest')) ||
       readOptionalUtf8(
         fs,
         path.join(distDir, 'oliv', 'manifest.webmanifest'),

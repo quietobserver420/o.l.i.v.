@@ -13,11 +13,16 @@
  *    Regional Brief proxies (zero `airplanes.live`)
  */
 
+import { existsSync, writeFileSync } from 'node:fs';
+import path from 'node:path';
 import {
   codespacesOptionsFromEnv,
   resolveAllowedHosts,
 } from '../../build/allowedHosts.js';
-import { viteOlivPlugin } from '../../src/oliv/viteOlivPlugin.mjs';
+import {
+  OLIV_MANIFEST,
+  viteOlivPlugin,
+} from '../../src/oliv/viteOlivPlugin.mjs';
 import {
   createGeminiHudSummaryHandler,
   createOlivCapabilitiesHandler,
@@ -37,6 +42,8 @@ import {
   injectRuntimeClientMeta,
 } from './runtimeKeyBridge.mjs';
 import { createOlivServiceWorkerMiddleware } from './serviceWorker.mjs';
+
+const OLIV_MANIFEST_JSON = `${JSON.stringify(OLIV_MANIFEST, null, 2)}\n`;
 
 /**
  * Vite plugin installing O.L.I.V. resilient proxies, keyless Open Waters AIS
@@ -59,6 +66,9 @@ export function olivServerPlugin(options = {}) {
   const capabilities = createOlivCapabilitiesHandler({ env });
   const runtimeConfig = createOlivRuntimeConfigHandler({ env });
   const serviceWorker = createOlivServiceWorkerMiddleware();
+  let resolvedRoot = process.cwd();
+  let resolvedOutDir = 'dist';
+  let isBuildCommand = false;
 
   const install = (server, hookName) => {
     server.middlewares.use(serviceWorker);
@@ -77,8 +87,27 @@ export function olivServerPlugin(options = {}) {
 
   return {
     name: 'oliv-server-spine',
+    configResolved(config) {
+      resolvedRoot = config.root || process.cwd();
+      resolvedOutDir = config.build?.outDir || 'dist';
+      isBuildCommand = config.command === 'build';
+    },
     transformIndexHtml(html) {
       return injectRuntimeClientMeta(html, env());
+    },
+    closeBundle() {
+      if (!isBuildCommand) return;
+      const outDirAbs = path.resolve(resolvedRoot, resolvedOutDir);
+      if (!existsSync(outDirAbs)) return;
+      try {
+        writeFileSync(
+          path.join(outDirAbs, 'manifest.webmanifest'),
+          OLIV_MANIFEST_JSON,
+          'utf8',
+        );
+      } catch {
+        /* non-fatal if build output is read-only */
+      }
     },
     configureServer(server) {
       install(server, 'configureServer');

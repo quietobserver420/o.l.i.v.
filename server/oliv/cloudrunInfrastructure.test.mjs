@@ -30,6 +30,7 @@ import { isGeminiRequestOriginAllowed } from '../providers/gemini/request.js';
 import {
   buildSessionSetCookieHeader,
   createSessionToken,
+  isPublicPwaBrandPath,
   OLIV_CLOUD_AUTH_VERIFIED,
   OLIV_SESSION_COOKIE_NAME,
   OLIV_SESSION_MAX_AGE_SECONDS,
@@ -44,7 +45,11 @@ import {
   sanitizeGeminiApiKey,
   sanitizeRuntimeEnvKeys,
 } from './runtimeKeyBridge.mjs';
-import { OLIV_SW_PATH, OLIV_SW_SOURCE } from './serviceWorker.mjs';
+import {
+  OLIV_SW_PATH,
+  OLIV_SW_PATHS,
+  OLIV_SW_SOURCE,
+} from './serviceWorker.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 
@@ -94,21 +99,27 @@ function makeTempDist(t) {
   const dir = mkdtempSync(path.join(os.tmpdir(), 'oliv-cloudrun-dist-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   mkdirSync(path.join(dir, 'assets'), { recursive: true });
-  mkdirSync(path.join(dir, 'oliv'), { recursive: true });
+  mkdirSync(path.join(dir, 'oliv', 'brand'), { recursive: true });
+  copyFileSync(
+    path.join(REPO_ROOT, 'public', 'oliv', 'manifest.webmanifest'),
+    path.join(dir, 'oliv', 'manifest.webmanifest'),
+  );
   for (const name of [
-    'manifest.webmanifest',
-    'icon-192.png',
-    'icon-512.png',
-    'icon-512-maskable.png',
+    'crest-hero-v33.png',
+    'icon-192-v33.png',
+    'icon-512-v33.png',
+    'apple-touch-icon-v33.png',
+    'oliv-crest-hud.svg',
+    'favicon-v33.svg',
   ]) {
     copyFileSync(
-      path.join(REPO_ROOT, 'public', 'oliv', name),
-      path.join(dir, 'oliv', name),
+      path.join(REPO_ROOT, 'public', 'oliv', 'brand', name),
+      path.join(dir, 'oliv', 'brand', name),
     );
   }
   writeFileSync(
     path.join(dir, 'index.html'),
-    `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" /><link rel="manifest" href="/oliv/manifest.webmanifest" crossorigin="use-credentials" /><link rel="apple-touch-icon" sizes="192x192" href="/oliv/icon-192.png" /><meta name="theme-color" content="#050a0f" /><title>O.L.I.V. — Omni Live Intelligence View</title></head><body><h2>O.L.I.V. <span class="title-accent">OMNI</span></h2>${' '.repeat(1200)}</body></html>`,
+    `<!doctype html><html><head><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" /><link rel="manifest" href="/manifest.webmanifest" /><link rel="icon" type="image/svg+xml" href="/oliv/brand/favicon-v33.svg" /><link rel="apple-touch-icon" sizes="180x180" href="/oliv/brand/apple-touch-icon-v33.png" /><meta name="theme-color" content="#080C14" /><title>O.L.I.V. — Omni Live Intelligence View</title></head><body><h2>O.L.I.V. <span class="title-accent">OMNI</span></h2>${' '.repeat(1200)}</body></html>`,
     'utf8',
   );
   writeFileSync(
@@ -665,7 +676,46 @@ test('Cloud Run stateless HMAC session survives scale-to-zero restart, OLIV_REQU
   });
 });
 
-test('Authenticated PWA manifest, PNG icons, and network-only /oliv/sw.js stay behind cloudAuthGate.mjs with exact headers', async (t) => {
+test('Step 1D PWA manifest, /oliv/brand/* icons, /sw.js whitelist, Phoenix Auth Gate, and strict secret isolation behind cloudAuthGate.mjs', async (t) => {
+  // 0. Unit checks on strict public brand/PWA path allowlist
+  for (const allowed of [
+    '/manifest.webmanifest',
+    '/oliv/manifest.webmanifest',
+    '/oliv-manifest.webmanifest',
+    '/sw.js',
+    '/oliv/sw.js',
+    '/oliv/brand/crest-hero-v33.png',
+    '/oliv/brand/icon-192-v33.png',
+    '/oliv/brand/icon-512-v33.png',
+    '/oliv/brand/apple-touch-icon-v33.png',
+    '/oliv/brand/oliv-crest-hud.svg',
+    '/oliv/brand/favicon-v33.svg',
+  ]) {
+    assert.equal(
+      isPublicPwaBrandPath(allowed),
+      true,
+      `${allowed} must be whitelisted for WebAPK/Auth Gate`,
+    );
+  }
+  for (const blocked of [
+    '/',
+    '/index.html',
+    '/assets/app-abc12345.js',
+    '/api/oliv/runtime-config',
+    '/api/flights',
+    '/oliv/brand/../index.html',
+    '/oliv/brand/%2e%2e/index.html',
+    '/oliv/brand/shell.js',
+    '/oliv/brand/sub/icon.png',
+    '/oliv/brand/..\\index.html',
+  ]) {
+    assert.equal(
+      isPublicPwaBrandPath(blocked),
+      false,
+      `${blocked} must NEVER bypass passcode gate`,
+    );
+  }
+
   const distDir = makeTempDist(t);
   const accessKey = 'pwa-auth-gate-test-key';
   const runHost = 'oliv-pwa-test-ts.a.run.app';
@@ -684,24 +734,170 @@ test('Authenticated PWA manifest, PNG icons, and network-only /oliv/sw.js stay b
   t.after(() => new Promise((r) => server.close(r)));
   const { port } = server.address();
 
-  // 1. All PWA assets fail closed with 401 + no-store when unauthenticated
-  for (const pwaPath of [
-    '/oliv/manifest.webmanifest',
-    '/oliv/icon-192.png',
-    '/oliv/icon-512.png',
-    '/oliv/icon-512-maskable.png',
-    OLIV_SW_PATH,
+  // 1. Whitelisted public WebAPK manifest, /sw.js, and /oliv/brand/* assets
+  //    return 200 OK unauthenticated on .run.app (never 401 during Android WebAPK minting)
+  const manifestUnauth = await sendRawHttp({
+    port,
+    reqPath: '/manifest.webmanifest',
+    headers: { host: runHost },
+  });
+  assert.equal(manifestUnauth.status, 200);
+  assert.match(
+    manifestUnauth.headers['content-type'],
+    /application\/manifest\+json/,
+  );
+  const manifest = JSON.parse(manifestUnauth.body);
+  assert.equal(manifest.id, '/');
+  assert.equal(manifest.start_url, '/');
+  assert.equal(manifest.scope, '/');
+  assert.equal(manifest.display, 'standalone');
+  assert.equal(manifest.background_color, '#080C14');
+  assert.equal(manifest.theme_color, '#080C14');
+  assert.equal(manifest.icons.length, 2);
+  assert.deepEqual(
+    manifest.icons.map((i) => ({
+      src: i.src,
+      sizes: i.sizes,
+      type: i.type,
+      purpose: i.purpose,
+    })),
+    [
+      {
+        src: '/oliv/brand/icon-192-v33.png',
+        sizes: '192x192',
+        type: 'image/png',
+        purpose: 'any',
+      },
+      {
+        src: '/oliv/brand/icon-512-v33.png',
+        sizes: '512x512',
+        type: 'image/png',
+        purpose: 'any',
+      },
+    ],
+  );
+  assert.equal(
+    manifest.icons.some(
+      (i) => /maskable/i.test(i.purpose || '') || /svg/i.test(i.type || ''),
+    ),
+    false,
+    'Manifest omits maskable/SVG entries for clean Chrome WebAPK updates',
+  );
+
+  for (const pngPath of [
+    '/oliv/brand/crest-hero-v33.png',
+    '/oliv/brand/icon-192-v33.png',
+    '/oliv/brand/icon-512-v33.png',
+    '/oliv/brand/apple-touch-icon-v33.png',
+  ]) {
+    const iconRes = await sendRawHttp({
+      port,
+      reqPath: pngPath,
+      headers: { host: runHost },
+    });
+    assert.equal(iconRes.status, 200, pngPath);
+    assert.equal(iconRes.headers['content-type'], 'image/png', pngPath);
+    assert.equal(iconRes.rawBuffer[0], 0x89, `${pngPath} PNG magic byte 0`);
+    assert.equal(iconRes.rawBuffer[1], 0x50, `${pngPath} PNG magic byte 1`);
+    assert.equal(iconRes.rawBuffer[2], 0x4e, `${pngPath} PNG magic byte 2`);
+    assert.equal(iconRes.rawBuffer[3], 0x47, `${pngPath} PNG magic byte 3`);
+  }
+
+  for (const svgPath of [
+    '/oliv/brand/oliv-crest-hud.svg',
+    '/oliv/brand/favicon-v33.svg',
+  ]) {
+    const svgRes = await sendRawHttp({
+      port,
+      reqPath: svgPath,
+      headers: { host: runHost },
+    });
+    assert.equal(svgRes.status, 200, svgPath);
+    assert.match(svgRes.headers['content-type'], /image\/svg\+xml/);
+    assert.ok(svgRes.body.includes('<svg'), svgPath);
+  }
+
+  for (const swPath of OLIV_SW_PATHS) {
+    const swRes = await sendRawHttp({
+      port,
+      reqPath: swPath,
+      headers: { host: runHost },
+    });
+    assert.equal(swRes.status, 200, swPath);
+    assert.match(swRes.headers['content-type'], /application\/javascript/);
+    assert.equal(swRes.headers['service-worker-allowed'], '/');
+    assert.match(swRes.headers['cache-control'], /no-store/);
+    assert.equal(swRes.body, OLIV_SW_SOURCE);
+    assert.equal(swRes.body.includes('caches.open'), false);
+    assert.equal(swRes.body.includes('.put('), false);
+    assert.ok(swRes.body.includes('event.respondWith(fetch(request))'));
+  }
+  assert.equal(OLIV_SW_PATH, '/sw.js');
+
+  // 2. App HTML, compiled JS assets, APIs, runtime-config, and traversal attempts
+  //    remain strictly fail-closed with 401 without session
+  for (const gatedPath of [
+    '/assets/app-abc12345.js',
+    '/api/oliv/runtime-config',
+    '/api/flights',
+    '/oliv/brand/../index.html',
+    '/oliv/brand/%2e%2e/index.html',
   ]) {
     const res = await sendRawHttp({
       port,
-      reqPath: pwaPath,
+      reqPath: gatedPath,
       headers: { host: runHost },
     });
-    assert.equal(res.status, 401, `${pwaPath} must be blocked without session`);
+    assert.equal(res.status, 401, `${gatedPath} must stay passcode-gated`);
     assert.match(res.headers['cache-control'] || '', /no-store/);
   }
 
-  // 2. Establish authenticated session via POST /oliv-auth
+  // 3. Foreign hosts are still blocked with 403 even on whitelisted PWA/brand paths
+  for (const publicPath of [
+    '/manifest.webmanifest',
+    '/oliv/brand/icon-192-v33.png',
+    '/sw.js',
+  ]) {
+    const foreignRes = await sendRawHttp({
+      port,
+      reqPath: publicPath,
+      headers: { host: 'evil.example' },
+    });
+    assert.equal(
+      foreignRes.status,
+      403,
+      `Foreign host must be rejected on ${publicPath}`,
+    );
+  }
+
+  // 4. Unauthenticated browser request renders Step 1D animated Phoenix Passcode Gate
+  const loginPage = await sendRawHttp({
+    port,
+    reqPath: '/',
+    headers: { host: runHost, accept: 'text/html' },
+  });
+  assert.equal(loginPage.status, 401);
+  assert.ok(loginPage.body.includes('/oliv/brand/crest-hero-v33.png'));
+  assert.ok(loginPage.body.includes('4D SPATIAL &amp; TEMPORAL INTELLIGENCE'));
+  assert.ok(loginPage.body.includes('crest-outer-ring'));
+  assert.ok(loginPage.body.includes('crest-inner-ring'));
+  assert.ok(loginPage.body.includes('#080C14'));
+  assert.ok(loginPage.body.includes('#00E5FF'));
+  assert.ok(loginPage.body.includes('#D4AF37'));
+  assert.match(
+    loginPage.headers['content-security-policy'] || '',
+    /default-src 'none'/,
+  );
+  assert.match(
+    loginPage.headers['content-security-policy'] || '',
+    /img-src 'self' data:/,
+  );
+  assert.match(
+    loginPage.headers['content-security-policy'] || '',
+    /manifest-src 'self'/,
+  );
+
+  // 5. Establish authenticated session via POST /oliv-auth
   const login = await sendRawHttp({
     port,
     method: 'POST',
@@ -728,76 +924,20 @@ test('Authenticated PWA manifest, PNG icons, and network-only /oliv/sw.js stay b
     cookie: cookiePair,
   };
 
-  // 3. Authenticated /oliv/manifest.webmanifest returns root-relative standalone manifest
-  const manifestRes = await sendRawHttp({
-    port,
-    reqPath: '/oliv/manifest.webmanifest',
-    headers: authedHeaders,
-  });
-  assert.equal(manifestRes.status, 200);
-  assert.match(
-    manifestRes.headers['content-type'],
-    /application\/manifest\+json/,
-  );
-  const manifest = JSON.parse(manifestRes.body);
-  assert.equal(manifest.id, '/');
-  assert.equal(manifest.start_url, '/');
-  assert.equal(manifest.scope, '/');
-  assert.equal(manifest.display, 'standalone');
-  assert.equal(manifest.background_color, '#050a0f');
-  assert.equal(manifest.theme_color, '#050a0f');
-  assert.equal(manifest.icons.length, 3);
-
-  // 4. Authenticated PNG icons return 200 image/png with valid PNG signature
-  for (const iconPath of [
-    '/oliv/icon-192.png',
-    '/oliv/icon-512.png',
-    '/oliv/icon-512-maskable.png',
-  ]) {
-    const iconRes = await sendRawHttp({
-      port,
-      reqPath: iconPath,
-      headers: authedHeaders,
-    });
-    assert.equal(iconRes.status, 200, iconPath);
-    assert.equal(iconRes.headers['content-type'], 'image/png', iconPath);
-    assert.equal(iconRes.rawBuffer[0], 0x89, `${iconPath} PNG magic byte 0`);
-    assert.equal(iconRes.rawBuffer[1], 0x50, `${iconPath} PNG magic byte 1`);
-    assert.equal(iconRes.rawBuffer[2], 0x4e, `${iconPath} PNG magic byte 2`);
-    assert.equal(iconRes.rawBuffer[3], 0x47, `${iconPath} PNG magic byte 3`);
-  }
-
-  // 5. Authenticated /oliv/sw.js serves network-only SW with Service-Worker-Allowed: /
-  const swRes = await sendRawHttp({
-    port,
-    reqPath: OLIV_SW_PATH,
-    headers: authedHeaders,
-  });
-  assert.equal(swRes.status, 200);
-  assert.match(swRes.headers['content-type'], /application\/javascript/);
-  assert.equal(swRes.headers['service-worker-allowed'], '/');
-  assert.match(swRes.headers['cache-control'], /no-store/);
-  assert.equal(swRes.body, OLIV_SW_SOURCE);
-  assert.equal(swRes.body.includes('caches.open'), false);
-  assert.equal(swRes.body.includes('.put('), false);
-  assert.ok(swRes.body.includes('event.respondWith(fetch(request))'));
-
-  // 6. Authenticated index.html contains credentialed manifest & mobile viewport
+  // 6. Authenticated index.html contains fixed /manifest.webmanifest, v3.3 icons & mobile viewport
   const htmlRes = await sendRawHttp({
     port,
     reqPath: '/',
     headers: authedHeaders,
   });
   assert.equal(htmlRes.status, 200);
-  assert.ok(
-    htmlRes.body.includes(
-      '<link rel="manifest" href="/oliv/manifest.webmanifest" crossorigin="use-credentials" />',
-    ),
-  );
+  assert.ok(htmlRes.body.includes('<link rel="manifest" href="/manifest.webmanifest"'));
   assert.ok(htmlRes.body.includes('interactive-widget=resizes-content'));
-  assert.ok(htmlRes.body.includes('/oliv/icon-192.png'));
+  assert.ok(htmlRes.body.includes('/oliv/brand/apple-touch-icon-v33.png'));
+  assert.ok(htmlRes.body.includes('/oliv/brand/favicon-v33.svg'));
+  assert.ok(htmlRes.body.includes('#080C14'));
 
-  // Confirm public/oliv/manifest.webmanifest matches disk copy
+  // Confirm public/oliv/manifest.webmanifest matches served manifest
   const diskManifest = JSON.parse(
     readFileSync(
       path.join(REPO_ROOT, 'public', 'oliv', 'manifest.webmanifest'),

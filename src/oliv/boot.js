@@ -16,7 +16,20 @@
  *     surfaces a compact 1-tap reload pill if WebGL fails to mount.
  */
 
+import {
+  installOlivBrandMotion,
+  isFeedRefreshUrl,
+  OLIV_BRAND_COLORS,
+  OLIV_HUD_STATES,
+} from './brandMotion.js';
 import { installOlivMobileUx, registerOlivServiceWorker } from './mobileUx.js';
+
+export {
+  installOlivBrandMotion,
+  isFeedRefreshUrl,
+  OLIV_BRAND_COLORS,
+  OLIV_HUD_STATES,
+};
 
 const FETCH_GUARD_SYMBOL = Symbol.for('oliv.fetchGuardInstalled');
 const WATCHDOG_SYMBOL = Symbol.for('oliv.splashWatchdogInstalled');
@@ -59,6 +72,10 @@ export function rebrandText(value) {
   return value
     .replace(/\bGOD'S EYE VIEW\b/g, 'O.L.I.V. OMNI')
     .replace(/\bGod's Eye View\b/g, 'O.L.I.V.')
+    .replace(
+      /\bYOUR WINDOW TO THE WORLD\b/gi,
+      '4D SPATIAL & TEMPORAL INTELLIGENCE',
+    )
     .replace(/\bGEV CHAT\b/g, 'O.L.I.V. CHAT')
     .replace(/\bAsk GEV\b/g, 'Ask O.L.I.V.')
     .replace(/\bask GEV\b/g, 'ask O.L.I.V.')
@@ -317,21 +334,44 @@ export function installOlivFetchGuard(targetWindow = globalThis) {
     );
   };
 
+  const BRAND_MOTION_SYMBOL = Symbol.for('oliv.brandMotionInstalled');
+  const notifyFeed = (rawUrl) => {
+    const controller = targetWindow[BRAND_MOTION_SYMBOL];
+    if (
+      !controller ||
+      !isFeedRefreshUrl(rawUrl, targetWindow.location?.origin)
+    ) {
+      return null;
+    }
+    controller.notifyFeedFetchStart();
+    return controller;
+  };
+
   targetWindow[FETCH_GUARD_SYMBOL] = true;
   targetWindow.fetch = async (input, init) => {
+    let rawUrl = '';
+    let nextInput = input;
     if (typeof input === 'string') {
+      rawUrl = input;
       const rewritten = rewriteUrl(input);
-      if (rewritten !== input) return nativeFetch(rewritten, init);
+      if (rewritten !== input) nextInput = rewritten;
     } else if (input instanceof URL) {
+      rawUrl = input.href;
       const rewritten = rewriteUrl(input.href);
-      if (rewritten !== input.href) return nativeFetch(rewritten, init);
+      if (rewritten !== input.href) nextInput = rewritten;
     } else if (typeof input?.url === 'string') {
+      rawUrl = input.url;
       const rewritten = rewriteUrl(input.url);
       if (rewritten !== input.url && typeof Request !== 'undefined') {
-        return nativeFetch(new Request(rewritten, input), init);
+        nextInput = new Request(rewritten, input);
       }
     }
-    return nativeFetch(input, init);
+    const controller = notifyFeed(rawUrl);
+    try {
+      return await nativeFetch(nextInput, init);
+    } finally {
+      controller?.notifyFeedFetchEnd();
+    }
   };
   return true;
 }
@@ -686,6 +726,7 @@ export function bootOliv(targetWindow = globalThis) {
 
   const watchdog = installSplashWatchdog(targetWindow);
   const mobileUx = installOlivMobileUx(targetWindow);
+  const brandMotion = installOlivBrandMotion(targetWindow);
 
   let observer = null;
   let scheduled = false;
@@ -693,6 +734,7 @@ export function bootOliv(targetWindow = globalThis) {
     scheduled = false;
     rebrandDomTree(doc);
     syncCloudRunKeySetupNote(doc);
+    brandMotion?.sync?.();
   };
   const scheduleBrand = () => {
     if (scheduled) return;
@@ -731,6 +773,7 @@ export function bootOliv(targetWindow = globalThis) {
       observer?.disconnect();
       watchdog?.disconnect();
       mobileUx?.disconnect();
+      brandMotion?.disconnect();
     },
   };
 }

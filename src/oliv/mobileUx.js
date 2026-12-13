@@ -93,7 +93,7 @@ export function registerOlivServiceWorker(targetWindow = globalThis) {
 
   targetWindow[SW_REGISTERED_SYMBOL] = true;
   const doRegister = () =>
-    sw.register('/oliv/sw.js', { scope: '/' }).catch(() => null);
+    sw.register('/sw.js', { scope: '/' }).catch(() => null);
 
   if (targetWindow.document?.readyState === 'complete') {
     return doRegister();
@@ -150,10 +150,13 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
 
 @media (max-width: 767.98px) {
   :root {
-    --oliv-bg: #050a0f;
-    --oliv-surface: rgba(7, 13, 21, 0.96);
-    --oliv-border: rgba(56, 189, 248, 0.24);
-    --oliv-accent: #38bdf8;
+    --oliv-cyan: #00E5FF;
+    --oliv-gold: #D4AF37;
+    --oliv-obsidian: #080C14;
+    --oliv-bg: var(--oliv-obsidian);
+    --oliv-surface: rgba(8, 12, 20, 0.96);
+    --oliv-border: rgba(0, 229, 255, 0.24);
+    --oliv-accent: var(--oliv-cyan);
     --oliv-tab-space: calc(var(--mobile-tab-height, 58px) + env(safe-area-inset-bottom, 0px));
   }
 
@@ -161,8 +164,8 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
   body.mobile-shell #mobile-tab-bar {
     height: var(--oliv-tab-space) !important;
     padding-bottom: env(safe-area-inset-bottom, 0px) !important;
-    background: rgba(5, 10, 15, 0.96) !important;
-    border-top: 1px solid rgba(56, 189, 248, 0.2) !important;
+    background: rgba(8, 12, 20, 0.96) !important;
+    border-top: 1px solid rgba(0, 229, 255, 0.2) !important;
     z-index: 210 !important;
   }
 
@@ -177,7 +180,7 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
     inset-inline-start: 10px !important;
   }
   body.mobile-shell #title-bar .title-logo {
-    width: 44px !important;
+    width: 38px !important;
   }
   body.mobile-shell #top-center-actions {
     top: calc(env(safe-area-inset-top, 0px) + 12px) !important;
