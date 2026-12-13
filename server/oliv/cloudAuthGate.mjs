@@ -236,8 +236,8 @@ export function renderPasscodeLoginPage({
 <html lang="en">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1" />
-  <meta name="theme-color" content="#0a0a0f" />
+  <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" />
+  <meta name="theme-color" content="#050a0f" />
   <title>O.L.I.V. OMNI — Access Gate</title>
   <style>
     :root {
@@ -625,9 +625,16 @@ export function createCloudAuthGateMiddleware({
       return;
     }
 
-    // 6. Unauthenticated API calls immediately return 401 JSON.
+    // 6. Unauthenticated API calls, non-GET/HEAD, and PWA machine subresources
+    //    (service worker, webmanifest, icons) immediately return 401 JSON with
+    //    no-store so Chrome never attempts to parse/cache an HTML gate as JS/JSON/PNG.
+    const isPwaSubresource =
+      pathname === '/oliv/sw.js' ||
+      pathname.endsWith('.webmanifest') ||
+      /^\/oliv\/icon-[^/]+\.png$/i.test(pathname);
     if (
       isProtectedApiPath(req.url) ||
+      isPwaSubresource ||
       (method !== 'GET' && method !== 'HEAD')
     ) {
       sendJson(res, 401, { error: 'Unauthorized' });

@@ -17,6 +17,8 @@
  *     fallback branding strings while preserving all upstream CSS classes.
  */
 
+import { installOlivMobileUx, registerOlivServiceWorker } from './mobileUx.js';
+
 const FETCH_GUARD_SYMBOL = Symbol.for('oliv.fetchGuardInstalled');
 const WATCHDOG_SYMBOL = Symbol.for('oliv.splashWatchdogInstalled');
 const BOOT_SYMBOL = Symbol.for('oliv.runtimeBooted');
@@ -726,11 +728,13 @@ export function bootOliv(targetWindow = globalThis) {
 
   installOlivFetchGuard(targetWindow);
   void seedGeminiDefaultProvider(targetWindow);
+  registerOlivServiceWorker(targetWindow);
 
   const doc = targetWindow.document;
   if (!doc) return { disconnect() {} };
 
   const watchdog = installSplashWatchdog(targetWindow);
+  const mobileUx = installOlivMobileUx(targetWindow);
 
   let observer = null;
   let scheduled = false;
@@ -774,6 +778,7 @@ export function bootOliv(targetWindow = globalThis) {
     disconnect() {
       observer?.disconnect();
       watchdog?.disconnect();
+      mobileUx?.disconnect();
     },
   };
 }

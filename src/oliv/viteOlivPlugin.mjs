@@ -20,21 +20,32 @@ export const CARTO_DARK_MATTER_TILE_URL =
   'https://a.basemaps.cartocdn.com/dark_all/{z}/{x}/{y}.png';
 
 export const OLIV_MANIFEST = Object.freeze({
-  id: '.',
+  id: '/',
   name: 'O.L.I.V. — Omni Live Intelligence View',
   short_name: 'O.L.I.V.',
   description: 'Sovereign live spatial intelligence in the browser.',
-  start_url: '.',
-  scope: '.',
+  start_url: '/',
+  scope: '/',
   display: 'standalone',
+  display_override: ['standalone', 'minimal-ui'],
   orientation: 'any',
-  background_color: '#0a0a0f',
-  theme_color: '#0a0a0f',
+  background_color: '#050a0f',
+  theme_color: '#050a0f',
   icons: [
-    { src: 'icons/icon-192.png', sizes: '192x192', type: 'image/png' },
-    { src: 'icons/icon-512.png', sizes: '512x512', type: 'image/png' },
     {
-      src: 'icons/icon-512-maskable.png',
+      src: '/oliv/icon-192.png',
+      sizes: '192x192',
+      type: 'image/png',
+      purpose: 'any',
+    },
+    {
+      src: '/oliv/icon-512.png',
+      sizes: '512x512',
+      type: 'image/png',
+      purpose: 'any',
+    },
+    {
+      src: '/oliv/icon-512-maskable.png',
       sizes: '512x512',
       type: 'image/png',
       purpose: 'maskable',
@@ -44,15 +55,34 @@ export const OLIV_MANIFEST = Object.freeze({
 
 const OLIV_MANIFEST_JSON = `${JSON.stringify(OLIV_MANIFEST, null, 2)}\n`;
 
+export const OLIV_MOBILE_VIEWPORT_CONTENT =
+  'width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content';
+export const OLIV_THEME_COLOR = '#050a0f';
+
 function normalizeModuleId(id) {
   return String(id || '')
     .split('?', 1)[0]
     .replace(/\\/g, '/');
 }
 
+function upsertHeadTag(html, pattern, tag) {
+  if (pattern.test(html)) {
+    return html.replace(pattern, tag);
+  }
+  if (/<\/head>/i.test(html)) {
+    return html.replace(/<\/head>/i, `  ${tag}\n</head>`);
+  }
+  return html;
+}
+
 /**
  * Rebrand index.html in-memory during Vite dev/build while preserving every
  * upstream CSS class, CSP rule, and layout marker.
+ *
+ * Also enforces:
+ *  - Mobile keyboard-safe viewport (`viewport-fit=cover, interactive-widget=resizes-content`)
+ *  - Authenticated PWA manifest (`crossorigin="use-credentials"` -> `/oliv/manifest.webmanifest`)
+ *  - O.L.I.V. PNG Apple touch icon (`/oliv/icon-192.png`) and `#050a0f` theme color
  */
 export function rebrandHtml(html) {
   let out = String(html || '');
@@ -60,13 +90,29 @@ export function rebrandHtml(html) {
     /<title>\s*God's Eye View\s*<\/title>/i,
     '<title>O.L.I.V. — Omni Live Intelligence View</title>',
   );
+  out = upsertHeadTag(
+    out,
+    /<meta\s+name="viewport"\s+content="[^"]*"\s*\/?>/i,
+    `<meta name="viewport" content="${OLIV_MOBILE_VIEWPORT_CONTENT}" />`,
+  );
   out = out.replace(
     /(<meta\s+name="apple-mobile-web-app-title"\s+content=")God's Eye("\s*\/?>)/i,
     '$1O.L.I.V.$2',
   );
-  out = out.replace(
-    /(<link\s+rel="manifest"\s+href=")\/manifest\.webmanifest("\s*\/?>)/i,
-    '$1/oliv-manifest.webmanifest$2',
+  out = upsertHeadTag(
+    out,
+    /<link\s+rel="apple-touch-icon"[^>]*\/?>/i,
+    '<link rel="apple-touch-icon" sizes="192x192" href="/oliv/icon-192.png" />',
+  );
+  out = upsertHeadTag(
+    out,
+    /<link\s+rel="manifest"[^>]*\/?>/i,
+    '<link rel="manifest" href="/oliv/manifest.webmanifest" crossorigin="use-credentials" />',
+  );
+  out = upsertHeadTag(
+    out,
+    /<meta\s+name="theme-color"\s+content="[^"]*"\s*\/?>/i,
+    `<meta name="theme-color" content="${OLIV_THEME_COLOR}" />`,
   );
   out = out.replace(
     /GOD'S EYE\s*(<span\s+class="title-accent">)\s*VIEW\s*(<\/span>)/g,
@@ -211,18 +257,74 @@ export function rewriteOsmTiles(code, id, options = {}) {
   return next;
 }
 
+/**
+ * Inject minimal, zero-touch runtime hooks into upstream Cesium Viewer and
+ * worldOverlay modules in memory so `src/oliv/mobileUx.js` can declutter
+ * unselected labels above regional altitude on mobile without modifying
+ * tracked upstream files on disk.
+ */
+export function injectOlivRuntimeHooks(code, id) {
+  const normalized = normalizeModuleId(id);
+  if (
+    !normalized ||
+    normalized.includes('/node_modules/') ||
+    normalized.includes('/src/oliv/')
+  ) {
+    return code;
+  }
+  let next = code;
+
+  if (normalized.endsWith('/src/overlays/worldOverlay.js')) {
+    const laneLoop =
+      'for (let lane = 0; lane < WORLD_OVERLAY_PAINT_LANES.length; lane++) {';
+    if (
+      next.includes(laneLoop) &&
+      !next.includes('__OLIV_SKIP_OVERLAY_LANE__')
+    ) {
+      next = next.replace(
+        laneLoop,
+        `${laneLoop}\n    if (globalThis.__OLIV_SKIP_OVERLAY_LANE__?.(WORLD_OVERLAY_PAINT_LANES[lane], _eyeHeight)) {\n      while (itemIndex < _paintCount && _paintQueue[itemIndex].lane === lane) {\n        itemIndex++;\n      }\n      continue;\n    }`,
+      );
+    }
+    if (
+      next.includes('_viewer = viewer;') &&
+      !next.includes('__OLIV_ON_CESIUM_VIEWER__')
+    ) {
+      next = next.replace(
+        '_viewer = viewer;',
+        '_viewer = viewer;\n  globalThis.__OLIV_ON_CESIUM_VIEWER__?.(viewer);',
+      );
+    }
+  }
+
+  if (normalized.endsWith('/src/render/cesium/applicationViewer.js')) {
+    if (
+      next.includes('return viewer;') &&
+      !next.includes('__OLIV_ON_CESIUM_VIEWER__')
+    ) {
+      next = next.replace(
+        'return viewer;',
+        'globalThis.__OLIV_ON_CESIUM_VIEWER__?.(viewer);\n    return viewer;',
+      );
+    }
+  }
+
+  return next;
+}
+
 function installManifestMiddleware(middlewares) {
   middlewares.use((req, res, next) => {
     const pathname = String(req.url || '/').split('?', 1)[0];
     if (
-      req.method === 'GET' &&
-      (pathname === '/oliv-manifest.webmanifest' ||
+      (req.method === 'GET' || req.method === 'HEAD') &&
+      (pathname === '/oliv/manifest.webmanifest' ||
+        pathname === '/oliv-manifest.webmanifest' ||
         pathname === '/manifest.webmanifest')
     ) {
       res.statusCode = 200;
       res.setHeader('Content-Type', 'application/manifest+json; charset=utf-8');
       res.setHeader('Cache-Control', 'no-cache');
-      res.end(OLIV_MANIFEST_JSON);
+      res.end(req.method === 'HEAD' ? undefined : OLIV_MANIFEST_JSON);
       return;
     }
     next();
@@ -246,6 +348,7 @@ export function viteOlivPlugin(options = {}) {
     transform(code, id) {
       let next = rebrandSource(code, id);
       next = rewriteOsmTiles(next, id, options);
+      next = injectOlivRuntimeHooks(next, id);
       if (next === code) return null;
       return { code: next, map: null };
     },

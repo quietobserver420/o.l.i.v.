@@ -28,11 +28,12 @@ import {
   createResilientNewsPlugin,
   createResilientRegionalBriefMiddleware,
 } from './resilientProxies.mjs';
+import { createOlivServiceWorkerMiddleware } from './serviceWorker.mjs';
 
 /**
  * Vite plugin installing O.L.I.V. resilient proxies, Gemini HUD summary
- * fallback, and capability endpoints ahead of upstream provider defaults
- * (while still running AFTER `api-response-headers` and `host-check`).
+ * fallback, service worker, and capability endpoints ahead of upstream provider
+ * defaults (while still running AFTER `api-response-headers` and `host-check`).
  */
 export function olivServerPlugin(options = {}) {
   const env = options.env || (() => process.env);
@@ -43,8 +44,10 @@ export function olivServerPlugin(options = {}) {
   const geminiHudSummary = createGeminiHudSummaryHandler({ env });
   const openAiHudFallback = createOpenAiHudSummaryFallbackMiddleware({ env });
   const capabilities = createOlivCapabilitiesHandler({ env });
+  const serviceWorker = createOlivServiceWorkerMiddleware();
 
   const install = (server, hookName) => {
+    server.middlewares.use(serviceWorker);
     server.middlewares.use('/api/oliv/capabilities', capabilities);
     server.middlewares.use('/api/gemini/hud-summary', geminiHudSummary);
     server.middlewares.use('/api/openai/hud-summary', openAiHudFallback);

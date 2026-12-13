@@ -55,6 +55,7 @@ import {
   isProtectedApiPath,
   OLIV_CLOUD_AUTH_VERIFIED,
 } from './cloudAuthGate.mjs';
+import { createOlivServiceWorkerMiddleware } from './serviceWorker.mjs';
 import { olivServerPlugin } from './viteConfig.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -538,20 +539,32 @@ export function createCloudRunServer({
     res.end('Blocked request. This host is not allowed.');
   });
 
-  // 4. Rebranded O.L.I.V. web app manifest.
+  // 4. Rebranded O.L.I.V. web app manifest & network-only PWA service worker.
+  const serviceWorkerMiddleware = createOlivServiceWorkerMiddleware();
+  stack.use(serviceWorkerMiddleware);
   stack.use((req, res, next) => {
     const pathname = String(req.url || '/').split('?', 1)[0];
     if (
       (req.method === 'GET' || req.method === 'HEAD') &&
-      (pathname === '/oliv-manifest.webmanifest' ||
+      (pathname === '/oliv/manifest.webmanifest' ||
+        pathname === '/oliv-manifest.webmanifest' ||
         pathname === '/manifest.webmanifest')
     ) {
+      let manifestBody = OLIV_MANIFEST_JSON;
+      const diskManifest = path.join(distDir, 'oliv', 'manifest.webmanifest');
+      if (existsSync(diskManifest)) {
+        try {
+          manifestBody = readFileSync(diskManifest, 'utf8');
+        } catch {
+          manifestBody = OLIV_MANIFEST_JSON;
+        }
+      }
       res.writeHead(200, {
         'Content-Type': 'application/manifest+json; charset=utf-8',
         'Cache-Control': 'no-cache',
         'X-Content-Type-Options': 'nosniff',
       });
-      res.end(req.method === 'HEAD' ? undefined : OLIV_MANIFEST_JSON);
+      res.end(req.method === 'HEAD' ? undefined : manifestBody);
       return;
     }
     next();

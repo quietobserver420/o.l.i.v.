@@ -1,0 +1,2041 @@
+/**
+ * Isolated O.L.I.V. Mobile UX, Chat/Keyboard Viewport, 4-Tab Drawer, and
+ * High-Altitude 3D Globe Label Decluttering Engine.
+ *
+ * Strictly scoped to mobile viewports (`< 768px`) via `@media (max-width: 767.98px)`
+ * and runtime viewport guards so Desktop viewports (`>= 768px`) remain 100%
+ * unchanged. Pure browser ESM with zero Node builtins or `server/` imports.
+ */
+
+export const MOBILE_VIEWPORT_BREAKPOINT = 768;
+export const MOBILE_MEDIA_QUERY = '(max-width: 767.98px)';
+export const MOBILE_ALTITUDE_DECLUTTER_M = 4_500_000;
+export const MOBILE_DECLUTTERED_LANES = Object.freeze([
+  'ambient-label',
+  'ambient-track',
+  'ambient-card',
+  'thumbnail',
+]);
+
+const MOBILE_UX_SYMBOL = Symbol.for('oliv.mobileUxInstalled');
+const SW_REGISTERED_SYMBOL = Symbol.for('oliv.serviceWorkerRegistered');
+const DECLUTTERED_LANE_SET = new Set(MOBILE_DECLUTTERED_LANES);
+const OMNIBAR_PLACE_WAIT_MS = 380;
+const OMNIBAR_POLL_MS = 50;
+
+/**
+ * Determine whether the current viewport is a mobile phone/narrow viewport
+ * (`< 768px`). Desktop (`>= 768px`, including desktop touchscreens) returns false.
+ */
+export function isMobileViewport(targetWindow = globalThis) {
+  if (!targetWindow) return false;
+  if (typeof targetWindow.matchMedia === 'function') {
+    const query = targetWindow.matchMedia(MOBILE_MEDIA_QUERY);
+    if (query && typeof query.matches === 'boolean') {
+      return query.matches;
+    }
+  }
+  const width = Number(targetWindow.innerWidth);
+  return (
+    Number.isFinite(width) && width > 0 && width < MOBILE_VIEWPORT_BREAKPOINT
+  );
+}
+
+/**
+ * Decide whether an ambient 3D globe label / callout / storm banner should be
+ * hidden on mobile at high orbital altitude (`> 4,500 km`).
+ *
+ * Always preserves:
+ *  - Desktop viewports (`!isMobile`)
+ *  - Selected or tracked entities (`isSelected || isTracked`)
+ *  - Low/regional altitudes (`altitudeMeters <= 4_500_000`)
+ *  - Surface markers, detection blips, selected, and tracked overlay lanes
+ */
+export function shouldDeclutterMobileLabel({
+  isMobile = false,
+  altitudeMeters = 0,
+  lane = 'ambient-label',
+  isSelected = false,
+  isTracked = false,
+} = {}) {
+  if (!isMobile) return false;
+  if (isSelected || isTracked) return false;
+  if (
+    !Number.isFinite(altitudeMeters) ||
+    altitudeMeters <= MOBILE_ALTITUDE_DECLUTTER_M
+  ) {
+    return false;
+  }
+  if (lane && !DECLUTTERED_LANE_SET.has(lane)) {
+    return false;
+  }
+  return true;
+}
+
+/**
+ * Register the minimal network-only pass-through service worker at `/oliv/sw.js`
+ * with root scope `/` so Android Chrome recognizes O.L.I.V. as an installable
+ * standalone PWA behind `cloudAuthGate.mjs`.
+ */
+export function registerOlivServiceWorker(targetWindow = globalThis) {
+  if (!targetWindow || targetWindow[SW_REGISTERED_SYMBOL]) return null;
+  const sw = targetWindow.navigator?.serviceWorker;
+  if (!sw || typeof sw.register !== 'function') return null;
+
+  const protocol = String(targetWindow.location?.protocol || '');
+  const host = String(targetWindow.location?.hostname || '');
+  const secureOrigin =
+    protocol === 'https:' ||
+    host === 'localhost' ||
+    host === '127.0.0.1' ||
+    host === '::1';
+  if (!secureOrigin) return null;
+
+  targetWindow[SW_REGISTERED_SYMBOL] = true;
+  const doRegister = () =>
+    sw.register('/oliv/sw.js', { scope: '/' }).catch(() => null);
+
+  if (targetWindow.document?.readyState === 'complete') {
+    return doRegister();
+  }
+  targetWindow.addEventListener?.('load', () => void doRegister(), {
+    once: true,
+  });
+  return null;
+}
+
+const MOBILE_UX_STYLES = `
+/* ── O.L.I.V. Mobile UX Overhaul (strictly < 768px; Desktop >= 768px untouched) ── */
+#oliv-mobile-hud-triggers,
+#oliv-mobile-search-backdrop,
+#oliv-mobile-search-close,
+#oliv-mobile-timeline-pill,
+#oliv-mobile-attribution-btn,
+#oliv-mobile-attribution-popover,
+#oliv-mobile-layers-bar,
+.oliv-sheet-snap-handle,
+.oliv-layers-empty-note {
+  display: none;
+}
+
+@media (max-width: 767.98px) {
+  :root {
+    --oliv-bg: #050a0f;
+    --oliv-surface: rgba(7, 13, 21, 0.96);
+    --oliv-border: rgba(56, 189, 248, 0.24);
+    --oliv-accent: #38bdf8;
+    --oliv-tab-space: calc(var(--mobile-tab-height, 58px) + env(safe-area-inset-bottom, 0px));
+  }
+
+  /* Ensure bottom nav always respects safe-area-inset-bottom cleanly */
+  body.mobile-shell #mobile-tab-bar {
+    height: var(--oliv-tab-space) !important;
+    padding-bottom: env(safe-area-inset-bottom, 0px) !important;
+    background: rgba(5, 10, 15, 0.96) !important;
+    border-top: 1px solid rgba(56, 189, 248, 0.2) !important;
+    z-index: 210 !important;
+  }
+
+  body.mobile-shell #mobile-tab-bar .mobile-tab {
+    min-height: 48px;
+    padding: 6px 2px 4px;
+  }
+
+  /* Compact logo clearance on narrow screens so top triggers fit comfortably */
+  body.mobile-shell #title-bar {
+    top: calc(env(safe-area-inset-top, 0px) + 12px) !important;
+    inset-inline-start: 10px !important;
+  }
+  body.mobile-shell #title-bar .title-logo {
+    width: 44px !important;
+  }
+  body.mobile-shell #top-center-actions {
+    top: calc(env(safe-area-inset-top, 0px) + 12px) !important;
+    inset-inline-end: 10px !important;
+    gap: 4px !important;
+  }
+
+  /* ── 1. Top HUD Search / Voice / Chat Triggers (replaces always-open bottom search) ── */
+  body.oliv-mobile:not(.cockpit-mode):not(.scene-playback-mode):not(.ui-clean-view):not(.recording-mode) #oliv-mobile-hud-triggers {
+    position: fixed;
+    top: calc(env(safe-area-inset-top, 0px) + 60px);
+    inset-inline-start: 10px;
+    z-index: 165;
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    pointer-events: auto;
+  }
+
+  #oliv-mobile-hud-triggers .oliv-hud-pill-btn {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 36px;
+    padding: 0 12px;
+    border-radius: 999px;
+    border: 1px solid var(--oliv-border);
+    background: rgba(5, 10, 15, 0.86);
+    color: #e2e8f0;
+    font: 500 12px/1 var(--font-mono, ui-monospace, monospace);
+    letter-spacing: 0.04em;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(16px);
+    -webkit-backdrop-filter: blur(16px);
+    cursor: pointer;
+    -webkit-tap-highlight-color: transparent;
+  }
+
+  #oliv-mobile-hud-triggers .oliv-hud-pill-btn:active {
+    background: rgba(56, 189, 248, 0.18);
+    border-color: rgba(56, 189, 248, 0.55);
+  }
+
+  #oliv-mobile-hud-triggers .oliv-hud-pill-btn .material-symbols-outlined {
+    font-size: 18px;
+    color: var(--oliv-accent);
+  }
+
+  #oliv-mobile-hud-triggers .oliv-hud-pill-btn--icon {
+    width: 36px;
+    padding: 0;
+    justify-content: center;
+  }
+
+  /* Shift HUD bottom-left readout clear of top trigger row */
+  body.mobile-shell #intel-hud .hud-bottom-left {
+    top: calc(env(safe-area-inset-top, 0px) + 104px) !important;
+  }
+
+  /* Collapse always-open bottom search dock by default on mobile */
+  body.oliv-mobile:not(.oliv-mobile-search-open) #gev-omnibar {
+    display: none !important;
+  }
+
+  body.oliv-mobile:not(.oliv-mobile-chat-open):not(.oliv-mobile-voice-active) #command-dock {
+    display: none !important;
+  }
+
+  /* Keep spotlight pill usable inside top area if search is closed */
+  body.oliv-mobile.oliv-mobile-search-open #oliv-mobile-search-backdrop {
+    position: fixed;
+    inset: 0;
+    z-index: 860;
+    display: block;
+    background: rgba(3, 7, 12, 0.62);
+    backdrop-filter: blur(6px);
+    -webkit-backdrop-filter: blur(6px);
+  }
+
+  body.oliv-mobile.oliv-mobile-search-open #gev-omnibar {
+    position: fixed !important;
+    top: calc(env(safe-area-inset-top, 0px) + 12px) !important;
+    bottom: auto !important;
+    left: 10px !important;
+    right: 10px !important;
+    width: auto !important;
+    max-width: none !important;
+    transform: none !important;
+    z-index: 880 !important;
+    display: block !important;
+  }
+
+  body.oliv-mobile.oliv-mobile-search-open #gev-omnibar .omnibar-field {
+    height: 46px !important;
+    background: rgba(7, 13, 21, 0.98) !important;
+    border: 1px solid rgba(56, 189, 248, 0.48) !important;
+    border-radius: 12px !important;
+    padding-inline: 12px 6px !important;
+    box-shadow: 0 12px 32px rgba(0, 0, 0, 0.65) !important;
+  }
+
+  body.oliv-mobile.oliv-mobile-search-open #gev-omnibar.has-results .omnibar-field {
+    border-bottom-left-radius: 0 !important;
+    border-bottom-right-radius: 0 !important;
+  }
+
+  body.oliv-mobile.oliv-mobile-search-open #gev-omnibar-input {
+    font-size: 16px !important;
+  }
+
+  body.oliv-mobile.oliv-mobile-search-open #oliv-mobile-search-close {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    flex: none;
+    width: 34px;
+    height: 34px;
+    border: 0;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.08);
+    color: #e2e8f0;
+    cursor: pointer;
+    padding: 0;
+  }
+
+  body.oliv-mobile.oliv-mobile-search-open #gev-omnibar .omnibar-results {
+    position: static !important;
+    inset-inline: 0 !important;
+    width: 100% !important;
+    max-height: calc(100dvh - 82px - env(safe-area-inset-top, 0px)) !important;
+    background: rgba(7, 13, 21, 0.98) !important;
+    border-color: rgba(56, 189, 248, 0.34) !important;
+    border-radius: 0 0 12px 12px !important;
+  }
+
+  body.oliv-mobile.oliv-mobile-search-open :is(#oliv-mobile-hud-triggers, #oliv-mobile-timeline-pill, #world-timeline, #oliv-mobile-attribution-btn, #oliv-mobile-attribution-popover, #view-switcher) {
+    display: none !important;
+  }
+
+  /* ── 2. O.L.I.V. CHAT Fullscreen Mobile Modal + Complete Background Occlusion ── */
+  body.oliv-mobile.oliv-mobile-chat-open #command-dock {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100vw !important;
+    height: 100dvh !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    right: 0 !important;
+    top: 0 !important;
+    transform: none !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: transparent !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    z-index: 950 !important;
+    display: block !important;
+    pointer-events: auto !important;
+  }
+
+  body.oliv-mobile.oliv-mobile-chat-open #command-dock > #gev-voice-control {
+    position: fixed !important;
+    inset: 0 !important;
+    width: 100% !important;
+    height: 100dvh !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    background: transparent !important;
+    border: 0 !important;
+    box-shadow: none !important;
+    z-index: 955 !important;
+    display: block !important;
+  }
+
+  body.oliv-mobile.oliv-mobile-chat-open #gev-voice-control > :not(#gev-chat-panel) {
+    display: none !important;
+  }
+
+  body.oliv-mobile.oliv-mobile-chat-open #gev-chat-panel {
+    position: fixed !important;
+    inset: 0 !important;
+    top: 0 !important;
+    right: 0 !important;
+    bottom: 0 !important;
+    left: 0 !important;
+    width: 100vw !important;
+    max-width: 100vw !important;
+    height: 100dvh !important;
+    max-height: 100dvh !important;
+    transform: none !important;
+    margin: 0 !important;
+    border: 0 !important;
+    border-radius: 0 !important;
+    z-index: 960 !important;
+    display: flex !important;
+    flex-direction: column !important;
+    background: #050a0f !important;
+    padding-top: env(safe-area-inset-top, 0px) !important;
+    padding-bottom: env(safe-area-inset-bottom, 0px) !important;
+    box-sizing: border-box !important;
+    box-shadow: none !important;
+  }
+
+  body.oliv-mobile.oliv-mobile-chat-open #gev-chat-panel .gev-chat-header {
+    flex: 0 0 auto;
+    background: rgba(7, 13, 21, 0.98);
+    border-bottom: 1px solid rgba(56, 189, 248, 0.22);
+    padding: 12px 14px;
+  }
+
+  body.oliv-mobile.oliv-mobile-chat-open #gev-chat-messages {
+    flex: 1 1 auto !important;
+    min-height: 0 !important;
+    overflow-y: auto !important;
+    -webkit-overflow-scrolling: touch;
+  }
+
+  body.oliv-mobile.oliv-mobile-chat-open #gev-chat-form {
+    flex: 0 0 auto;
+    background: rgba(7, 13, 21, 0.98);
+    border-top: 1px solid rgba(56, 189, 248, 0.22);
+    padding: 8px 10px;
+  }
+
+  body.oliv-mobile.oliv-mobile-chat-open #gev-chat-input {
+    font-size: 16px !important;
+  }
+
+  /* Occlude ALL background HUD chrome, right-edge buttons, search, timeline, and credits while chat is open */
+  body.oliv-mobile.oliv-mobile-chat-open :is(
+    #gev-omnibar,
+    #gev-omnibar .omnibar-results,
+    #oliv-mobile-search-backdrop,
+    #oliv-mobile-hud-triggers,
+    #view-switcher,
+    #corner-actions,
+    #top-center-actions,
+    #title-bar,
+    #intel-hud,
+    #mobile-tab-bar,
+    #mobile-sheet-backdrop,
+    #left-panel-stack,
+    #right-context-rail,
+    #world-timeline,
+    #oliv-mobile-timeline-pill,
+    #gev-credits,
+    #cesium-credits,
+    #oliv-mobile-attribution-btn,
+    #oliv-mobile-attribution-popover
+  ) {
+    display: none !important;
+    visibility: hidden !important;
+    pointer-events: none !important;
+  }
+
+  /* ── 3. Collapsed Timeline Pill (● LIVE · HH:MM UTC) ── */
+  body.oliv-mobile:not(.oliv-mobile-timeline-expanded) #world-timeline {
+    display: none !important;
+  }
+
+  body.oliv-mobile.oliv-has-timeline:not([data-mobile-sheet]):not(.oliv-mobile-chat-open):not(.oliv-mobile-search-open):not(.cockpit-mode):not(.recording-mode):not(.ui-clean-view) #oliv-mobile-timeline-pill {
+    position: fixed;
+    left: 50%;
+    bottom: calc(var(--oliv-tab-space) + 10px);
+    transform: translateX(-50%);
+    z-index: 165;
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 999px;
+    border: 1px solid rgba(56, 189, 248, 0.34);
+    background: rgba(5, 10, 15, 0.88);
+    color: #e2e8f0;
+    font: 600 11px/1 var(--font-mono, ui-monospace, monospace);
+    letter-spacing: 0.06em;
+    white-space: nowrap;
+    box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
+    backdrop-filter: blur(14px);
+    -webkit-backdrop-filter: blur(14px);
+    cursor: pointer;
+  }
+
+  #oliv-mobile-timeline-pill .oliv-tl-dot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #f59e0b;
+    flex: none;
+  }
+
+  #oliv-mobile-timeline-pill .oliv-tl-dot.is-live {
+    background: #22c55e;
+    box-shadow: 0 0 8px rgba(34, 197, 94, 0.85);
+  }
+
+  #oliv-mobile-timeline-pill .oliv-tl-caret {
+    opacity: 0.7;
+    font-size: 10px;
+  }
+
+  body.oliv-mobile.oliv-mobile-timeline-expanded:not([data-mobile-sheet]):not(.oliv-mobile-chat-open):not(.oliv-mobile-search-open) #world-timeline {
+    position: fixed !important;
+    left: 10px !important;
+    right: 10px !important;
+    bottom: calc(var(--oliv-tab-space) + 46px) !important;
+    width: auto !important;
+    max-width: none !important;
+    transform: none !important;
+    z-index: 168 !important;
+    background: rgba(5, 10, 15, 0.94) !important;
+    border: 1px solid rgba(56, 189, 248, 0.32) !important;
+    border-radius: 12px !important;
+  }
+
+  /* ── 4. Compact ⓘ Attribution Button & Popover (replaces wide Esri banner) ── */
+  body.oliv-mobile #gev-credits,
+  body.oliv-mobile #cesium-credits {
+    position: fixed !important;
+    left: -9999px !important;
+    width: 1px !important;
+    height: 1px !important;
+    overflow: hidden !important;
+    opacity: 0 !important;
+    pointer-events: none !important;
+  }
+
+  body.oliv-mobile #gev-credits::before {
+    display: none !important;
+  }
+
+  body.oliv-mobile:not([data-mobile-sheet]):not(.oliv-mobile-chat-open):not(.oliv-mobile-search-open):not(.cockpit-mode):not(.recording-mode):not(.ui-clean-view) #oliv-mobile-attribution-btn {
+    position: fixed;
+    left: 10px;
+    bottom: calc(var(--oliv-tab-space) + 10px);
+    z-index: 165;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 30px;
+    height: 30px;
+    padding: 0;
+    border-radius: 999px;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    background: rgba(5, 10, 15, 0.84);
+    color: rgba(226, 232, 240, 0.9);
+    font: 600 13px/1 var(--font-sans, sans-serif);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    box-shadow: 0 4px 12px rgba(0, 0, 0, 0.4);
+    cursor: pointer;
+  }
+
+  body.oliv-mobile.oliv-mobile-attribution-open:not([data-mobile-sheet]):not(.oliv-mobile-chat-open):not(.oliv-mobile-search-open) #oliv-mobile-attribution-popover {
+    position: fixed;
+    left: 10px;
+    right: 10px;
+    bottom: calc(var(--oliv-tab-space) + 48px);
+    z-index: 190;
+    display: flex;
+    flex-direction: column;
+    gap: 8px;
+    max-width: 340px;
+    padding: 12px 14px;
+    border-radius: 12px;
+    border: 1px solid rgba(56, 189, 248, 0.3);
+    background: rgba(5, 10, 15, 0.96);
+    color: #cbd5e1;
+    font: 400 11.5px/1.45 var(--font-sans, sans-serif);
+    box-shadow: 0 14px 36px rgba(0, 0, 0, 0.65);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+  }
+
+  #oliv-mobile-attribution-popover .oliv-attr-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font: 600 11px/1.2 var(--font-mono, ui-monospace, monospace);
+    letter-spacing: 0.08em;
+    color: var(--oliv-accent);
+    text-transform: uppercase;
+  }
+
+  #oliv-mobile-attribution-popover .oliv-attr-close {
+    border: 0;
+    background: transparent;
+    color: #94a3b8;
+    font-size: 16px;
+    line-height: 1;
+    padding: 2px 6px;
+    cursor: pointer;
+  }
+
+  #oliv-mobile-attribution-popover .oliv-attr-sources-btn {
+    align-self: flex-start;
+    padding: 6px 10px;
+    border-radius: 8px;
+    border: 1px solid rgba(56, 189, 248, 0.35);
+    background: rgba(56, 189, 248, 0.12);
+    color: #e0f2fe;
+    font: 500 11px/1.2 var(--font-mono, ui-monospace, monospace);
+    cursor: pointer;
+  }
+
+  /* Keep #view-switcher clear of collapsed bottom pill */
+  body.mobile-shell:not(.cockpit-mode) #view-switcher {
+    right: 10px !important;
+    bottom: calc(var(--oliv-tab-space) + 10px) !important;
+  }
+
+  body.mobile-shell.oliv-mobile-timeline-expanded:not(.cockpit-mode) #view-switcher {
+    bottom: calc(var(--oliv-tab-space) + 104px) !important;
+  }
+
+  body.mobile-shell[data-mobile-sheet] :is(#view-switcher, #oliv-mobile-hud-triggers, #oliv-mobile-timeline-pill, #oliv-mobile-attribution-btn, #oliv-mobile-attribution-popover) {
+    display: none !important;
+  }
+
+  /* ── 5. 4-Tab Drawer Isolation (Layers | Context | Tools | Visual) ── */
+  body.mobile-shell[data-mobile-sheet='layers']:not([data-oliv-tools-tab='true']) #left-panel-stack > #data-panel {
+    display: block !important;
+  }
+  body.mobile-shell[data-mobile-sheet='layers']:not([data-oliv-tools-tab='true']) #left-panel-stack > #utilities-panel,
+  body.mobile-shell[data-mobile-sheet='layers']:not([data-oliv-tools-tab='true']) #left-panel-stack > #scene-panel {
+    display: none !important;
+  }
+
+  body.mobile-shell[data-mobile-sheet='layers'][data-oliv-tools-tab='true'] #left-panel-stack > #data-panel {
+    display: none !important;
+  }
+  body.mobile-shell[data-mobile-sheet='layers'][data-oliv-tools-tab='true'] #left-panel-stack > #utilities-panel,
+  body.mobile-shell[data-mobile-sheet='layers'][data-oliv-tools-tab='true'] #left-panel-stack > #scene-panel {
+    display: block !important;
+  }
+
+  /* ── 6. Bottom Sheet Snap States (45dvh / 85dvh), Sticky Headers & Safe-Area Bottom ── */
+  body.mobile-shell[data-mobile-sheet='layers'] #left-panel-stack,
+  body.mobile-shell[data-mobile-sheet='context'] #right-context-rail,
+  body.mobile-shell[data-mobile-sheet='more'] #left-panel-stack {
+    bottom: var(--oliv-tab-space) !important;
+    background: var(--oliv-surface) !important;
+    border-color: rgba(56, 189, 248, 0.24) !important;
+    padding: 0 10px calc(16px + env(safe-area-inset-bottom, 0px)) !important;
+    transition: height 180ms ease, max-height 180ms ease;
+  }
+
+  body.mobile-shell[data-mobile-sheet][data-oliv-sheet-snap='half'] #left-panel-stack,
+  body.mobile-shell[data-mobile-sheet][data-oliv-sheet-snap='half'] #right-context-rail {
+    height: 45dvh !important;
+    max-height: 45dvh !important;
+  }
+
+  body.mobile-shell[data-mobile-sheet][data-oliv-sheet-snap='full'] #left-panel-stack,
+  body.mobile-shell[data-mobile-sheet][data-oliv-sheet-snap='full'] #right-context-rail {
+    height: 85dvh !important;
+    max-height: 85dvh !important;
+  }
+
+  body.mobile-shell[data-mobile-sheet] .oliv-sheet-snap-handle {
+    position: sticky;
+    top: 0;
+    z-index: 25;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    width: 100%;
+    height: 28px;
+    margin: 0 0 2px;
+    padding: 0;
+    border: 0;
+    background: rgba(7, 13, 21, 0.96);
+    backdrop-filter: blur(18px);
+    -webkit-backdrop-filter: blur(18px);
+    cursor: pointer;
+    touch-action: none;
+    flex: none;
+  }
+
+  body.mobile-shell[data-mobile-sheet] .oliv-sheet-snap-handle::after {
+    content: '';
+    width: 38px;
+    height: 4px;
+    border-radius: 999px;
+    background: rgba(148, 163, 184, 0.55);
+  }
+
+  body.mobile-shell[data-mobile-sheet] [data-panel-header] {
+    position: sticky !important;
+    top: 28px !important;
+    z-index: 20 !important;
+    background: rgba(7, 13, 21, 0.96) !important;
+    backdrop-filter: blur(18px) !important;
+    -webkit-backdrop-filter: blur(18px) !important;
+    border-bottom: 1px solid rgba(56, 189, 248, 0.16) !important;
+  }
+
+  /* ── 7. Layers Active Only Quick Filter + Unsupported WebUSB Hide ── */
+  body.oliv-mobile #oliv-mobile-layers-bar {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 4px 6px;
+    border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  }
+
+  #oliv-active-only-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    height: 30px;
+    padding: 0 12px;
+    border-radius: 999px;
+    border: 1px solid rgba(148, 163, 184, 0.35);
+    background: rgba(255, 255, 255, 0.05);
+    color: #cbd5e1;
+    font: 600 11px/1 var(--font-mono, ui-monospace, monospace);
+    letter-spacing: 0.04em;
+    cursor: pointer;
+  }
+
+  #oliv-active-only-chip[aria-pressed='true'] {
+    background: rgba(56, 189, 248, 0.2);
+    border-color: rgba(56, 189, 248, 0.72);
+    color: #e0f2fe;
+  }
+
+  body.oliv-mobile #data-panel[data-oliv-active-only='true'] .data-toggle-row[data-oliv-filtered-out='true'],
+  body.oliv-mobile #data-panel[data-oliv-active-only='true'] .data-layer-group-heading[data-oliv-filtered-out='true'] {
+    display: none !important;
+  }
+
+  body.oliv-mobile .oliv-layers-empty-note[data-visible='true'] {
+    display: block;
+    padding: 16px 8px;
+    text-align: center;
+    color: #94a3b8;
+    font: 400 12px/1.4 var(--font-sans, sans-serif);
+  }
+
+  body.oliv-mobile[data-oliv-no-webusb='true'] .data-toggle-row[data-layer-id='local-adsb'] {
+    display: none !important;
+  }
+
+  /* ── 8. Hide Desktop Keyboard Shortcut Badges (1-6) on Mobile Visual Cards ── */
+  body.oliv-mobile #pp-toggles .visual-presets__key,
+  body.oliv-mobile #pp-toggles kbd {
+    display: none !important;
+  }
+
+  /* ── 9. Condense Context -> LAYER COUNTS into Single-Row Horizontal Chip Strip ── */
+  body.oliv-mobile #view-context-counts .view-context__tiles--counts {
+    display: flex !important;
+    flex-wrap: nowrap !important;
+    gap: 6px !important;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: none;
+    padding: 2px 0 4px !important;
+  }
+
+  body.oliv-mobile #view-context-counts .view-context__tiles--counts::-webkit-scrollbar {
+    display: none;
+  }
+
+  body.oliv-mobile #view-context-counts .view-context__tile--blank {
+    display: none !important;
+  }
+
+  body.oliv-mobile #view-context-counts .view-context__tile {
+    flex: 0 0 auto !important;
+    display: inline-flex !important;
+    flex-direction: row !important;
+    align-items: center !important;
+    gap: 6px !important;
+    width: auto !important;
+    min-width: 0 !important;
+    min-height: 30px !important;
+    padding: 4px 10px !important;
+    border-radius: 999px !important;
+    white-space: nowrap !important;
+  }
+}
+`;
+
+function formatUtcHhMm(date) {
+  const d =
+    date instanceof Date && !Number.isNaN(date.getTime()) ? date : new Date();
+  const hh = String(d.getUTCHours()).padStart(2, '0');
+  const mm = String(d.getUTCMinutes()).padStart(2, '0');
+  return `${hh}:${mm} UTC`;
+}
+
+function extractTimelineTimeLabel(timelineEl) {
+  const timeEl = timelineEl?.querySelector?.('time.world-timeline-time');
+  const iso = timeEl?.getAttribute?.('datetime');
+  if (iso) {
+    const parsed = new Date(iso);
+    if (!Number.isNaN(parsed.getTime())) {
+      return formatUtcHhMm(parsed);
+    }
+  }
+  const text = String(timeEl?.textContent || '').trim();
+  const match = /(\d{2}:\d{2})\s*UTC/i.exec(text);
+  if (match) return `${match[1]} UTC`;
+  return formatUtcHhMm(new Date());
+}
+
+function isTimelineLive(timelineEl) {
+  const liveBtn = timelineEl?.querySelector?.('.world-timeline-live');
+  if (!liveBtn) return true;
+  if (liveBtn.classList?.contains('is-live')) return true;
+  if (liveBtn.getAttribute?.('aria-pressed') === 'true') return true;
+  if (liveBtn.disabled) return true;
+  return false;
+}
+
+function isLayerRowActive(row) {
+  const btn = row?.querySelector?.('.data-toggle-btn');
+  if (!btn) return false;
+  return (
+    btn.classList?.contains('active') ||
+    btn.classList?.contains('enabling') ||
+    btn.classList?.contains('transitioning') ||
+    btn.getAttribute?.('aria-pressed') === 'true'
+  );
+}
+
+function extractAttributionText(doc) {
+  const parts = [];
+  const seen = new Set();
+  const addText = (raw) => {
+    const cleaned = String(raw || '')
+      .replace(/\b(?:Data attribution|Sources|Map & Data Sources)\b/gi, '')
+      .replace(/[·•|]+/g, ' · ')
+      .replace(/\s+/g, ' ')
+      .trim()
+      .replace(/^[·•,\-\s]+|[·•,\-\s]+$/g, '');
+    if (!cleaned || seen.has(cleaned.toLowerCase())) return;
+    seen.add(cleaned.toLowerCase());
+    parts.push(cleaned);
+  };
+
+  const gevSuppliers = doc.querySelector?.(
+    '#gev-credits .gev-credits-suppliers',
+  );
+  if (gevSuppliers) addText(gevSuppliers.textContent);
+  else {
+    const gevCredits = doc.getElementById?.('gev-credits');
+    if (gevCredits) addText(gevCredits.textContent);
+  }
+
+  const cesiumCredits = doc.getElementById?.('cesium-credits');
+  if (cesiumCredits) {
+    for (const img of cesiumCredits.querySelectorAll?.('img[alt]') || []) {
+      addText(img.getAttribute('alt'));
+    }
+    addText(cesiumCredits.textContent);
+  }
+
+  // i18n-ignore: O.L.I.V. mobile UX
+  return parts.length > 0
+    ? parts.join(' · ')
+    : 'Esri, CARTO, OpenStreetMap, Cesium';
+}
+
+function pickPrimaryOmnibarPlaceRow(listEl) {
+  if (!listEl) return null;
+  const placeRows = [
+    ...(listEl.querySelectorAll?.(
+      'li.omnibar-item.omnibar-item--place:not([aria-disabled="true"])',
+    ) || []),
+  ];
+  if (placeRows.length === 0) return null;
+  // Prefer a geocoder-resolved place suggestion (carries coordinates so it
+  // flies straight there without hitting Nominatim fallback) over the generic
+  // "Go to <typed>" placeholder row when both are present.
+  const resolved = placeRows.find((row) => {
+    const hint = String(row.querySelector?.('small')?.textContent || '').trim();
+    const label = String(
+      row.querySelector?.('.omnibar-item-label')?.textContent || '',
+    ).trim();
+    return !/^place or coordinates$/i.test(hint) && !/^go to\s+/i.test(label);
+  });
+  if (resolved) return resolved;
+  const goTo = placeRows.find((row) =>
+    /^go to\s+/i.test(
+      String(
+        row.querySelector?.('.omnibar-item-label')?.textContent || '',
+      ).trim(),
+    ),
+  );
+  return goTo || placeRows[0];
+}
+
+function hasResolvedPlaceRow(listEl) {
+  if (!listEl) return false;
+  const placeRows = [
+    ...(listEl.querySelectorAll?.(
+      'li.omnibar-item.omnibar-item--place:not([aria-disabled="true"])',
+    ) || []),
+  ];
+  return placeRows.some((row) => {
+    const hint = String(row.querySelector?.('small')?.textContent || '').trim();
+    const label = String(
+      row.querySelector?.('.omnibar-item-label')?.textContent || '',
+    ).trim();
+    return !/^place or coordinates$/i.test(hint) && !/^go to\s+/i.test(label);
+  });
+}
+
+function getCesiumCameraAltitude(viewer) {
+  const h = viewer?.camera?.positionCartographic?.height;
+  return Number.isFinite(h) ? h : 0;
+}
+
+/**
+ * Install the O.L.I.V. mobile UX controller, keyboard/chat fixes, 4-tab drawer,
+ * collapsed bottom chrome, and high-altitude 3D globe label decluttering.
+ */
+export function installOlivMobileUx(targetWindow = globalThis) {
+  const doc = targetWindow?.document;
+  if (!targetWindow || !doc) {
+    return {
+      disconnect() {},
+      sync() {},
+      setSearchOpen() {},
+      setTimelineExpanded() {},
+      setSheetSnap() {},
+      isMobile: () => false,
+    };
+  }
+  if (targetWindow[MOBILE_UX_SYMBOL]) {
+    return targetWindow[MOBILE_UX_SYMBOL];
+  }
+
+  let disposed = false;
+  let searchOpen = false;
+  let timelineExpanded = false;
+  let attributionOpen = false;
+  let activeOnlyEnabled = false;
+  let sheetSnap = 'half';
+  let lastOmnibarInputAt = 0;
+  let pendingPlaceTimer = null;
+  let syncScheduled = false;
+
+  const removers = [];
+  const cesiumViewers = new Set();
+  const savedLabelShow = new WeakMap();
+
+  const listen = (target, type, handler, options) => {
+    if (!target || typeof target.addEventListener !== 'function') return;
+    target.addEventListener(type, handler, options);
+    removers.push(() => target.removeEventListener?.(type, handler, options));
+  };
+
+  // Inject mobile-only CSS stylesheet once (< 768px media-gated).
+  const ensureStylesheet = () => {
+    if (!doc.head || doc.getElementById('oliv-mobile-ux-styles')) return;
+    const style = doc.createElement('style');
+    style.id = 'oliv-mobile-ux-styles';
+    style.textContent = MOBILE_UX_STYLES;
+    doc.head.appendChild(style);
+  };
+
+  // ── High-Altitude Cesium Native Label Decluttering ──
+  const syncCesiumEntityLabel = (
+    entity,
+    declutter,
+    selectedEntity,
+    trackedEntity,
+  ) => {
+    if (!entity?.label) return;
+    const isProtected = entity === selectedEntity || entity === trackedEntity;
+    if (declutter && !isProtected) {
+      if (!savedLabelShow.has(entity.label)) {
+        savedLabelShow.set(entity.label, entity.label.show ?? true);
+      }
+      entity.label.show = false;
+    } else if (savedLabelShow.has(entity.label)) {
+      entity.label.show = savedLabelShow.get(entity.label);
+      savedLabelShow.delete(entity.label);
+    }
+  };
+
+  const syncCesiumPrimitives = (
+    collection,
+    declutter,
+    selectedId,
+    trackedId,
+  ) => {
+    const len = Number(collection?.length || 0);
+    for (let i = 0; i < len; i++) {
+      const item = collection.get?.(i);
+      if (!item) continue;
+      // Nested PrimitiveCollection
+      if (
+        typeof item.get === 'function' &&
+        typeof item.length === 'number' &&
+        !item._labels &&
+        !item.add
+      ) {
+        syncCesiumPrimitives(item, declutter, selectedId, trackedId);
+        continue;
+      }
+      // LabelCollection heuristic: exposes get() + length and items with `text`
+      if (
+        typeof item.get === 'function' &&
+        typeof item.length === 'number' &&
+        (item.constructor?.name === 'LabelCollection' ||
+          (item.length > 0 && typeof item.get(0)?.text === 'string'))
+      ) {
+        for (let j = 0; j < item.length; j++) {
+          const label = item.get(j);
+          if (!label || typeof label.show !== 'boolean') continue;
+          const labelId = label.id;
+          const isProtected =
+            (selectedId != null && labelId === selectedId) ||
+            (trackedId != null && labelId === trackedId);
+          if (declutter && !isProtected) {
+            if (!savedLabelShow.has(label)) {
+              savedLabelShow.set(label, label.show);
+            }
+            label.show = false;
+          } else if (savedLabelShow.has(label)) {
+            label.show = savedLabelShow.get(label);
+            savedLabelShow.delete(label);
+          }
+        }
+      }
+    }
+  };
+
+  const syncCesiumViewerDeclutter = (viewer) => {
+    if (!viewer || viewer.isDestroyed?.()) return;
+    const mobile = isMobileViewport(targetWindow);
+    const altitude = getCesiumCameraAltitude(viewer);
+    const declutter = shouldDeclutterMobileLabel({
+      isMobile: mobile,
+      altitudeMeters: altitude,
+      lane: 'ambient-label',
+    });
+    const selectedEntity = viewer.selectedEntity ?? null;
+    const trackedEntity = viewer.trackedEntity ?? null;
+    const selectedId = selectedEntity?.id ?? selectedEntity ?? null;
+    const trackedId = trackedEntity?.id ?? trackedEntity ?? null;
+
+    const entities = viewer.entities?.values;
+    if (Array.isArray(entities)) {
+      for (const entity of entities) {
+        syncCesiumEntityLabel(entity, declutter, selectedEntity, trackedEntity);
+      }
+    }
+    const dsCount = Number(viewer.dataSources?.length || 0);
+    for (let i = 0; i < dsCount; i++) {
+      const ds = viewer.dataSources.get?.(i);
+      const dsEntities = ds?.entities?.values;
+      if (Array.isArray(dsEntities)) {
+        for (const entity of dsEntities) {
+          syncCesiumEntityLabel(
+            entity,
+            declutter,
+            selectedEntity,
+            trackedEntity,
+          );
+        }
+      }
+    }
+    if (viewer.scene?.primitives) {
+      syncCesiumPrimitives(
+        viewer.scene.primitives,
+        declutter,
+        selectedId,
+        trackedId,
+      );
+    }
+    viewer.scene?.requestRender?.();
+  };
+
+  const syncAllCesiumViewers = () => {
+    for (const viewer of cesiumViewers) {
+      if (viewer?.isDestroyed?.()) {
+        cesiumViewers.delete(viewer);
+      } else {
+        syncCesiumViewerDeclutter(viewer);
+      }
+    }
+  };
+
+  const attachCesiumViewer = (viewer) => {
+    if (!viewer || cesiumViewers.has(viewer)) return;
+    cesiumViewers.add(viewer);
+    let lastBucket = null;
+    const checkAltitude = () => {
+      if (disposed || viewer.isDestroyed?.()) return;
+      const mobile = isMobileViewport(targetWindow);
+      const bucket =
+        mobile && getCesiumCameraAltitude(viewer) > MOBILE_ALTITUDE_DECLUTTER_M;
+      if (bucket !== lastBucket || bucket) {
+        lastBucket = bucket;
+        syncCesiumViewerDeclutter(viewer);
+      }
+    };
+    const removeCam = viewer.camera?.changed?.addEventListener?.(checkAltitude);
+    const removeSel = viewer.selectedEntityChanged?.addEventListener?.(() =>
+      syncCesiumViewerDeclutter(viewer),
+    );
+    const removeTrk = viewer.trackedEntityChanged?.addEventListener?.(() =>
+      syncCesiumViewerDeclutter(viewer),
+    );
+    if (typeof removeCam === 'function') removers.push(removeCam);
+    if (typeof removeSel === 'function') removers.push(removeSel);
+    if (typeof removeTrk === 'function') removers.push(removeTrk);
+    syncCesiumViewerDeclutter(viewer);
+  };
+
+  // Expose zero-touch hooks called by injected Vite transforms in worldOverlay.js
+  // and applicationViewer.js.
+  const prevSkipHook = targetWindow.__OLIV_SKIP_OVERLAY_LANE__;
+  const prevViewerHook = targetWindow.__OLIV_ON_CESIUM_VIEWER__;
+  targetWindow.__OLIV_SKIP_OVERLAY_LANE__ = (laneId, eyeHeight) =>
+    shouldDeclutterMobileLabel({
+      isMobile: isMobileViewport(targetWindow),
+      altitudeMeters: eyeHeight,
+      lane: laneId,
+    });
+  targetWindow.__OLIV_ON_CESIUM_VIEWER__ = (viewer) => {
+    attachCesiumViewer(viewer);
+    if (typeof prevViewerHook === 'function') prevViewerHook(viewer);
+  };
+  if (globalThis !== targetWindow) {
+    globalThis.__OLIV_SKIP_OVERLAY_LANE__ =
+      targetWindow.__OLIV_SKIP_OVERLAY_LANE__;
+    globalThis.__OLIV_ON_CESIUM_VIEWER__ =
+      targetWindow.__OLIV_ON_CESIUM_VIEWER__;
+  }
+
+  // ── Search Overlay Control ──
+  const ensureSearchBackdrop = () => {
+    if (!doc.body) return null;
+    let el = doc.getElementById('oliv-mobile-search-backdrop');
+    if (!el) {
+      el = doc.createElement('div');
+      el.id = 'oliv-mobile-search-backdrop';
+      el.setAttribute('aria-hidden', 'true');
+      el.addEventListener('click', () => setSearchOpen(false));
+      doc.body.appendChild(el);
+    }
+    return el;
+  };
+
+  const ensureSearchCloseButton = () => {
+    const field = doc.querySelector?.('#gev-omnibar .omnibar-field');
+    if (!field || doc.getElementById('oliv-mobile-search-close')) return;
+    const btn = doc.createElement('button');
+    btn.id = 'oliv-mobile-search-close';
+    btn.type = 'button';
+    btn.setAttribute('aria-label', 'Close search'); // i18n-ignore: O.L.I.V. mobile UX
+    btn.textContent = '×'; // i18n-ignore: O.L.I.V. mobile UX
+    btn.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      setSearchOpen(false);
+    });
+    field.appendChild(btn);
+  };
+
+  const setSearchOpen = (next) => {
+    const want = Boolean(next) && isMobileViewport(targetWindow);
+    searchOpen = want;
+    if (!doc.body) return;
+    doc.body.classList.toggle('oliv-mobile-search-open', want);
+    if (want) {
+      attributionOpen = false;
+      doc.body.classList.remove('oliv-mobile-attribution-open');
+      ensureSearchBackdrop();
+      ensureSearchCloseButton();
+      // Close any open bottom sheet so search takes clean focus.
+      if (doc.body.hasAttribute('data-mobile-sheet')) {
+        doc.getElementById('mobile-sheet-backdrop')?.click?.();
+      }
+      const input = doc.getElementById('gev-omnibar-input');
+      if (input) {
+        input.removeAttribute('tabindex');
+        input.focus?.();
+      }
+    } else {
+      const input = doc.getElementById('gev-omnibar-input');
+      if (input) {
+        input.blur?.();
+      }
+    }
+    syncInputHints();
+  };
+
+  // ── Top HUD Search / Voice / Chat Triggers ──
+  const ensureTopHudTriggers = () => {
+    if (!doc.body || doc.getElementById('oliv-mobile-hud-triggers')) return;
+    const wrap = doc.createElement('div');
+    wrap.id = 'oliv-mobile-hud-triggers';
+    wrap.setAttribute('role', 'group');
+    wrap.setAttribute('aria-label', 'Search and assistant'); // i18n-ignore: O.L.I.V. mobile UX
+
+    const searchBtn = doc.createElement('button');
+    searchBtn.id = 'oliv-mobile-search-trigger';
+    searchBtn.type = 'button';
+    searchBtn.className = 'oliv-hud-pill-btn';
+    searchBtn.setAttribute('aria-label', 'Search places or layers'); // i18n-ignore: O.L.I.V. mobile UX
+    const searchIcon = doc.createElement('span');
+    searchIcon.className = 'material-symbols-outlined';
+    searchIcon.setAttribute('aria-hidden', 'true');
+    searchIcon.textContent = 'search'; // i18n-ignore: O.L.I.V. mobile UX
+    const searchText = doc.createElement('span');
+    searchText.textContent = 'Search'; // i18n-ignore: O.L.I.V. mobile UX
+    searchBtn.append(searchIcon, searchText);
+    searchBtn.addEventListener('click', () => setSearchOpen(!searchOpen));
+
+    const voiceBtn = doc.createElement('button');
+    voiceBtn.id = 'oliv-mobile-voice-trigger';
+    voiceBtn.type = 'button';
+    voiceBtn.className = 'oliv-hud-pill-btn oliv-hud-pill-btn--icon';
+    voiceBtn.setAttribute('aria-label', 'Voice command'); // i18n-ignore: O.L.I.V. mobile UX
+    voiceBtn.innerHTML =
+      '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><rect x="9" y="3" width="6" height="11" rx="3"></rect><path d="M5.5 11a6.5 6.5 0 0 0 13 0M12 17.5V21"></path></svg>';
+    voiceBtn.addEventListener('click', () => {
+      setSearchOpen(false);
+      if (doc.body?.hasAttribute('data-mobile-sheet')) {
+        doc.getElementById('mobile-sheet-backdrop')?.click?.();
+      }
+      const targetBtn =
+        doc.getElementById('gev-voice-button') ||
+        doc.querySelector?.('#gev-omnibar .omnibar-mic');
+      targetBtn?.click?.();
+    });
+
+    const chatBtn = doc.createElement('button');
+    chatBtn.id = 'oliv-mobile-chat-trigger';
+    chatBtn.type = 'button';
+    chatBtn.className = 'oliv-hud-pill-btn';
+    chatBtn.setAttribute('aria-label', 'Open O.L.I.V. Chat'); // i18n-ignore: O.L.I.V. mobile UX
+    const chatIcon = doc.createElement('span');
+    chatIcon.className = 'material-symbols-outlined';
+    chatIcon.setAttribute('aria-hidden', 'true');
+    chatIcon.textContent = 'auto_awesome'; // i18n-ignore: O.L.I.V. mobile UX
+    const chatText = doc.createElement('span');
+    chatText.textContent = 'Ask'; // i18n-ignore: O.L.I.V. mobile UX
+    chatBtn.append(chatIcon, chatText);
+    chatBtn.addEventListener('click', () => {
+      setSearchOpen(false);
+      if (doc.body?.hasAttribute('data-mobile-sheet')) {
+        doc.getElementById('mobile-sheet-backdrop')?.click?.();
+      }
+      doc.getElementById('gev-chat-button')?.click?.();
+    });
+
+    wrap.append(searchBtn, voiceBtn, chatBtn);
+    doc.body.appendChild(wrap);
+  };
+
+  // ── Collapsed Timeline Pill (● LIVE · HH:MM UTC) ──
+  const setTimelineExpanded = (next) => {
+    timelineExpanded = Boolean(next) && isMobileViewport(targetWindow);
+    doc.body?.classList?.toggle(
+      'oliv-mobile-timeline-expanded',
+      timelineExpanded,
+    );
+    const pill = doc.getElementById('oliv-mobile-timeline-pill');
+    if (pill) {
+      pill.setAttribute('aria-expanded', String(timelineExpanded));
+      const caret = pill.querySelector('.oliv-tl-caret');
+      if (caret) caret.textContent = timelineExpanded ? '▾' : '▴'; // i18n-ignore: O.L.I.V. mobile UX
+    }
+  };
+
+  const setAttrIfChanged = (el, name, value) => {
+    if (el && el.getAttribute?.(name) !== value) {
+      el.setAttribute(name, value);
+    }
+  };
+
+  const removeAttrIfPresent = (el, name) => {
+    if (el && el.hasAttribute?.(name)) {
+      el.removeAttribute(name);
+    }
+  };
+
+  const setTextIfChanged = (el, value) => {
+    if (el && el.textContent !== value) {
+      el.textContent = value;
+    }
+  };
+
+  const toggleClassIfChanged = (el, cls, force) => {
+    if (!el?.classList) return;
+    const want = Boolean(force);
+    if (el.classList.contains(cls) !== want) {
+      el.classList.toggle(cls, want);
+    }
+  };
+
+  let isSyncing = false;
+  let observer = null;
+
+  const syncTimelinePill = () => {
+    if (!doc.body) return;
+    const timelineEl = doc.getElementById('world-timeline');
+    const hasTimeline = Boolean(timelineEl);
+    toggleClassIfChanged(doc.body, 'oliv-has-timeline', hasTimeline);
+    if (!hasTimeline) {
+      if (timelineExpanded) setTimelineExpanded(false);
+      return;
+    }
+
+    let pill = doc.getElementById('oliv-mobile-timeline-pill');
+    if (!pill) {
+      pill = doc.createElement('button');
+      pill.id = 'oliv-mobile-timeline-pill';
+      pill.type = 'button';
+      pill.setAttribute('aria-expanded', 'false');
+      pill.setAttribute('aria-controls', 'world-timeline');
+      pill.setAttribute('aria-label', 'Toggle world timeline'); // i18n-ignore: O.L.I.V. mobile UX
+
+      const dot = doc.createElement('span');
+      dot.className = 'oliv-tl-dot is-live';
+      dot.setAttribute('aria-hidden', 'true');
+      const label = doc.createElement('span');
+      label.className = 'oliv-tl-text';
+      const caret = doc.createElement('span');
+      caret.className = 'oliv-tl-caret';
+      caret.setAttribute('aria-hidden', 'true');
+      caret.textContent = '▴'; // i18n-ignore: O.L.I.V. mobile UX
+      pill.append(dot, label, caret);
+      pill.addEventListener('click', () =>
+        setTimelineExpanded(!timelineExpanded),
+      );
+      doc.body.appendChild(pill);
+    }
+
+    const live = isTimelineLive(timelineEl);
+    const hhmm = extractTimelineTimeLabel(timelineEl);
+    const dot = pill.querySelector('.oliv-tl-dot');
+    const text = pill.querySelector('.oliv-tl-text');
+    toggleClassIfChanged(dot, 'is-live', live);
+    // i18n-ignore: O.L.I.V. mobile UX
+    setTextIfChanged(text, live ? `LIVE · ${hhmm}` : hhmm);
+  };
+
+  // ── Compact ⓘ Attribution Button & Popover ──
+  const setAttributionOpen = (next) => {
+    attributionOpen = Boolean(next) && isMobileViewport(targetWindow);
+    toggleClassIfChanged(
+      doc.body,
+      'oliv-mobile-attribution-open',
+      attributionOpen,
+    );
+    const btn = doc.getElementById('oliv-mobile-attribution-btn');
+    setAttrIfChanged(btn, 'aria-expanded', String(attributionOpen));
+    if (attributionOpen) {
+      const bodyEl = doc.querySelector(
+        '#oliv-mobile-attribution-popover .oliv-attr-body',
+      );
+      setTextIfChanged(bodyEl, extractAttributionText(doc));
+    }
+  };
+
+  const ensureAttributionControl = () => {
+    if (!doc.body) return;
+    if (!doc.getElementById('oliv-mobile-attribution-btn')) {
+      const btn = doc.createElement('button');
+      btn.id = 'oliv-mobile-attribution-btn';
+      btn.type = 'button';
+      btn.setAttribute('aria-label', 'Data attribution'); // i18n-ignore: O.L.I.V. mobile UX
+      btn.setAttribute('aria-expanded', 'false');
+      btn.setAttribute('aria-controls', 'oliv-mobile-attribution-popover');
+      btn.textContent = 'ⓘ'; // i18n-ignore: O.L.I.V. mobile UX
+      btn.addEventListener('click', (event) => {
+        event.stopPropagation();
+        setAttributionOpen(!attributionOpen);
+      });
+      doc.body.appendChild(btn);
+    }
+
+    if (!doc.getElementById('oliv-mobile-attribution-popover')) {
+      const pop = doc.createElement('div');
+      pop.id = 'oliv-mobile-attribution-popover';
+      pop.setAttribute('role', 'dialog');
+      pop.setAttribute('aria-label', 'Map and data attribution'); // i18n-ignore: O.L.I.V. mobile UX
+
+      const head = doc.createElement('div');
+      head.className = 'oliv-attr-head';
+      const title = doc.createElement('span');
+      title.textContent = 'Data Attribution'; // i18n-ignore: O.L.I.V. mobile UX
+      const closeBtn = doc.createElement('button');
+      closeBtn.type = 'button';
+      closeBtn.className = 'oliv-attr-close';
+      closeBtn.setAttribute('aria-label', 'Close attribution'); // i18n-ignore: O.L.I.V. mobile UX
+      closeBtn.textContent = '×'; // i18n-ignore: O.L.I.V. mobile UX
+      closeBtn.addEventListener('click', () => setAttributionOpen(false));
+      head.append(title, closeBtn);
+
+      const bodyText = doc.createElement('div');
+      bodyText.className = 'oliv-attr-body';
+      bodyText.textContent = extractAttributionText(doc);
+
+      const sourcesBtn = doc.createElement('button');
+      sourcesBtn.type = 'button';
+      sourcesBtn.className = 'oliv-attr-sources-btn';
+      sourcesBtn.textContent = 'Full Data Sources'; // i18n-ignore: O.L.I.V. mobile UX
+      sourcesBtn.addEventListener('click', () => {
+        setAttributionOpen(false);
+        doc.querySelector?.('#gev-credits .gev-credits-expand')?.click?.();
+      });
+
+      pop.append(head, bodyText, sourcesBtn);
+      doc.body.appendChild(pop);
+    }
+  };
+
+  // ── 4-Tab Bottom Navigation (Layers | Context | Tools | Visual) ──
+  const expandFirstToolsPanel = () => {
+    const utilities = doc.getElementById('utilities-panel');
+    const scene = doc.getElementById('scene-panel');
+    const utilCollapsed = utilities?.classList?.contains('collapsed');
+    const sceneCollapsed = scene?.classList?.contains('collapsed');
+    if (utilities && utilCollapsed && (!scene || sceneCollapsed)) {
+      utilities
+        .querySelector?.('.panel-collapse-btn[aria-expanded="false"]')
+        ?.click?.();
+    }
+  };
+
+  const setToolsTabActive = (active) => {
+    if (!doc.body) return;
+    if (active) {
+      setAttrIfChanged(doc.body, 'data-oliv-tools-tab', 'true');
+    } else {
+      removeAttrIfPresent(doc.body, 'data-oliv-tools-tab');
+    }
+    syncTabBarStates();
+  };
+
+  const syncTabBarStates = () => {
+    const bar = doc.getElementById('mobile-tab-bar');
+    if (!bar || !doc.body) return;
+    const currentSheet = doc.body.getAttribute('data-mobile-sheet');
+    if (currentSheet !== 'layers') {
+      removeAttrIfPresent(doc.body, 'data-oliv-tools-tab');
+    }
+    const toolsActive =
+      currentSheet === 'layers' &&
+      doc.body.getAttribute('data-oliv-tools-tab') === 'true';
+
+    // Relabel `more` tab -> `Visual` with tune icon.
+    const moreBtn = bar.querySelector('[data-mobile-sheet="more"]');
+    if (moreBtn) {
+      const label = moreBtn.querySelector('.mobile-tab-label');
+      setTextIfChanged(label, 'Visual'); // i18n-ignore: O.L.I.V. mobile UX
+      const icon = moreBtn.querySelector('.mobile-tab-icon');
+      setTextIfChanged(icon, 'tune'); // i18n-ignore: O.L.I.V. mobile UX
+    }
+
+    // Ensure `Tools` tab sits cleanly between `Context` and `Visual`.
+    let toolsBtn = bar.querySelector('[data-oliv-sheet="tools"]');
+    if (!toolsBtn) {
+      toolsBtn = doc.createElement('button');
+      toolsBtn.type = 'button';
+      toolsBtn.className = 'mobile-tab';
+      toolsBtn.setAttribute('data-oliv-sheet', 'tools');
+      toolsBtn.setAttribute('aria-expanded', 'false');
+
+      const icon = doc.createElement('span');
+      icon.className = 'material-symbols-outlined mobile-tab-icon';
+      icon.setAttribute('aria-hidden', 'true');
+      icon.textContent = 'handyman'; // i18n-ignore: O.L.I.V. mobile UX
+
+      const label = doc.createElement('span');
+      label.className = 'mobile-tab-label';
+      label.textContent = 'Tools'; // i18n-ignore: O.L.I.V. mobile UX
+
+      toolsBtn.append(icon, label);
+      toolsBtn.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        const sheetNow = doc.body.getAttribute('data-mobile-sheet');
+        const wasTools =
+          sheetNow === 'layers' &&
+          doc.body.getAttribute('data-oliv-tools-tab') === 'true';
+        const layersBtn = doc.querySelector(
+          '#mobile-tab-bar [data-mobile-sheet="layers"]',
+        );
+        if (wasTools) {
+          setToolsTabActive(false);
+          layersBtn?.click?.();
+        } else {
+          if (sheetNow !== 'layers') {
+            layersBtn?.click?.();
+          }
+          setToolsTabActive(true);
+          queueMicrotask(expandFirstToolsPanel);
+        }
+      });
+
+      if (moreBtn) {
+        bar.insertBefore(toolsBtn, moreBtn);
+      } else {
+        bar.appendChild(toolsBtn);
+      }
+    }
+
+    const layersBtn = bar.querySelector('[data-mobile-sheet="layers"]');
+    setAttrIfChanged(
+      layersBtn,
+      'aria-expanded',
+      String(currentSheet === 'layers' && !toolsActive),
+    );
+    setAttrIfChanged(toolsBtn, 'aria-expanded', String(toolsActive));
+  };
+
+  // ── Sheet Snap States (45dvh / 85dvh) ──
+  const setSheetSnap = (snap) => {
+    sheetSnap = snap === 'full' ? 'full' : 'half';
+    setAttrIfChanged(doc.body, 'data-oliv-sheet-snap', sheetSnap);
+    for (const handle of doc.querySelectorAll?.('.oliv-sheet-snap-handle') ||
+      []) {
+      setAttrIfChanged(
+        handle,
+        'aria-label',
+        // i18n-ignore: O.L.I.V. mobile UX
+        sheetSnap === 'full'
+          ? 'Collapse sheet to half height'
+          : 'Expand sheet height',
+      );
+      setAttrIfChanged(handle, 'aria-expanded', String(sheetSnap === 'full'));
+    }
+  };
+
+  const ensureSheetSnapHandles = () => {
+    for (const railId of ['left-panel-stack', 'right-context-rail']) {
+      const rail = doc.getElementById(railId);
+      if (!rail || rail.querySelector(':scope > .oliv-sheet-snap-handle'))
+        continue;
+      const handle = doc.createElement('button');
+      handle.type = 'button';
+      handle.className = 'oliv-sheet-snap-handle';
+      handle.setAttribute('aria-label', 'Expand sheet height'); // i18n-ignore: O.L.I.V. mobile UX
+      handle.setAttribute('aria-expanded', 'false');
+
+      let dragStartY = null;
+      let dragged = false;
+
+      handle.addEventListener('pointerdown', (event) => {
+        dragStartY = event.clientY;
+        dragged = false;
+      });
+      handle.addEventListener('pointermove', (event) => {
+        if (dragStartY === null) return;
+        const delta = event.clientY - dragStartY;
+        if (Math.abs(delta) < 24) return;
+        dragged = true;
+        if (delta < -24) {
+          setSheetSnap('full');
+          dragStartY = null;
+        } else if (delta > 28) {
+          if (sheetSnap === 'full') {
+            setSheetSnap('half');
+          } else {
+            doc.getElementById('mobile-sheet-backdrop')?.click?.();
+          }
+          dragStartY = null;
+        }
+      });
+      handle.addEventListener('pointerup', () => {
+        dragStartY = null;
+      });
+      handle.addEventListener('pointercancel', () => {
+        dragStartY = null;
+      });
+      handle.addEventListener('click', () => {
+        if (dragged) {
+          dragged = false;
+          return;
+        }
+        setSheetSnap(sheetSnap === 'full' ? 'half' : 'full');
+      });
+
+      rail.insertBefore(handle, rail.firstChild);
+    }
+    if (doc.body && !doc.body.hasAttribute('data-oliv-sheet-snap')) {
+      setSheetSnap(sheetSnap);
+    }
+  };
+
+  // ── Layers "Active Only" Quick Filter & WebUSB Hide ──
+  const syncLayersFilter = () => {
+    const dataPanel = doc.getElementById('data-panel');
+    const togglesRoot = doc.getElementById('data-toggles');
+    if (!dataPanel || !togglesRoot) return;
+
+    if (!doc.getElementById('oliv-mobile-layers-bar')) {
+      const bar = doc.createElement('div');
+      bar.id = 'oliv-mobile-layers-bar';
+
+      const chip = doc.createElement('button');
+      chip.id = 'oliv-active-only-chip';
+      chip.type = 'button';
+      chip.setAttribute('aria-pressed', String(activeOnlyEnabled));
+      chip.textContent = 'Active Only'; // i18n-ignore: O.L.I.V. mobile UX
+      chip.addEventListener('click', () => {
+        activeOnlyEnabled = !activeOnlyEnabled;
+        syncLayersFilter();
+      });
+
+      bar.appendChild(chip);
+      togglesRoot.parentElement?.insertBefore(bar, togglesRoot);
+    }
+
+    let emptyNote = dataPanel.querySelector('.oliv-layers-empty-note');
+    if (!emptyNote) {
+      emptyNote = doc.createElement('p');
+      emptyNote.className = 'oliv-layers-empty-note';
+      emptyNote.setAttribute('data-visible', 'false');
+      const emptyMessage =
+        'No active layers. Tap Active Only to view all layers.'; // i18n-ignore: O.L.I.V. mobile UX
+      emptyNote.textContent = emptyMessage;
+      togglesRoot.parentElement?.insertBefore(
+        emptyNote,
+        togglesRoot.nextSibling,
+      );
+    }
+
+    setAttrIfChanged(
+      dataPanel,
+      'data-oliv-active-only',
+      String(activeOnlyEnabled),
+    );
+    const chip = doc.getElementById('oliv-active-only-chip');
+    const noWebUsb = doc.body?.getAttribute('data-oliv-no-webusb') === 'true';
+
+    let activeCount = 0;
+    const children = [...(togglesRoot.children || [])];
+    let currentHeading = null;
+    let headingHasVisibleRow = false;
+
+    const flushHeading = () => {
+      if (!currentHeading) return;
+      if (activeOnlyEnabled && !headingHasVisibleRow) {
+        setAttrIfChanged(currentHeading, 'data-oliv-filtered-out', 'true');
+      } else {
+        removeAttrIfPresent(currentHeading, 'data-oliv-filtered-out');
+      }
+    };
+
+    for (const child of children) {
+      if (child.classList?.contains('data-layer-group-heading')) {
+        flushHeading();
+        currentHeading = child;
+        headingHasVisibleRow = false;
+        continue;
+      }
+      if (child.classList?.contains('data-toggle-row')) {
+        const layerId = child.getAttribute('data-layer-id');
+        if (
+          noWebUsb &&
+          layerId === 'local-adsb' &&
+          isMobileViewport(targetWindow)
+        ) {
+          setAttrIfChanged(child, 'data-oliv-filtered-out', 'true');
+          continue;
+        }
+        const active = isLayerRowActive(child);
+        if (active) activeCount += 1;
+        if (activeOnlyEnabled && !active) {
+          setAttrIfChanged(child, 'data-oliv-filtered-out', 'true');
+        } else {
+          removeAttrIfPresent(child, 'data-oliv-filtered-out');
+          headingHasVisibleRow = true;
+        }
+      }
+    }
+    flushHeading();
+
+    if (chip) {
+      setAttrIfChanged(chip, 'aria-pressed', String(activeOnlyEnabled));
+      // i18n-ignore: O.L.I.V. mobile UX
+      setTextIfChanged(
+        chip,
+        activeCount > 0 ? `Active Only · ${activeCount}` : 'Active Only',
+      );
+    }
+    setAttrIfChanged(
+      emptyNote,
+      'data-visible',
+      String(activeOnlyEnabled && activeCount === 0),
+    );
+  };
+
+  // ── Keyboard Hints & Chat / Voice State Sync ──
+  const syncInputHints = () => {
+    const mobile = isMobileViewport(targetWindow);
+    const omnibarInput = doc.getElementById('gev-omnibar-input');
+    if (omnibarInput) {
+      setAttrIfChanged(omnibarInput, 'enterkeyhint', 'search');
+      if (mobile) {
+        setAttrIfChanged(omnibarInput, 'inputmode', 'search');
+        if (!searchOpen) {
+          setAttrIfChanged(omnibarInput, 'tabindex', '-1');
+        } else if (omnibarInput.getAttribute('tabindex') === '-1') {
+          omnibarInput.removeAttribute('tabindex');
+        }
+      } else if (omnibarInput.getAttribute('tabindex') === '-1') {
+        omnibarInput.removeAttribute('tabindex');
+      }
+    }
+
+    const chatInput = doc.getElementById('gev-chat-input');
+    setAttrIfChanged(chatInput, 'enterkeyhint', 'send');
+  };
+
+  const syncChatAndVoiceState = () => {
+    if (!doc.body) return;
+    const mobile = isMobileViewport(targetWindow);
+    const chatPanel = doc.getElementById('gev-chat-panel');
+    const voiceCtrl = doc.getElementById('gev-voice-control');
+    const chatOpen =
+      mobile &&
+      Boolean(chatPanel) &&
+      !chatPanel.hidden &&
+      chatPanel.getAttribute('data-minimized') !== 'true';
+    const voiceActive =
+      mobile && voiceCtrl?.getAttribute('data-assistant-mode') === 'voice';
+
+    const wasChatOpen = doc.body.classList.contains('oliv-mobile-chat-open');
+    toggleClassIfChanged(doc.body, 'oliv-mobile-chat-open', chatOpen);
+    toggleClassIfChanged(doc.body, 'oliv-mobile-voice-active', voiceActive);
+
+    if (chatOpen && !wasChatOpen) {
+      if (searchOpen) setSearchOpen(false);
+      if (attributionOpen) setAttributionOpen(false);
+    }
+  };
+
+  // ── Master Sync ──
+  const sync = () => {
+    syncScheduled = false;
+    if (disposed || !doc.body || isSyncing) return;
+    isSyncing = true;
+    try {
+      ensureStylesheet();
+
+      const mobile = isMobileViewport(targetWindow);
+      toggleClassIfChanged(doc.body, 'oliv-mobile', mobile);
+
+      const hasWebUsb = typeof targetWindow.navigator?.usb !== 'undefined';
+      if (!hasWebUsb) {
+        setAttrIfChanged(doc.body, 'data-oliv-no-webusb', 'true');
+      } else {
+        removeAttrIfPresent(doc.body, 'data-oliv-no-webusb');
+      }
+
+      if (!mobile) {
+        if (searchOpen) {
+          searchOpen = false;
+          toggleClassIfChanged(doc.body, 'oliv-mobile-search-open', false);
+        }
+        if (attributionOpen) {
+          attributionOpen = false;
+          toggleClassIfChanged(doc.body, 'oliv-mobile-attribution-open', false);
+        }
+        toggleClassIfChanged(doc.body, 'oliv-mobile-chat-open', false);
+        toggleClassIfChanged(doc.body, 'oliv-mobile-voice-active', false);
+        toggleClassIfChanged(doc.body, 'oliv-mobile-timeline-expanded', false);
+        syncInputHints();
+        syncAllCesiumViewers();
+        return;
+      }
+
+      ensureTopHudTriggers();
+      ensureSearchBackdrop();
+      ensureSearchCloseButton();
+      ensureAttributionControl();
+      ensureSheetSnapHandles();
+      syncTabBarStates();
+      syncLayersFilter();
+      syncTimelinePill();
+      syncChatAndVoiceState();
+      syncInputHints();
+    } finally {
+      observer?.takeRecords?.();
+      isSyncing = false;
+    }
+  };
+
+  const scheduleSync = () => {
+    if (disposed || syncScheduled || isSyncing) return;
+    syncScheduled = true;
+    queueMicrotask(sync);
+  };
+
+  // ── Capture-Phase Mobile Keyboard & Place Submit Handlers ──
+  listen(
+    doc,
+    'input',
+    (event) => {
+      if (event.target?.id === 'gev-omnibar-input') {
+        lastOmnibarInputAt = Date.now();
+      }
+    },
+    true,
+  );
+
+  listen(
+    doc,
+    'keydown',
+    (event) => {
+      if (!isMobileViewport(targetWindow)) return;
+      const target = event.target;
+      if (!target) return;
+
+      // Prevent unintended Tab / Next focus jumps from search or chat inputs on mobile.
+      if (
+        event.key === 'Tab' &&
+        (target.id === 'gev-omnibar-input' || target.id === 'gev-chat-input')
+      ) {
+        event.preventDefault();
+        return;
+      }
+
+      if (
+        target.id === 'gev-omnibar-input' &&
+        event.key === 'Escape' &&
+        searchOpen
+      ) {
+        setSearchOpen(false);
+        return;
+      }
+
+      // On mobile search submit: prefer the primary "Go to ..." / resolved place
+      // suggestion cleanly instead of misfiring a premature "Location not found" toast
+      // while Photon suggestions are still debouncing.
+      if (
+        target.id === 'gev-omnibar-input' &&
+        event.key === 'Enter' &&
+        !event.isComposing &&
+        event.keyCode !== 229 &&
+        !event.shiftKey &&
+        !event.ctrlKey &&
+        !event.metaKey &&
+        !event.altKey
+      ) {
+        const queryText = String(target.value || '').trim();
+        if (!queryText || queryText.startsWith('>')) return;
+
+        const listEl = doc.getElementById('gev-omnibar-list');
+        const placeRowNow = pickPrimaryOmnibarPlaceRow(listEl);
+        const recentlyTyped =
+          Date.now() - lastOmnibarInputAt < OMNIBAR_PLACE_WAIT_MS;
+        const isBusy = target.getAttribute('aria-busy') === 'true';
+
+        if (!placeRowNow && !recentlyTyped && !isBusy) {
+          return;
+        }
+
+        event.preventDefault();
+        event.stopImmediatePropagation();
+
+        if (pendingPlaceTimer !== null) {
+          clearTimeout(pendingPlaceTimer);
+          pendingPlaceTimer = null;
+        }
+
+        const commitPlace = () => {
+          pendingPlaceTimer = null;
+          const latestList = doc.getElementById('gev-omnibar-list');
+          const bestPlace = pickPrimaryOmnibarPlaceRow(latestList);
+          const fallbackRow =
+            latestList?.querySelector?.(
+              'li.omnibar-item[aria-selected="true"]:not([aria-disabled="true"])',
+            ) ||
+            latestList?.querySelector?.(
+              'li.omnibar-item:not([aria-disabled="true"])',
+            );
+          const chosen = bestPlace || fallbackRow;
+          if (chosen) {
+            chosen.click?.();
+            setSearchOpen(false);
+          }
+        };
+
+        // If a resolved geocoder place is already present, fire immediately.
+        if (hasResolvedPlaceRow(listEl)) {
+          commitPlace();
+          return;
+        }
+
+        // Wait briefly for Photon suggestions to settle (max ~380ms) before picking
+        // the resolved place or primary "Go to ..." row.
+        const startedAt = Date.now();
+        const waitForPlace = () => {
+          if (disposed) return;
+          const latestList = doc.getElementById('gev-omnibar-list');
+          const busyNow = target.getAttribute('aria-busy') === 'true';
+          if (
+            hasResolvedPlaceRow(latestList) ||
+            (!busyNow && Date.now() - startedAt >= OMNIBAR_PLACE_WAIT_MS)
+          ) {
+            commitPlace();
+            return;
+          }
+          if (Date.now() - startedAt >= OMNIBAR_PLACE_WAIT_MS + 250) {
+            commitPlace();
+            return;
+          }
+          pendingPlaceTimer = setTimeout(waitForPlace, OMNIBAR_POLL_MS);
+        };
+        pendingPlaceTimer = setTimeout(waitForPlace, OMNIBAR_POLL_MS);
+      }
+    },
+    true,
+  );
+
+  // Capture-phase clicks:
+  //  - Clicking Layers while Tools is open switches seamlessly to Layers instead of closing.
+  //  - Clicking an omnibar item closes our mobile search overlay cleanly.
+  //  - Clicking outside the attribution popover closes it.
+  listen(
+    doc,
+    'click',
+    (event) => {
+      const target = event.target;
+      if (!target) return;
+
+      if (
+        attributionOpen &&
+        !target.closest?.('#oliv-mobile-attribution-popover') &&
+        !target.closest?.('#oliv-mobile-attribution-btn')
+      ) {
+        setAttributionOpen(false);
+      }
+
+      if (isMobileViewport(targetWindow)) {
+        const layersBtn = target.closest?.(
+          '#mobile-tab-bar [data-mobile-sheet="layers"]',
+        );
+        if (
+          layersBtn &&
+          doc.body?.getAttribute('data-mobile-sheet') === 'layers' &&
+          doc.body?.getAttribute('data-oliv-tools-tab') === 'true'
+        ) {
+          event.preventDefault();
+          event.stopImmediatePropagation();
+          setToolsTabActive(false);
+          return;
+        }
+
+        const otherTab = target.closest?.(
+          '#mobile-tab-bar [data-mobile-sheet]:not([data-mobile-sheet="layers"])',
+        );
+        if (otherTab && doc.body?.hasAttribute('data-oliv-tools-tab')) {
+          doc.body.removeAttribute('data-oliv-tools-tab');
+        }
+
+        if (target.id === 'mobile-sheet-backdrop') {
+          doc.body?.removeAttribute('data-oliv-tools-tab');
+        }
+
+        if (
+          searchOpen &&
+          target.closest?.(
+            '#gev-omnibar .omnibar-item, #gev-omnibar .omnibar-strip__chip',
+          )
+        ) {
+          queueMicrotask(() => setSearchOpen(false));
+        }
+      }
+    },
+    true,
+  );
+
+  // Media query listener for clean mobile <-> desktop transitions.
+  const media =
+    typeof targetWindow.matchMedia === 'function'
+      ? targetWindow.matchMedia(MOBILE_MEDIA_QUERY)
+      : null;
+  if (media) {
+    const onMediaChange = () => {
+      sync();
+      syncAllCesiumViewers();
+    };
+    if (typeof media.addEventListener === 'function') {
+      media.addEventListener('change', onMediaChange);
+      removers.push(() => media.removeEventListener('change', onMediaChange));
+    }
+  }
+  listen(targetWindow, 'resize', () => {
+    scheduleSync();
+    syncAllCesiumViewers();
+  });
+
+  // Observe DOM mutations so Vue re-renders (tabs, chat open/close, timeline ticks,
+  // layer toggle updates, omnibar mounts) stay continuously synced.
+  const ObserverCtor = targetWindow.MutationObserver;
+  if (typeof ObserverCtor === 'function' && doc.documentElement) {
+    observer = new ObserverCtor((mutations) => {
+      if (isSyncing) return;
+      for (const m of mutations) {
+        const targetId = m.target?.id || '';
+        if (targetId.startsWith('oliv-')) continue;
+        if (
+          m.type === 'childList' ||
+          (m.type === 'attributes' &&
+            (m.attributeName === 'hidden' ||
+              m.attributeName === 'class' ||
+              m.attributeName === 'data-mobile-sheet' ||
+              m.attributeName === 'data-chat-open' ||
+              m.attributeName === 'data-assistant-mode' ||
+              m.attributeName === 'data-minimized' ||
+              m.attributeName === 'datetime' ||
+              m.attributeName === 'aria-pressed'))
+        ) {
+          scheduleSync();
+          return;
+        }
+      }
+    });
+    observer.observe(doc.documentElement, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: [
+        'hidden',
+        'class',
+        'data-mobile-sheet',
+        'data-chat-open',
+        'data-assistant-mode',
+        'data-minimized',
+        'datetime',
+        'aria-pressed',
+      ],
+    });
+  }
+
+  if (doc.readyState === 'loading') {
+    listen(doc, 'DOMContentLoaded', sync, { once: true });
+  } else {
+    sync();
+  }
+
+  const controller = {
+    sync,
+    setSearchOpen,
+    setTimelineExpanded,
+    setSheetSnap,
+    isMobile: () => isMobileViewport(targetWindow),
+    attachCesiumViewer,
+    disconnect() {
+      if (disposed) return;
+      disposed = true;
+      if (pendingPlaceTimer !== null) {
+        clearTimeout(pendingPlaceTimer);
+        pendingPlaceTimer = null;
+      }
+      observer?.disconnect();
+      for (const remove of removers.splice(0)) {
+        try {
+          remove();
+        } catch {
+          /* ignore cleanup errors */
+        }
+      }
+      if (prevSkipHook) targetWindow.__OLIV_SKIP_OVERLAY_LANE__ = prevSkipHook;
+      else delete targetWindow.__OLIV_SKIP_OVERLAY_LANE__;
+      if (prevViewerHook)
+        targetWindow.__OLIV_ON_CESIUM_VIEWER__ = prevViewerHook;
+      else delete targetWindow.__OLIV_ON_CESIUM_VIEWER__;
+      if (globalThis !== targetWindow) {
+        if (prevSkipHook) globalThis.__OLIV_SKIP_OVERLAY_LANE__ = prevSkipHook;
+        else delete globalThis.__OLIV_SKIP_OVERLAY_LANE__;
+        if (prevViewerHook)
+          globalThis.__OLIV_ON_CESIUM_VIEWER__ = prevViewerHook;
+        else delete globalThis.__OLIV_ON_CESIUM_VIEWER__;
+      }
+      delete targetWindow[MOBILE_UX_SYMBOL];
+    },
+  };
+
+  targetWindow[MOBILE_UX_SYMBOL] = controller;
+  return controller;
+}

@@ -8,6 +8,9 @@ import {
   CARTO_DARK_MATTER_TILE_URL,
   CARTO_VOYAGER_TILE_URL,
   OLIV_MANIFEST,
+  OLIV_MOBILE_VIEWPORT_CONTENT,
+  OLIV_THEME_COLOR,
+  injectOlivRuntimeHooks,
   rebrandHtml,
   rebrandSource,
   rewriteOsmTiles,
@@ -19,6 +22,13 @@ import {
   verifyIntegrityOnDisk,
   verifySovereignWiring,
 } from './verifyIntegrity.mjs';
+
+import {
+  MOBILE_ALTITUDE_DECLUTTER_M,
+  installOlivMobileUx,
+  registerOlivServiceWorker,
+  shouldDeclutterMobileLabel,
+} from './mobileUx.js';
 
 globalThis.__OLIV_DISABLE_AUTOBOOT__ = true;
 const {
@@ -34,7 +44,7 @@ const {
 const REPO_ROOT = fileURLToPath(new URL('../..', import.meta.url));
 const readRepo = (rel) => readFileSync(path.join(REPO_ROOT, rel), 'utf8');
 
-test('rebrandHtml transforms real index.html without modifying it on disk', () => {
+test('rebrandHtml transforms real index.html with credentialed PWA manifest, icons, theme-color, and mobile viewport without modifying disk', () => {
   const original = readRepo('index.html');
   assert.match(original, /<title>God's Eye View<\/title>/);
   assert.match(original, /GOD'S EYE <span class="title-accent">VIEW<\/span>/);
@@ -48,9 +58,29 @@ test('rebrandHtml transforms real index.html without modifying it on disk', () =
     transformed,
     /<meta name="apple-mobile-web-app-title" content="O\.L\.I\.V\." \/>/,
   );
-  assert.match(
-    transformed,
-    /<link rel="manifest" href="\/oliv-manifest\.webmanifest" \/>/,
+  assert.ok(
+    transformed.includes(
+      `<meta name="viewport" content="${OLIV_MOBILE_VIEWPORT_CONTENT}" />`,
+    ),
+    'viewport includes viewport-fit=cover and interactive-widget=resizes-content',
+  );
+  assert.ok(
+    transformed.includes(
+      '<link rel="manifest" href="/oliv/manifest.webmanifest" crossorigin="use-credentials" />',
+    ),
+    'manifest uses /oliv/manifest.webmanifest with crossorigin=use-credentials',
+  );
+  assert.ok(
+    transformed.includes(
+      '<link rel="apple-touch-icon" sizes="192x192" href="/oliv/icon-192.png" />',
+    ),
+    'apple-touch-icon points to /oliv/icon-192.png',
+  );
+  assert.ok(
+    transformed.includes(
+      `<meta name="theme-color" content="${OLIV_THEME_COLOR}" />`,
+    ),
+    'theme-color is #050a0f',
   );
   assert.match(
     transformed,
@@ -412,7 +442,7 @@ test('verifyIntegrity.mjs validates sovereign wiring and compiled dist invariant
   // Clean compiled dist passes
   const cleanDist = verifyCompiledDist({
     indexHtml:
-      '<!doctype html><title>O.L.I.V. — Omni Live Intelligence View</title><link rel="manifest" href="/oliv-manifest.webmanifest" /><h2>O.L.I.V. <span class="title-accent">OMNI</span></h2>',
+      '<!doctype html><head><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" /><link rel="manifest" href="/oliv/manifest.webmanifest" crossorigin="use-credentials" /><link rel="apple-touch-icon" sizes="192x192" href="/oliv/icon-192.png" /><meta name="theme-color" content="#050a0f" /><title>O.L.I.V. — Omni Live Intelligence View</title></head><body><h2>O.L.I.V. <span class="title-accent">OMNI</span></h2></body>',
     manifestJson: JSON.stringify(OLIV_MANIFEST),
     chunks: {
       'assets/index-123456.js':
@@ -424,7 +454,7 @@ test('verifyIntegrity.mjs validates sovereign wiring and compiled dist invariant
   // Volunteer OSM URL or OpenStreetMapImageryProvider in compiled chunk fails
   const pollutedDist = verifyCompiledDist({
     indexHtml:
-      '<!doctype html><title>O.L.I.V.</title><link rel="manifest" href="/oliv-manifest.webmanifest" /><span>OMNI</span>',
+      '<!doctype html><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" /><link rel="manifest" href="/oliv/manifest.webmanifest" crossorigin="use-credentials" /><link rel="apple-touch-icon" sizes="192x192" href="/oliv/icon-192.png" /><meta name="theme-color" content="#050a0f" /><title>O.L.I.V.</title><span>OMNI</span>',
     manifestJson: JSON.stringify(OLIV_MANIFEST),
     chunks: {
       'assets/bad-chunk.js':
@@ -438,4 +468,420 @@ test('verifyIntegrity.mjs validates sovereign wiring and compiled dist invariant
   assert.ok(
     pollutedDist.errors.some((e) => e.includes('OpenStreetMapImageryProvider')),
   );
+});
+
+test('injectOlivRuntimeHooks wires worldOverlay lane declutter and Cesium viewer capture without modifying disk', () => {
+  const overlaySrc = readRepo('src/overlays/worldOverlay.js');
+  assert.equal(overlaySrc.includes('__OLIV_SKIP_OVERLAY_LANE__'), false);
+  const transformedOverlay = injectOlivRuntimeHooks(
+    overlaySrc,
+    '/repo/src/overlays/worldOverlay.js',
+  );
+  assert.ok(transformedOverlay.includes('__OLIV_SKIP_OVERLAY_LANE__'));
+  assert.ok(transformedOverlay.includes('__OLIV_ON_CESIUM_VIEWER__'));
+
+  const viewerSrc = readRepo('src/render/cesium/applicationViewer.js');
+  assert.equal(viewerSrc.includes('__OLIV_ON_CESIUM_VIEWER__'), false);
+  const transformedViewer = injectOlivRuntimeHooks(
+    viewerSrc,
+    '/repo/src/render/cesium/applicationViewer.js',
+  );
+  assert.ok(transformedViewer.includes('__OLIV_ON_CESIUM_VIEWER__'));
+});
+
+test('mobileUx.js enforces high-altitude 4,500km declutter only on mobile and preserves desktop + selected/tracked entities', () => {
+  assert.equal(MOBILE_ALTITUDE_DECLUTTER_M, 4_500_000);
+
+  // Desktop (>= 768px) is never decluttered
+  assert.equal(
+    shouldDeclutterMobileLabel({
+      isMobile: false,
+      altitudeMeters: 12_000_000,
+      lane: 'ambient-label',
+    }),
+    false,
+  );
+  // Mobile below threshold shows all labels
+  assert.equal(
+    shouldDeclutterMobileLabel({
+      isMobile: true,
+      altitudeMeters: 3_000_000,
+      lane: 'ambient-label',
+    }),
+    false,
+  );
+  // Mobile above 4,500km hides ambient labels/cards/tracks/thumbnails
+  for (const lane of [
+    'ambient-label',
+    'ambient-track',
+    'ambient-card',
+    'thumbnail',
+  ]) {
+    assert.equal(
+      shouldDeclutterMobileLabel({
+        isMobile: true,
+        altitudeMeters: 6_000_000,
+        lane,
+      }),
+      true,
+      lane,
+    );
+  }
+  // Surface markers, detections, selected & tracked always remain visible
+  for (const lane of ['surface-marker', 'detection', 'selected', 'tracked']) {
+    assert.equal(
+      shouldDeclutterMobileLabel({
+        isMobile: true,
+        altitudeMeters: 10_000_000,
+        lane,
+      }),
+      false,
+      lane,
+    );
+  }
+  // Selected or tracked entity always visible even on ambient-label
+  assert.equal(
+    shouldDeclutterMobileLabel({
+      isMobile: true,
+      altitudeMeters: 10_000_000,
+      lane: 'ambient-label',
+      isSelected: true,
+    }),
+    false,
+  );
+  assert.equal(
+    shouldDeclutterMobileLabel({
+      isMobile: true,
+      altitudeMeters: 10_000_000,
+      lane: 'ambient-label',
+      isTracked: true,
+    }),
+    false,
+  );
+});
+
+test('mobileUx.js manages mobile chat occlusion, keyboard enterkeyhint, place Enter, 4-tab Tools drawer, Active Only, timeline pill, attribution popover, and desktop isolation', async () => {
+  // 1. Desktop (>= 768px) stays completely untouched
+  {
+    const deskWin = new Window({ width: 1280, height: 800 });
+    deskWin.matchMedia = () => ({ matches: false });
+    deskWin.document.body.innerHTML = `
+      <div id="gev-omnibar"><input id="gev-omnibar-input" /></div>
+      <div id="command-dock"><div id="gev-voice-control"><section id="gev-chat-panel"><textarea id="gev-chat-input"></textarea></section></div></div>
+    `;
+    const ux = installOlivMobileUx(deskWin);
+    assert.equal(deskWin.document.body.classList.contains('oliv-mobile'), false);
+    assert.equal(
+      deskWin.document.body.classList.contains('oliv-mobile-chat-open'),
+      false,
+    );
+    assert.equal(
+      deskWin.document.getElementById('oliv-mobile-hud-triggers'),
+      null,
+    );
+    // Still sets safe enterkeyhints without altering layout
+    assert.equal(
+      deskWin.document.getElementById('gev-omnibar-input').getAttribute('enterkeyhint'),
+      'search',
+    );
+    assert.equal(
+      deskWin.document.getElementById('gev-chat-input').getAttribute('enterkeyhint'),
+      'send',
+    );
+    ux.disconnect();
+  }
+
+  // 2. Mobile (< 768px) full UX lifecycle
+  const win = new Window({ width: 390, height: 844 });
+  win.matchMedia = (query) => ({
+    matches: query.includes('767.98'),
+    addEventListener() {},
+    removeEventListener() {},
+  });
+  Object.defineProperty(win, 'navigator', {
+    value: {
+      serviceWorker: {
+        registerCalls: [],
+        register(url, opts) {
+          this.registerCalls.push({ url, opts });
+          return Promise.resolve({});
+        },
+      },
+    },
+    configurable: true,
+  });
+  Object.defineProperty(win, 'location', {
+    value: { protocol: 'https:', hostname: 'oliv-sydney.a.run.app' },
+    configurable: true,
+  });
+
+  win.document.body.className = 'mobile-shell';
+  win.document.body.innerHTML = `
+    <div id="mobile-sheet-backdrop" hidden></div>
+    <nav id="mobile-tab-bar">
+      <button type="button" class="mobile-tab" data-mobile-sheet="layers" aria-expanded="false">
+        <span class="mobile-tab-icon">layers</span><span class="mobile-tab-label">Layers</span>
+      </button>
+      <button type="button" class="mobile-tab" data-mobile-sheet="context" aria-expanded="false">
+        <span class="mobile-tab-icon">radar</span><span class="mobile-tab-label">Context</span>
+      </button>
+      <button type="button" class="mobile-tab" data-mobile-sheet="more" aria-expanded="false">
+        <span class="mobile-tab-icon">more_horiz</span><span class="mobile-tab-label">More</span>
+      </button>
+    </nav>
+    <div id="left-panel-stack">
+      <section id="data-panel">
+        <header data-panel-header>DATA LAYERS</header>
+        <div id="data-toggles">
+          <div class="data-layer-group-heading">Aviation</div>
+          <div class="data-toggle-row" data-layer-id="flights"><button class="data-toggle-btn active">ON</button></div>
+          <div class="data-toggle-row" data-layer-id="local-adsb"><button class="data-toggle-btn">OFF</button></div>
+          <div class="data-layer-group-heading">Space</div>
+          <div class="data-toggle-row" data-layer-id="satellites"><button class="data-toggle-btn">OFF</button></div>
+        </div>
+      </section>
+      <section id="utilities-panel" class="collapsed">
+        <header data-panel-header><button class="panel-collapse-btn" aria-expanded="false">+</button></header>
+      </section>
+      <section id="scene-panel" class="collapsed"></section>
+      <section id="pp-toggles"><kbd class="visual-presets__key">1</kbd></section>
+    </div>
+    <div id="right-context-rail">
+      <section id="global-context-panel"></section>
+    </div>
+    <div id="gev-omnibar">
+      <div class="omnibar-field">
+        <input id="gev-omnibar-input" type="text" value="Mallala" />
+      </div>
+      <div class="omnibar-results">
+        <ul id="gev-omnibar-list">
+          <li class="omnibar-item omnibar-item--place" id="place-resolved">
+            <span class="omnibar-item-label">Mallala, South Australia</span>
+            <small>Town</small>
+          </li>
+          <li class="omnibar-item omnibar-item--place" id="place-fallback">
+            <span class="omnibar-item-label">Go to Mallala</span>
+            <small>Place or coordinates</small>
+          </li>
+        </ul>
+      </div>
+    </div>
+    <div id="command-dock">
+      <div id="gev-voice-control" data-chat-open="false">
+        <button id="gev-chat-button" type="button">Chat</button>
+        <section id="gev-chat-panel" hidden>
+          <textarea id="gev-chat-input"></textarea>
+        </section>
+      </div>
+    </div>
+    <div id="world-timeline">
+      <time class="world-timeline-time" datetime="2026-12-13T10:35:00Z">Dec 13 · 10:35 UTC</time>
+      <button class="world-timeline-live is-live" aria-pressed="true">Live</button>
+    </div>
+    <div id="gev-credits">
+      <span class="gev-credits-suppliers">Esri · CARTO · Maxar</span>
+      <button class="gev-credits-expand" type="button">Sources</button>
+    </div>
+  `;
+
+  // Simulate upstream tab click handler toggling data-mobile-sheet (scoped to #mobile-tab-bar)
+  win.document.addEventListener('click', (ev) => {
+    const tab = ev.target?.closest?.('#mobile-tab-bar [data-mobile-sheet]');
+    if (!tab) return;
+    const sheet = tab.getAttribute('data-mobile-sheet');
+    if (win.document.body.getAttribute('data-mobile-sheet') === sheet) {
+      win.document.body.removeAttribute('data-mobile-sheet');
+    } else {
+      win.document.body.setAttribute('data-mobile-sheet', sheet);
+    }
+  });
+
+  // Register SW test (registers cleanly on window load)
+  registerOlivServiceWorker(win);
+  win.dispatchEvent(new win.Event('load'));
+  await Promise.resolve();
+  assert.equal(win.navigator.serviceWorker.registerCalls.length, 1);
+  assert.deepEqual(win.navigator.serviceWorker.registerCalls[0], {
+    url: '/oliv/sw.js',
+    opts: { scope: '/' },
+  });
+
+  const ux = installOlivMobileUx(win);
+
+  // Mobile class, WebUSB missing attribute, and keyboard enterkeyhint attributes
+  assert.equal(win.document.body.classList.contains('oliv-mobile'), true);
+  assert.equal(win.document.body.getAttribute('data-oliv-no-webusb'), 'true');
+  assert.equal(
+    win.document.getElementById('gev-omnibar-input').getAttribute('enterkeyhint'),
+    'search',
+  );
+  assert.equal(
+    win.document.getElementById('gev-chat-input').getAttribute('enterkeyhint'),
+    'send',
+  );
+
+  // 4-tab bar: Layers | Context | Tools | Visual
+  const tabs = [...win.document.querySelectorAll('#mobile-tab-bar .mobile-tab')];
+  assert.equal(tabs.length, 4);
+  assert.deepEqual(
+    tabs.map((el) => el.querySelector('.mobile-tab-label').textContent),
+    ['Layers', 'Context', 'Tools', 'Visual'],
+  );
+
+  // Clicking Tools activates Tools tab, sets data-oliv-tools-tab, and expands collapsed #utilities-panel
+  let utilExpanded = false;
+  win.document
+    .querySelector('#utilities-panel .panel-collapse-btn')
+    .addEventListener('click', () => {
+      utilExpanded = true;
+    });
+  win.document.querySelector('#mobile-tab-bar [data-oliv-sheet="tools"]').click();
+  await Promise.resolve();
+  assert.equal(win.document.body.getAttribute('data-mobile-sheet'), 'layers');
+  assert.equal(win.document.body.getAttribute('data-oliv-tools-tab'), 'true');
+  assert.equal(utilExpanded, true);
+
+  // Clicking Layers while in Tools seamlessly switches to Layers without closing sheet
+  win.document
+    .querySelector('#mobile-tab-bar [data-mobile-sheet="layers"]')
+    .click();
+  assert.equal(win.document.body.getAttribute('data-mobile-sheet'), 'layers');
+  assert.equal(win.document.body.hasAttribute('data-oliv-tools-tab'), false);
+
+  // Active Only quick filter hides inactive rows + empty group headings
+  const activeChip = win.document.getElementById('oliv-active-only-chip');
+  assert.ok(activeChip);
+  assert.match(activeChip.textContent, /Active Only · 1/);
+  activeChip.click();
+  assert.equal(
+    win.document.getElementById('data-panel').getAttribute('data-oliv-active-only'),
+    'true',
+  );
+  assert.equal(
+    win.document
+      .querySelector('[data-layer-id="flights"]')
+      .hasAttribute('data-oliv-filtered-out'),
+    false,
+  );
+  assert.equal(
+    win.document
+      .querySelector('[data-layer-id="satellites"]')
+      .getAttribute('data-oliv-filtered-out'),
+    'true',
+  );
+  const headings = [
+    ...win.document.querySelectorAll('.data-layer-group-heading'),
+  ];
+  assert.equal(headings[0].hasAttribute('data-oliv-filtered-out'), false);
+  assert.equal(headings[1].getAttribute('data-oliv-filtered-out'), 'true');
+
+  // Snap handle toggles half (45dvh) <-> full (85dvh)
+  assert.equal(win.document.body.getAttribute('data-oliv-sheet-snap'), 'half');
+  win.document.querySelector('#left-panel-stack > .oliv-sheet-snap-handle').click();
+  assert.equal(win.document.body.getAttribute('data-oliv-sheet-snap'), 'full');
+
+  // Timeline pill collapsed by default with LIVE · HH:MM UTC & toggles expanded
+  const tlPill = win.document.getElementById('oliv-mobile-timeline-pill');
+  assert.ok(tlPill);
+  assert.match(tlPill.textContent, /LIVE · 10:35 UTC/);
+  assert.equal(
+    win.document.body.classList.contains('oliv-mobile-timeline-expanded'),
+    false,
+  );
+  tlPill.click();
+  assert.equal(
+    win.document.body.classList.contains('oliv-mobile-timeline-expanded'),
+    true,
+  );
+
+  // Attribution ⓘ popover renders supplier text and triggers upstream Sources button
+  let sourcesClicked = false;
+  win.document
+    .querySelector('#gev-credits .gev-credits-expand')
+    .addEventListener('click', () => {
+      sourcesClicked = true;
+    });
+  win.document.getElementById('oliv-mobile-attribution-btn').click();
+  assert.equal(
+    win.document.body.classList.contains('oliv-mobile-attribution-open'),
+    true,
+  );
+  assert.match(
+    win.document.querySelector('#oliv-mobile-attribution-popover .oliv-attr-body')
+      .textContent,
+    /Esri · CARTO · Maxar/,
+  );
+  win.document
+    .querySelector('#oliv-mobile-attribution-popover .oliv-attr-sources-btn')
+    .click();
+  assert.equal(sourcesClicked, true);
+
+  // Top Search trigger opens search overlay; Enter picks resolved place cleanly and closes overlay
+  win.document.getElementById('oliv-mobile-search-trigger').click();
+  assert.equal(
+    win.document.body.classList.contains('oliv-mobile-search-open'),
+    true,
+  );
+  let placeClicked = false;
+  win.document.getElementById('place-resolved').addEventListener('click', () => {
+    placeClicked = true;
+  });
+  const enterEvt = new win.KeyboardEvent('keydown', {
+    key: 'Enter',
+    bubbles: true,
+    cancelable: true,
+  });
+  win.document.getElementById('gev-omnibar-input').dispatchEvent(enterEvt);
+  assert.equal(placeClicked, true);
+  assert.equal(
+    win.document.body.classList.contains('oliv-mobile-search-open'),
+    false,
+  );
+
+  // Opening O.L.I.V. CHAT sets oliv-mobile-chat-open and closes search overlay
+  win.document.getElementById('oliv-mobile-search-trigger').click();
+  assert.equal(
+    win.document.body.classList.contains('oliv-mobile-search-open'),
+    true,
+  );
+  win.document.getElementById('gev-chat-panel').hidden = false;
+  ux.sync();
+  assert.equal(
+    win.document.body.classList.contains('oliv-mobile-chat-open'),
+    true,
+  );
+  assert.equal(
+    win.document.body.classList.contains('oliv-mobile-search-open'),
+    false,
+  );
+
+  // Native Cesium viewer entity/label declutter above 4,500 km while keeping selected entity visible
+  const e1 = { id: 'sat-1', label: { show: true } };
+  const e2 = { id: 'sat-2', label: { show: true } };
+  const fakeViewer = {
+    camera: {
+      positionCartographic: { height: 7_500_000 },
+      changed: { addEventListener: () => () => {} },
+    },
+    selectedEntity: e2,
+    trackedEntity: null,
+    selectedEntityChanged: { addEventListener: () => () => {} },
+    trackedEntityChanged: { addEventListener: () => () => {} },
+    entities: { values: [e1, e2] },
+    dataSources: { length: 0 },
+    scene: { primitives: { length: 0 }, requestRender() {} },
+    isDestroyed: () => false,
+  };
+  win.__OLIV_ON_CESIUM_VIEWER__(fakeViewer);
+  assert.equal(e1.label.show, false, 'unselected label hidden above 4,500 km');
+  assert.equal(e2.label.show, true, 'selected label remains visible above 4,500 km');
+
+  // Zooming below 4,500 km restores original label visibility
+  fakeViewer.camera.positionCartographic.height = 1_200_000;
+  ux.sync();
+  win.__OLIV_ON_CESIUM_VIEWER__(fakeViewer); // idempotent; trigger altitude sync via resize
+  win.dispatchEvent(new win.Event('resize'));
+  assert.equal(e1.label.show, true, 'label restored below 4,500 km');
+
+  ux.disconnect();
 });
