@@ -1011,8 +1011,8 @@ test('Step 1B mobile micro-polish: top toast clearance, Chat & Data Library moda
   assert.match(cssText, /body\.oliv-mobile #global-loading-status[\s\S]*top:\s*calc\(env\(safe-area-inset-top,\s*0px\)\s*\+\s*106px\)/);
   assert.match(cssText, /body\.oliv-mobile #global-loading-label[\s\S]*text-overflow:\s*ellipsis/);
 
-  // 2. Modal isolation rules hide #hStories and #mobile-tab-bar in Chat & Data Library, and right-edge buttons in Search
-  assert.match(cssText, /body\.oliv-mobile:is\(\.oliv-mobile-chat-open,\s*\.oliv-mobile-library-open\)[\s\S]*#hStories[\s\S]*#mobile-tab-bar/);
+  // 2. Modal isolation rules hide #hStories and #mobile-tab-bar in Chat, Data Library & Power Up, and right-edge buttons in Search
+  assert.match(cssText, /body\.oliv-mobile:is\(\.oliv-mobile-chat-open,\s*\.oliv-mobile-library-open,\s*\.oliv-mobile-keysetup-open\)[\s\S]*#hStories[\s\S]*#mobile-tab-bar/);
   assert.match(cssText, /body\.oliv-mobile\.oliv-mobile-search-open[\s\S]*#view-switcher[\s\S]*#corner-actions[\s\S]*#hStories/);
 
   // 3. Active connecting voice session sets oliv-mobile-voice-active; exiting/canceling clears it immediately

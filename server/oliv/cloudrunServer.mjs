@@ -473,6 +473,8 @@ export function createCloudRunServer({
   distDir = DEFAULT_DIST_DIR,
   env = () => process.env,
   now = () => Date.now(),
+  fetchImpl,
+  authRateLimiter = null,
   nominatimStorageDir,
   layerCountWarmup = false,
   includeProviders = true,
@@ -488,7 +490,14 @@ export function createCloudRunServer({
   attachCloudAuthUpgradeGate(httpServer, { env, now });
 
   // 1. Healthcheck + fail-closed Cloud Run passcode gate (always runs first).
-  stack.use(createCloudAuthGateMiddleware({ env, now }));
+  stack.use(
+    createCloudAuthGateMiddleware({
+      env,
+      now,
+      ...(fetchImpl ? { fetchImpl } : {}),
+      ...(authRateLimiter ? { authRateLimiter } : {}),
+    }),
+  );
 
   // 2. API response hardening headers (matching build/vite.js).
   stack.use((req, res, next) => {

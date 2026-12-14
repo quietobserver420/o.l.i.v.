@@ -172,7 +172,7 @@ jobs:
               echo "$touched"
               return 1
             fi
-            for required in Dockerfile.cloudrun AGENTS.md src/oliv/viteOlivPlugin.mjs src/oliv/boot.js server/oliv/cloudrunServer.mjs public/oliv/manifest.webmanifest; do
+            for required in Dockerfile.cloudrun AGENTS.md src/oliv/viteOlivPlugin.mjs src/oliv/boot.js src/oliv/hibernateGuard.mjs src/oliv/myLocation.mjs src/oliv/storageVault.mjs src/oliv/timeUtils.mjs server/oliv/cloudrunServer.mjs server/oliv/cloudAuthGate.mjs server/oliv/timeUtils.mjs public/oliv/manifest.webmanifest; do
               if [ ! -s "$required" ]; then
                 echo "Protected sovereign file missing after merge: $required"
                 return 1
@@ -243,7 +243,10 @@ jobs:
               server/oliv/*.test.mjs \
               src/browserModuleBoundary.test.mjs \
               src/localRequestGate.test.mjs \
+              src/render/noCesiumOutsideRender.test.mjs \
               src/tooling/allowedHosts.test.mjs \
+              src/tooling/webAppIcons.test.mjs \
+              src/tooling/unitTestRunner.test.mjs \
               src/tooling/viteBuild.test.mjs \
               src/tooling/previewServing.test.mjs \
               server/providers/common/same-site.test.mjs \

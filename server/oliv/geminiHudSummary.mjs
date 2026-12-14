@@ -32,7 +32,24 @@ import { sanitizeEnvSecret } from './upstashCache.mjs';
 
 const HUD_SUMMARY_TIMEOUT_MS = 10_000;
 const HUD_SUMMARY_MAX_RESPONSE_BYTES = 256 * 1024;
-const DEFAULT_GEMINI_HUD_MODEL = 'gemini-3.5-flash-lite';
+export const GEMINI_HUD_FLASH_LITE_MODEL = 'gemini-3.5-flash-lite';
+const DEFAULT_GEMINI_HUD_MODEL = GEMINI_HUD_FLASH_LITE_MODEL;
+
+/**
+ * Enforce that background 5-word HUD readouts strictly route to the Flash-Lite
+ * Gemini tier (never inheriting heavy Pro/Flash chat models).
+ */
+export function resolveFlashLiteHudModel(rawModel) {
+  const candidate = normalizeGeminiModel(rawModel);
+  if (
+    candidate &&
+    /flash-lite/i.test(candidate) &&
+    !/live|audio|tts/i.test(candidate)
+  ) {
+    return candidate;
+  }
+  return DEFAULT_GEMINI_HUD_MODEL;
+}
 
 function extractGeminiText(data) {
   const parts = data?.candidates?.[0]?.content?.parts;
@@ -59,10 +76,7 @@ function sendJson(res, statusCode, payload) {
 export function createGeminiHudSummaryHandler({
   env = () => process.env,
   fetchImpl = (...args) => globalThis.fetch(...args),
-  resolveModel = () =>
-    env().GEMINI_HUD_SUMMARY_MODEL ||
-    env().GEMINI_CHAT_MODEL ||
-    DEFAULT_GEMINI_HUD_MODEL,
+  resolveModel = () => resolveFlashLiteHudModel(env().GEMINI_HUD_SUMMARY_MODEL),
   resolveRateLimit = () => env().GEV_RATELIMIT_GEMINI_PER_MIN,
   timeoutMs = HUD_SUMMARY_TIMEOUT_MS,
 } = {}) {
@@ -98,7 +112,7 @@ export function createGeminiHudSummaryHandler({
       return sendJson(res, 429, { error: 'Rate limit exceeded' });
     }
 
-    const model = normalizeGeminiModel(resolveModel());
+    const model = resolveFlashLiteHudModel(resolveModel());
     if (!model || /live|audio|tts/i.test(model)) {
       return sendJson(res, 503, {
         error: 'Gemini HUD summary model configuration is invalid',

@@ -1292,6 +1292,19 @@ export function createOpenWatersVesselsMiddleware({
       return next();
     }
 
+    const incoming = new URL(req.url || '/', 'http://localhost');
+    if (incoming.pathname === '/hibernate' && req.method === 'POST') {
+      if (streamIdleTimer) {
+        clearTimeout(streamIdleTimer);
+        streamIdleTimer = null;
+      }
+      streamClient?.stop?.();
+      streamClient = null;
+      res.writeHead(204, { 'Cache-Control': 'no-store' });
+      res.end();
+      return undefined;
+    }
+
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405, {
         'Content-Type': 'application/json; charset=utf-8',
@@ -1301,7 +1314,6 @@ export function createOpenWatersVesselsMiddleware({
       return undefined;
     }
 
-    const incoming = new URL(req.url || '/', 'http://localhost');
     if (
       incoming.pathname === '/track' ||
       incoming.pathname.startsWith('/track/')

@@ -364,7 +364,7 @@ export function injectOlivRuntimeHooks(code, id) {
     ) {
       next = next.replace(
         'return viewer;',
-        'globalThis.__OLIV_ON_CESIUM_VIEWER__?.(viewer);\n    return viewer;',
+        'globalThis.__OLIV_ON_CESIUM_VIEWER__?.(viewer, { fromDegrees: Cesium.Cartesian3.fromDegrees.bind(Cesium.Cartesian3), fromCssColorString: Cesium.Color.fromCssColorString.bind(Cesium.Color), toRadians: Cesium.Math.toRadians, toDegrees: Cesium.Math.toDegrees, clampToGround: Cesium.HeightReference.CLAMP_TO_GROUND });\n    return viewer;',
       );
     }
   }

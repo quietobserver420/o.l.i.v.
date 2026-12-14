@@ -1,4 +1,4 @@
-import { createHmac, timingSafeEqual } from 'node:crypto';
+import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
 import { readRequestBody } from '../common/request.js';
 import { sameSiteGateInput } from '../common/same-site.js';
 import {
@@ -34,8 +34,11 @@ function hasValidOlivSessionCookie(cookieHeader, accessKey) {
     ) {
       return false;
     }
+    const hmacKey = Buffer.from(
+      hkdfSync('sha256', key, 'oliv-omni-v33-salt', 'oliv-session-hmac', 32),
+    );
     const payload = `v1.${match[1]}.${match[2]}`;
-    const expected = createHmac('sha256', key)
+    const expected = createHmac('sha256', hmacKey)
       .update(`oliv-session:${payload}`)
       .digest();
     const provided = Buffer.from(match[3], 'hex');

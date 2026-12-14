@@ -7,6 +7,8 @@
  * unchanged. Pure browser ESM with zero Node builtins or `server/` imports.
  */
 
+import { formatDualClockLabel, resolveAdelaideTime } from './timeUtils.mjs';
+
 export const MOBILE_VIEWPORT_BREAKPOINT = 768;
 export const MOBILE_MEDIA_QUERY = '(max-width: 767.98px)';
 export const MOBILE_ALTITUDE_DECLUTTER_M = 4_500_000;
@@ -19,6 +21,8 @@ export const MOBILE_DECLUTTERED_LANES = Object.freeze([
 
 const MOBILE_UX_SYMBOL = Symbol.for('oliv.mobileUxInstalled');
 const SW_REGISTERED_SYMBOL = Symbol.for('oliv.serviceWorkerRegistered');
+const CLOCK_TZ_PREF_ID = 'clock_tz_mode';
+const CLOCK_TZ_STORAGE_KEY = 'oliv.clockTzMode';
 const DECLUTTERED_LANE_SET = new Set(MOBILE_DECLUTTERED_LANES);
 const OMNIBAR_PLACE_WAIT_MS = 380;
 const OMNIBAR_POLL_MS = 50;
@@ -108,6 +112,30 @@ const MOBILE_UX_STYLES = `
 /* ── O.L.I.V. Cloud Run Read-Only POWER UP Guard (all viewports) ── */
 body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
   display: none !important;
+}
+
+/* ── O.L.I.V. South Australia Dual-Clock Timezone Toggle (all viewports) ── */
+#oliv-desktop-tz-toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  height: 22px;
+  margin-left: 6px;
+  padding: 0 7px;
+  border-radius: 999px;
+  border: 1px solid rgba(0, 229, 255, 0.36);
+  background: rgba(8, 12, 20, 0.86);
+  color: var(--oliv-cyan, #00E5FF);
+  font: 600 10px/1 var(--font-mono, ui-monospace, monospace);
+  letter-spacing: 0.06em;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+#oliv-desktop-tz-toggle[data-tz-mode='adelaide'] {
+  border-color: rgba(212, 175, 55, 0.56);
+  background: rgba(212, 175, 55, 0.14);
+  color: var(--oliv-gold, #D4AF37);
 }
 
 /* ── O.L.I.V. Desktop Top-Center Toast Clearance (14px below #top-center-actions) ── */
@@ -434,7 +462,7 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
     background: transparent !important;
     border: 0 !important;
     box-shadow: none !important;
-    z-index: 950 !important;
+    z-index: 1340 !important;
     display: block !important;
     pointer-events: auto !important;
   }
@@ -449,7 +477,7 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
     background: transparent !important;
     border: 0 !important;
     box-shadow: none !important;
-    z-index: 955 !important;
+    z-index: 1345 !important;
     display: block !important;
   }
 
@@ -472,7 +500,7 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
     margin: 0 !important;
     border: 0 !important;
     border-radius: 0 !important;
-    z-index: 960 !important;
+    z-index: 1350 !important;
     display: flex !important;
     flex-direction: column !important;
     background: #050a0f !important;
@@ -508,17 +536,77 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
   }
 
   body.oliv-mobile.oliv-mobile-library-open dialog#data-library[open] {
-    z-index: 960 !important;
+    z-index: 1350 !important;
     max-height: 100dvh !important;
     padding-bottom: env(safe-area-inset-bottom, 0px) !important;
   }
 
-  /* Occlude ALL background HUD chrome, STORIES button, 4-tab bar, right-edge buttons, search, timeline, and credits while Chat or Data Library is open */
-  body.oliv-mobile:is(.oliv-mobile-chat-open, .oliv-mobile-library-open) :is(
+  /* ── 2a. Mobile Provider Settings (#key-setup / "Power up the globe") Overflow & Layering Fix ── */
+  body.oliv-mobile #key-setup {
+    z-index: 1350 !important;
+    width: calc(100vw - 16px) !important;
+    max-width: calc(100vw - 16px) !important;
+    max-height: calc(100dvh - 20px) !important;
+    padding: 14px 12px !important;
+    overflow-x: hidden !important;
+    box-sizing: border-box !important;
+  }
+
+  body.oliv-mobile #key-setup .key-setup-rows {
+    overflow-x: hidden !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+  }
+
+  body.oliv-mobile #key-setup .key-setup-row {
+    max-width: 100% !important;
+    min-width: 0 !important;
+    overflow-x: hidden !important;
+    box-sizing: border-box !important;
+  }
+
+  body.oliv-mobile #key-setup .key-setup-row-head,
+  body.oliv-mobile #key-setup .key-setup-cloud-auth {
+    flex-wrap: wrap !important;
+    row-gap: 6px !important;
+    column-gap: 6px !important;
+    max-width: 100% !important;
+    min-width: 0 !important;
+    overflow-x: hidden !important;
+  }
+
+  body.oliv-mobile #key-setup .key-setup-row-head strong,
+  body.oliv-mobile #key-setup .key-setup-unlocks,
+  body.oliv-mobile #key-setup #key-setup-description {
+    min-width: 0 !important;
+    max-width: 100% !important;
+    overflow-wrap: anywhere !important;
+  }
+
+  body.oliv-mobile #key-setup :is(
+    .key-setup-exposed,
+    .key-setup-external,
+    .key-setup-get,
+    .key-setup-cloud-auth-state,
+    .key-setup-cloud-auth-toggle
+  ) {
+    max-width: 100% !important;
+    white-space: normal !important;
+    overflow-wrap: anywhere !important;
+    box-sizing: border-box !important;
+  }
+
+  body.oliv-mobile #key-setup :is(.key-setup-get, .key-setup-cloud-auth-toggle) {
+    margin-left: 0 !important;
+  }
+
+  /* Occlude ALL background HUD chrome, STORIES/[▶] buttons, 4-tab bar, right-edge buttons, search, timeline, and credits while Chat, Data Library, or Power Up modal is open */
+  body.oliv-mobile:is(.oliv-mobile-chat-open, .oliv-mobile-library-open, .oliv-mobile-keysetup-open) :is(
     #gev-omnibar,
     #gev-omnibar .omnibar-results,
     #oliv-mobile-search-backdrop,
     #oliv-mobile-hud-triggers,
+    #gev-stories,
     #hStories,
     #hPop,
     #view-switcher,
@@ -535,6 +623,7 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
     #right-context-rail,
     #world-timeline,
     #oliv-mobile-timeline-pill,
+    #oliv-gps-dock,
     #gev-credits,
     #cesium-credits,
     #oliv-mobile-attribution-btn,
@@ -558,12 +647,12 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
     pointer-events: none !important;
   }
 
-  /* ── 3. Collapsed Timeline Pill (● LIVE · HH:MM UTC) ── */
+  /* ── 3. Collapsed Timeline Pill (● LIVE · HH:MM UTC [· ACDT/ACST]) ── */
   body.oliv-mobile:not(.oliv-mobile-timeline-expanded) #world-timeline {
     display: none !important;
   }
 
-  body.oliv-mobile.oliv-has-timeline:not([data-mobile-sheet]):not(.oliv-mobile-chat-open):not(.oliv-mobile-library-open):not(.oliv-mobile-search-open):not(.cockpit-mode):not(.recording-mode):not(.ui-clean-view) #oliv-mobile-timeline-pill {
+  body.oliv-mobile.oliv-has-timeline:not([data-mobile-sheet]):not(.oliv-mobile-chat-open):not(.oliv-mobile-library-open):not(.oliv-mobile-keysetup-open):not(.oliv-mobile-search-open):not(.cockpit-mode):not(.recording-mode):not(.ui-clean-view) #oliv-mobile-timeline-pill {
     position: fixed;
     left: 50%;
     bottom: calc(var(--oliv-tab-space) + 10px);
@@ -571,20 +660,47 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
     z-index: 165;
     display: inline-flex;
     align-items: center;
-    gap: 7px;
+    gap: 6px;
     height: 30px;
-    padding: 0 12px;
+    max-width: calc(100vw - 108px);
+    padding: 0 8px 0 10px;
     border-radius: 999px;
-    border: 1px solid rgba(56, 189, 248, 0.34);
-    background: rgba(5, 10, 15, 0.88);
+    border: 1px solid rgba(0, 229, 255, 0.34);
+    background: rgba(8, 12, 20, 0.9);
     color: #e2e8f0;
-    font: 600 11px/1 var(--font-mono, ui-monospace, monospace);
-    letter-spacing: 0.06em;
+    font: 600 10.5px/1 var(--font-mono, ui-monospace, monospace);
+    letter-spacing: 0.05em;
     white-space: nowrap;
     box-shadow: 0 6px 18px rgba(0, 0, 0, 0.45);
     backdrop-filter: blur(14px);
     -webkit-backdrop-filter: blur(14px);
     cursor: pointer;
+  }
+
+  #oliv-mobile-timeline-pill .oliv-tl-text {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+
+  #oliv-mobile-timeline-pill .oliv-tl-tz-chip {
+    display: inline-flex;
+    align-items: center;
+    height: 18px;
+    padding: 0 5px;
+    border-radius: 999px;
+    border: 1px solid rgba(0, 229, 255, 0.38);
+    background: rgba(0, 229, 255, 0.1);
+    color: var(--oliv-cyan, #00E5FF);
+    font: 700 9px/1 var(--font-mono, ui-monospace, monospace);
+    letter-spacing: 0.06em;
+    flex: none;
+    cursor: pointer;
+  }
+
+  #oliv-mobile-timeline-pill .oliv-tl-tz-chip[data-tz-mode='adelaide'] {
+    border-color: rgba(212, 175, 55, 0.56);
+    background: rgba(212, 175, 55, 0.14);
+    color: var(--oliv-gold, #D4AF37);
   }
 
   #oliv-mobile-timeline-pill .oliv-tl-dot {
@@ -605,7 +721,7 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
     font-size: 10px;
   }
 
-  body.oliv-mobile.oliv-mobile-timeline-expanded:not([data-mobile-sheet]):not(.oliv-mobile-chat-open):not(.oliv-mobile-library-open):not(.oliv-mobile-search-open) #world-timeline {
+  body.oliv-mobile.oliv-mobile-timeline-expanded:not([data-mobile-sheet]):not(.oliv-mobile-chat-open):not(.oliv-mobile-library-open):not(.oliv-mobile-keysetup-open):not(.oliv-mobile-search-open) #world-timeline {
     position: fixed !important;
     left: 10px !important;
     right: 10px !important;
@@ -614,8 +730,8 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
     max-width: none !important;
     transform: none !important;
     z-index: 168 !important;
-    background: rgba(5, 10, 15, 0.94) !important;
-    border: 1px solid rgba(56, 189, 248, 0.32) !important;
+    background: rgba(8, 12, 20, 0.94) !important;
+    border: 1px solid rgba(0, 229, 255, 0.32) !important;
     border-radius: 12px !important;
   }
 
@@ -972,27 +1088,34 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
 }
 `;
 
-function formatUtcHhMm(date) {
-  const d =
-    date instanceof Date && !Number.isNaN(date.getTime()) ? date : new Date();
-  const hh = String(d.getUTCHours()).padStart(2, '0');
-  const mm = String(d.getUTCMinutes()).padStart(2, '0');
-  return `${hh}:${mm} UTC`;
-}
-
-function extractTimelineTimeLabel(timelineEl) {
+function extractTimelineDate(timelineEl) {
   const timeEl = timelineEl?.querySelector?.('time.world-timeline-time');
   const iso = timeEl?.getAttribute?.('datetime');
   if (iso) {
     const parsed = new Date(iso);
     if (!Number.isNaN(parsed.getTime())) {
-      return formatUtcHhMm(parsed);
+      return parsed;
     }
+  }
+  return new Date();
+}
+
+function extractTimelineTimeLabel(timelineEl, tzMode = 'utc') {
+  const timeEl = timelineEl?.querySelector?.('time.world-timeline-time');
+  const iso = timeEl?.getAttribute?.('datetime');
+  if (iso) {
+    const parsed = new Date(iso);
+    if (!Number.isNaN(parsed.getTime())) {
+      return formatDualClockLabel(parsed, tzMode);
+    }
+  }
+  if (tzMode === 'adelaide') {
+    return formatDualClockLabel(new Date(), 'adelaide');
   }
   const text = String(timeEl?.textContent || '').trim();
   const match = /(\d{2}:\d{2})\s*UTC/i.exec(text);
   if (match) return `${match[1]} UTC`;
-  return formatUtcHhMm(new Date());
+  return formatDualClockLabel(new Date(), 'utc');
 }
 
 function isTimelineLive(timelineEl) {
@@ -1182,6 +1305,16 @@ export function installOlivMobileUx(targetWindow = globalThis) {
   let attributionOpen = false;
   let activeOnlyEnabled = false;
   let sheetSnap = 'half';
+  let clockTzMode = 'utc';
+  try {
+    if (
+      targetWindow.localStorage?.getItem?.(CLOCK_TZ_STORAGE_KEY) === 'adelaide'
+    ) {
+      clockTzMode = 'adelaide';
+    }
+  } catch {
+    /* localStorage optional */
+  }
   let lastOmnibarInputAt = 0;
   let pendingPlaceTimer = null;
   let syncScheduled = false;
@@ -1585,6 +1718,85 @@ export function installOlivMobileUx(targetWindow = globalThis) {
   let isSyncing = false;
   let observer = null;
 
+  const setClockTimezone = async (nextMode) => {
+    const normalized = nextMode === 'adelaide' ? 'adelaide' : 'utc';
+    clockTzMode = normalized;
+    try {
+      targetWindow.localStorage?.setItem?.(CLOCK_TZ_STORAGE_KEY, normalized);
+    } catch {
+      /* localStorage optional */
+    }
+    const vault = targetWindow.olivVault || globalThis.olivVault;
+    if (vault?.setPreference) {
+      await vault.setPreference(CLOCK_TZ_PREF_ID, normalized).catch(() => null);
+    }
+    syncTimelinePill();
+    syncDesktopClockToggle();
+    return clockTzMode;
+  };
+
+  const toggleClockTimezone = () =>
+    setClockTimezone(clockTzMode === 'adelaide' ? 'utc' : 'adelaide');
+
+  // Hydrate persisted clock timezone preference asynchronously from olivVault.
+  const initialVault = targetWindow.olivVault || globalThis.olivVault;
+  if (initialVault?.getPreference) {
+    void initialVault
+      .getPreference(CLOCK_TZ_PREF_ID, null)
+      .then((stored) => {
+        if (disposed || (stored !== 'utc' && stored !== 'adelaide')) return;
+        if (stored !== clockTzMode) {
+          clockTzMode = stored;
+          syncTimelinePill();
+          syncDesktopClockToggle();
+        }
+      })
+      .catch(() => {
+        /* vault hydration optional */
+      });
+  }
+
+  const syncDesktopClockToggle = () => {
+    const timelineEl = doc.getElementById('world-timeline');
+    if (!timelineEl) return;
+    const timeEl = timelineEl.querySelector?.('time.world-timeline-time');
+    if (!timeEl) return;
+    let btn = doc.getElementById('oliv-desktop-tz-toggle');
+    if (!btn) {
+      btn = doc.createElement('button');
+      btn.id = 'oliv-desktop-tz-toggle';
+      btn.type = 'button';
+      btn.setAttribute(
+        'aria-label',
+        // i18n-ignore: O.L.I.V. South Australia timezone toggle
+        'Toggle UTC and South Australia local time',
+      );
+      btn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        void toggleClockTimezone();
+      });
+      timeEl.insertAdjacentElement('afterend', btn);
+    }
+    const refDate = extractTimelineDate(timelineEl);
+    const sa = resolveAdelaideTime(refDate);
+    setAttrIfChanged(btn, 'data-tz-mode', clockTzMode);
+    setAttrIfChanged(btn, 'aria-pressed', String(clockTzMode === 'adelaide'));
+    // i18n-ignore: O.L.I.V. South Australia timezone toggle label
+    setTextIfChanged(
+      btn,
+      clockTzMode === 'adelaide'
+        ? `${sa.hhmm} ${sa.abbreviation}`
+        : `+SA (${sa.abbreviation})`,
+    );
+    // i18n-ignore: O.L.I.V. South Australia timezone tooltip
+    setAttrIfChanged(
+      btn,
+      'title',
+      `Australia/Adelaide (${sa.utcOffsetLabel} ${sa.abbreviation}) — tap to toggle`,
+    );
+  };
+
   const syncTimelinePill = () => {
     if (!doc.body) return;
     const timelineEl = doc.getElementById('world-timeline');
@@ -1609,11 +1821,33 @@ export function installOlivMobileUx(targetWindow = globalThis) {
       dot.setAttribute('aria-hidden', 'true');
       const label = doc.createElement('span');
       label.className = 'oliv-tl-text';
+      const tzChip = doc.createElement('span');
+      tzChip.id = 'oliv-mobile-tz-toggle';
+      tzChip.className = 'oliv-tl-tz-chip';
+      tzChip.setAttribute('role', 'button');
+      tzChip.setAttribute('tabindex', '0');
+      tzChip.setAttribute(
+        'aria-label',
+        // i18n-ignore: O.L.I.V. South Australia timezone toggle
+        'Toggle UTC and South Australia local time',
+      );
+      tzChip.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        void toggleClockTimezone();
+      });
+      tzChip.addEventListener('keydown', (ev) => {
+        if (ev.key === 'Enter' || ev.key === ' ') {
+          ev.preventDefault();
+          ev.stopPropagation();
+          void toggleClockTimezone();
+        }
+      });
       const caret = doc.createElement('span');
       caret.className = 'oliv-tl-caret';
       caret.setAttribute('aria-hidden', 'true');
       caret.textContent = '▴'; // i18n-ignore: O.L.I.V. mobile UX
-      pill.append(dot, label, caret);
+      pill.append(dot, label, tzChip, caret);
       pill.addEventListener('click', () =>
         setTimelineExpanded(!timelineExpanded),
       );
@@ -1621,12 +1855,24 @@ export function installOlivMobileUx(targetWindow = globalThis) {
     }
 
     const live = isTimelineLive(timelineEl);
-    const hhmm = extractTimelineTimeLabel(timelineEl);
+    const refDate = extractTimelineDate(timelineEl);
+    const sa = resolveAdelaideTime(refDate);
+    const hhmm = extractTimelineTimeLabel(timelineEl, clockTzMode);
     const dot = pill.querySelector('.oliv-tl-dot');
     const text = pill.querySelector('.oliv-tl-text');
+    const tzChip = pill.querySelector('#oliv-mobile-tz-toggle');
     toggleClassIfChanged(dot, 'is-live', live);
     // i18n-ignore: O.L.I.V. mobile UX
     setTextIfChanged(text, live ? `LIVE · ${hhmm}` : hhmm);
+    if (tzChip) {
+      setAttrIfChanged(tzChip, 'data-tz-mode', clockTzMode);
+      // i18n-ignore: O.L.I.V. South Australia timezone chip
+      setTextIfChanged(
+        tzChip,
+        clockTzMode === 'adelaide' ? sa.abbreviation : 'SA',
+      );
+    }
+    syncDesktopClockToggle();
   };
 
   // ── Compact ⓘ Attribution Button & Popover ──
@@ -2006,6 +2252,7 @@ export function installOlivMobileUx(targetWindow = globalThis) {
     const chatPanel = doc.getElementById('gev-chat-panel');
     const voiceCtrl = doc.getElementById('gev-voice-control');
     const dataLibrary = doc.getElementById('data-library');
+    const keySetup = doc.getElementById('key-setup');
     const chatOpen =
       mobile &&
       Boolean(chatPanel) &&
@@ -2013,17 +2260,31 @@ export function installOlivMobileUx(targetWindow = globalThis) {
       chatPanel.getAttribute('data-minimized') !== 'true';
     const dataLibraryOpen =
       mobile && Boolean(dataLibrary?.hasAttribute?.('open'));
+    const keySetupOpen =
+      mobile &&
+      Boolean(keySetup) &&
+      !keySetup.hidden &&
+      !keySetup.hasAttribute('hidden') &&
+      keySetup.classList?.contains?.('visible');
     const voiceActive = mobile && !chatOpen && isVoiceSessionActive(voiceCtrl);
 
     const wasChatOpen = doc.body.classList.contains('oliv-mobile-chat-open');
     const wasLibraryOpen = doc.body.classList.contains(
       'oliv-mobile-library-open',
     );
+    const wasKeySetupOpen = doc.body.classList.contains(
+      'oliv-mobile-keysetup-open',
+    );
     toggleClassIfChanged(doc.body, 'oliv-mobile-chat-open', chatOpen);
     toggleClassIfChanged(doc.body, 'oliv-mobile-library-open', dataLibraryOpen);
+    toggleClassIfChanged(doc.body, 'oliv-mobile-keysetup-open', keySetupOpen);
     toggleClassIfChanged(doc.body, 'oliv-mobile-voice-active', voiceActive);
 
-    if ((chatOpen && !wasChatOpen) || (dataLibraryOpen && !wasLibraryOpen)) {
+    if (
+      (chatOpen && !wasChatOpen) ||
+      (dataLibraryOpen && !wasLibraryOpen) ||
+      (keySetupOpen && !wasKeySetupOpen)
+    ) {
       if (searchOpen) setSearchOpen(false);
       if (attributionOpen) setAttributionOpen(false);
     }
@@ -2058,9 +2319,11 @@ export function installOlivMobileUx(targetWindow = globalThis) {
         }
         toggleClassIfChanged(doc.body, 'oliv-mobile-chat-open', false);
         toggleClassIfChanged(doc.body, 'oliv-mobile-library-open', false);
+        toggleClassIfChanged(doc.body, 'oliv-mobile-keysetup-open', false);
         toggleClassIfChanged(doc.body, 'oliv-mobile-voice-active', false);
         toggleClassIfChanged(doc.body, 'oliv-mobile-timeline-expanded', false);
         removeAttrIfPresent(doc.body, 'data-oliv-orbital-declutter');
+        syncDesktopClockToggle();
         syncInputHints();
         syncAllCesiumViewers();
         return;
@@ -2347,6 +2610,9 @@ export function installOlivMobileUx(targetWindow = globalThis) {
     setSearchOpen,
     setTimelineExpanded,
     setSheetSnap,
+    getClockTimezone: () => clockTzMode,
+    setClockTimezone,
+    toggleClockTimezone,
     isMobile: () => isMobileViewport(targetWindow),
     attachCesiumViewer,
     disconnect() {

@@ -22,19 +22,50 @@ import {
   OLIV_BRAND_COLORS,
   OLIV_HUD_STATES,
 } from './brandMotion.js';
+import {
+  HIBERNATE_DELAY_MS,
+  installHibernateGuard,
+  showOlivHudToast,
+} from './hibernateGuard.mjs';
 import { installOlivMobileUx, registerOlivServiceWorker } from './mobileUx.js';
+import {
+  geodeticToCartesian3,
+  haversineDistanceKm,
+  installMyLocationBeacon,
+} from './myLocation.mjs';
+import { installSovereignVault } from './storageVault.mjs';
 
 export {
+  HIBERNATE_DELAY_MS,
+  installHibernateGuard,
+  installMyLocationBeacon,
   installOlivBrandMotion,
+  installSovereignVault,
   isFeedRefreshUrl,
   OLIV_BRAND_COLORS,
   OLIV_HUD_STATES,
+  showOlivHudToast,
 };
+
+export const SA_REGIONAL_PRESET = Object.freeze({
+  lat: -34.4374,
+  lon: 138.5099,
+  heightM: 85_000,
+});
+export const MALLALA_OVERHEAD_PRESET = Object.freeze({
+  lat: -34.4374,
+  lon: 138.5099,
+  heightM: 1_800,
+});
+export const HUD_SUMMARY_SETTLE_MS = 2_500;
+export const HUD_SUMMARY_MIN_PAN_KM = 5;
 
 const FETCH_GUARD_SYMBOL = Symbol.for('oliv.fetchGuardInstalled');
 const WATCHDOG_SYMBOL = Symbol.for('oliv.splashWatchdogInstalled');
+const CREST_MENU_SYMBOL = Symbol.for('oliv.crestQuickMenuInstalled');
 const BOOT_SYMBOL = Symbol.for('oliv.runtimeBooted');
 const VOICE_PROVIDER_KEY = 'gev.voice.provider';
+const CUSTOM_HOME_PREF_ID = 'custom_home';
 const CAPABILITIES_TIMEOUT_MS = 800;
 export const SPLASH_WATCHDOG_MS = 6000;
 const DEFAULT_CARTO_TILE_BASE =
@@ -309,15 +340,176 @@ export function appendFlightAltitudeParam(url, altitudeMeters, origin) {
 }
 
 /**
+ * Classify camera altitude into coarse operational tiers so HUD summary quota
+ * guarding skips minor pans (< 5 km) within the same altitude tier while
+ * allowing genuine zoom transitions.
+ */
+export function classifyAltitudeTier(altitudeMeters) {
+  const h = Number(altitudeMeters);
+  if (!Number.isFinite(h) || h < 0) return 'unknown';
+  if (h < 50_000) return 'local';
+  if (h < 1_000_000) return 'regional';
+  return 'orbital';
+}
+
+function isHudSummaryEndpoint(rawUrl, origin = 'http://localhost') {
+  if (typeof rawUrl !== 'string' || !rawUrl) return false;
+  try {
+    const parsed = new URL(rawUrl, origin);
+    const isRelative = rawUrl.startsWith('/');
+    if (!isRelative && parsed.origin !== origin) return false;
+    return (
+      parsed.pathname === '/api/openai/hud-summary' ||
+      parsed.pathname === '/api/gemini/hud-summary'
+    );
+  } catch {
+    return false;
+  }
+}
+
+function extractHudSummaryCameraContext(bodyString, targetWindow) {
+  let payload = null;
+  if (typeof bodyString === 'string' && bodyString.trim()) {
+    try {
+      payload = JSON.parse(bodyString);
+    } catch {
+      payload = null;
+    }
+  }
+  const lat = Number(
+    payload?.lat ??
+      payload?.latitude ??
+      payload?.camera?.lat ??
+      payload?.camera?.latitude ??
+      payload?.view?.lat,
+  );
+  const lon = Number(
+    payload?.lon ??
+      payload?.lng ??
+      payload?.longitude ??
+      payload?.camera?.lon ??
+      payload?.camera?.longitude ??
+      payload?.view?.lon,
+  );
+  const alt = Number(
+    payload?.altitude ??
+      payload?.altitudeMeters ??
+      payload?.eyeHeight ??
+      payload?.height ??
+      payload?.camera?.height ??
+      payload?.camera?.altitude ??
+      targetWindow?.__OLIV_CAMERA_ALTITUDE_M__,
+  );
+  const layersKey = Array.isArray(payload?.enabledLayerLabels)
+    ? payload.enabledLayerLabels.join('|')
+    : Array.isArray(payload?.layers)
+      ? payload.layers.join('|')
+      : '';
+  return {
+    lat: Number.isFinite(lat) ? lat : null,
+    lon: Number.isFinite(lon) ? lon : null,
+    altitude: Number.isFinite(alt) ? alt : null,
+    tier: classifyAltitudeTier(alt),
+    layersKey,
+  };
+}
+
+/**
+ * Create a client-side AI HUD summary quota guard:
+ *  - Suppresses automatic HUD readouts while hidden or hibernated.
+ *  - Enforces `>= 2500ms` settle time between requests.
+ *  - Skips `< 5 km` pans at the same altitude tier (and unchanged layers),
+ *    returning the cached readout instead of burning Gemini Flash-Lite quota.
+ */
+export function createHudSummaryQuotaGuard({
+  settleMs = HUD_SUMMARY_SETTLE_MS,
+  minPanKm = HUD_SUMMARY_MIN_PAN_KM,
+  now = () => Date.now(),
+} = {}) {
+  let lastDispatchedAt = -Infinity;
+  let lastContext = null;
+  let lastPayload = { summary: null, feedState: null, cached: true };
+
+  return {
+    evaluate({
+      bodyString = '',
+      visibilityState = 'visible',
+      hibernated = false,
+      targetWindow = null,
+    } = {}) {
+      if (hibernated || visibilityState === 'hidden') {
+        return {
+          allow: false,
+          reason: hibernated ? 'hibernated' : 'hidden',
+          cachedPayload: lastPayload,
+        };
+      }
+      const ts = now();
+      const ctx = extractHudSummaryCameraContext(bodyString, targetWindow);
+      if (ts - lastDispatchedAt < settleMs) {
+        return {
+          allow: false,
+          reason: 'debounced',
+          cachedPayload: lastPayload,
+        };
+      }
+      if (
+        lastContext &&
+        ctx.lat !== null &&
+        ctx.lon !== null &&
+        lastContext.lat !== null &&
+        lastContext.lon !== null &&
+        ctx.tier === lastContext.tier &&
+        ctx.layersKey === lastContext.layersKey
+      ) {
+        const distKm = haversineDistanceKm(
+          lastContext.lat,
+          lastContext.lon,
+          ctx.lat,
+          ctx.lon,
+        );
+        if (distKm < minPanKm) {
+          return {
+            allow: false,
+            reason: 'pan-under-threshold',
+            distanceKm: distKm,
+            cachedPayload: lastPayload,
+          };
+        }
+      }
+      return { allow: true, context: ctx, dispatchedAt: ts };
+    },
+    recordDispatched(context, payload, dispatchedAt = now()) {
+      lastDispatchedAt = dispatchedAt;
+      if (context) lastContext = context;
+      if (payload && typeof payload === 'object') {
+        lastPayload = payload;
+      }
+    },
+    reset() {
+      lastDispatchedAt = -Infinity;
+      lastContext = null;
+      lastPayload = { summary: null, feedState: null, cached: true };
+    },
+  };
+}
+
+/**
  * Install an idempotent fetch guard that:
  *  1. Rewrites volunteer `tile.openstreetmap.org` tiles to Carto CDN.
  *  2. Forwards current camera altitude (`alt=<meters>`) on same-origin
  *     `/api/flights` requests to enable wide-area multi-cell ADS-B mesh routing.
+ *  3. Enforces HUD summary quota guarding (`>= 2500ms` settle time, `< 5 km`
+ *     same-tier pan skip, hidden/hibernated suppression).
+ *  4. Pauses periodic live-feed polling while hibernated (`data-oliv-hibernated`).
  *
  * Flight failovers (`adsb.fi` + `adsb.lol`) and keyless maritime AIS
  * (`openwaters.io`) run strictly server-side with pacing and circuit breakers.
  */
-export function installOlivFetchGuard(targetWindow = globalThis) {
+export function installOlivFetchGuard(
+  targetWindow = globalThis,
+  { hudQuotaGuard = createHudSummaryQuotaGuard() } = {},
+) {
   if (!targetWindow || typeof targetWindow.fetch !== 'function') return false;
   if (targetWindow[FETCH_GUARD_SYMBOL]) return false;
   const nativeFetch = targetWindow.fetch.bind(targetWindow);
@@ -348,6 +540,7 @@ export function installOlivFetchGuard(targetWindow = globalThis) {
   };
 
   targetWindow[FETCH_GUARD_SYMBOL] = true;
+  targetWindow.__OLIV_HUD_QUOTA_GUARD__ = hudQuotaGuard;
   targetWindow.fetch = async (input, init) => {
     let rawUrl = '';
     let nextInput = input;
@@ -366,6 +559,72 @@ export function installOlivFetchGuard(targetWindow = globalThis) {
         nextInput = new Request(rewritten, input);
       }
     }
+
+    const doc = targetWindow.document;
+    const hibernated =
+      doc?.documentElement?.getAttribute?.('data-oliv-hibernated') === 'true';
+    const method = String(
+      init?.method || (typeof input === 'object' ? input?.method : '') || 'GET',
+    ).toUpperCase();
+
+    // Suppress AI HUD summaries when hidden/hibernated, debounced < 2500ms, or < 5km same-tier pan
+    if (
+      method === 'POST' &&
+      isHudSummaryEndpoint(rawUrl, targetWindow.location?.origin)
+    ) {
+      const bodyStr = typeof init?.body === 'string' ? init.body : '';
+      const decision = hudQuotaGuard.evaluate({
+        bodyString: bodyStr,
+        visibilityState: doc?.visibilityState || 'visible',
+        hibernated,
+        targetWindow,
+      });
+      if (!decision.allow) {
+        return new Response(
+          JSON.stringify({
+            ...decision.cachedPayload,
+            suppressed: decision.reason,
+          }),
+          {
+            status: 200,
+            headers: {
+              'Content-Type': 'application/json; charset=utf-8',
+              'X-OLIV-HUD-Guard': decision.reason,
+            },
+          },
+        );
+      }
+      const res = await nativeFetch(nextInput, init);
+      try {
+        const cloned = res.clone();
+        const json = await cloned.json();
+        hudQuotaGuard.recordDispatched(
+          decision.context,
+          json,
+          decision.dispatchedAt,
+        );
+      } catch {
+        hudQuotaGuard.recordDispatched(
+          decision.context,
+          null,
+          decision.dispatchedAt,
+        );
+      }
+      return res;
+    }
+
+    // While hibernated, block periodic live-feed GET polls so Cloud Run scales to zero
+    if (
+      hibernated &&
+      method === 'GET' &&
+      isFeedRefreshUrl(rawUrl, targetWindow.location?.origin)
+    ) {
+      return new Response(null, {
+        status: 204,
+        headers: { 'X-OLIV-Hibernated': 'true' },
+      });
+    }
+
     const controller = notifyFeed(rawUrl);
     try {
       return await nativeFetch(nextInput, init);
@@ -709,6 +968,564 @@ export function installSplashWatchdog(
   };
 }
 
+const CREST_MENU_STYLES = `
+/* ── O.L.I.V. Top-Left Phoenix Crest Quick-Action Menu ── */
+#oliv-crest-menu-trigger {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  margin-left: 2px;
+  padding: 0;
+  border-radius: 999px;
+  border: 1px solid rgba(0, 229, 255, 0.34);
+  background: rgba(8, 12, 20, 0.88);
+  color: var(--oliv-cyan, #00E5FF);
+  font: 700 10px/1 var(--font-mono, ui-monospace, monospace);
+  cursor: pointer;
+  flex-shrink: 0;
+  vertical-align: middle;
+}
+
+#oliv-crest-menu-trigger:hover,
+#oliv-crest-menu-trigger:focus-visible {
+  border-color: var(--oliv-gold, #D4AF37);
+  color: var(--oliv-gold, #D4AF37);
+  outline: none;
+}
+
+#oliv-crest-menu {
+  position: fixed;
+  top: max(62px, calc(env(safe-area-inset-top, 0px) + 56px));
+  left: 12px;
+  z-index: 1380;
+  width: min(296px, calc(100vw - 24px));
+  padding: 8px;
+  border-radius: 12px;
+  border: 1px solid rgba(0, 229, 255, 0.38);
+  background: rgba(8, 12, 20, 0.96);
+  color: #e8f1f8;
+  box-shadow: 0 18px 44px rgba(0, 0, 0, 0.72), 0 0 24px rgba(0, 229, 255, 0.12);
+  backdrop-filter: blur(18px);
+  -webkit-backdrop-filter: blur(18px);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-family: var(--font-mono, ui-monospace, monospace);
+}
+
+#oliv-crest-menu[hidden] {
+  display: none !important;
+}
+
+#oliv-crest-menu .oliv-menu-kicker {
+  font-size: 9.5px;
+  letter-spacing: 0.16em;
+  color: var(--oliv-gold, #D4AF37);
+  padding: 4px 8px 6px;
+  border-bottom: 1px solid rgba(0, 229, 255, 0.16);
+  margin-bottom: 2px;
+}
+
+#oliv-crest-menu .oliv-menu-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  width: 100%;
+  padding: 8px 10px;
+  border: 1px solid transparent;
+  border-radius: 8px;
+  background: rgba(16, 26, 40, 0.6);
+  color: #e2f1f8;
+  font: 500 11px/1.3 var(--font-mono, ui-monospace, monospace);
+  text-align: left;
+  cursor: pointer;
+}
+
+#oliv-crest-menu .oliv-menu-item:hover,
+#oliv-crest-menu .oliv-menu-item:focus-visible {
+  border-color: rgba(0, 229, 255, 0.5);
+  background: rgba(0, 229, 255, 0.12);
+  color: #ffffff;
+  outline: none;
+}
+
+#oliv-crest-menu .oliv-menu-badge {
+  font-size: 9.5px;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(0, 229, 255, 0.4);
+  color: var(--oliv-cyan, #00E5FF);
+  flex-shrink: 0;
+}
+
+#oliv-crest-menu .oliv-menu-badge[data-active='true'] {
+  border-color: var(--oliv-gold, #D4AF37);
+  color: var(--oliv-gold, #D4AF37);
+}
+`;
+
+function flyViewerToGeodetic(
+  viewer,
+  geoBridge,
+  { lat, lon, heightM },
+  duration = 1.6,
+) {
+  if (!viewer?.camera?.flyTo) return false;
+  const destination = geodeticToCartesian3(lon, lat, heightM, geoBridge);
+  viewer.camera.flyTo({ destination, duration });
+  return true;
+}
+
+function readViewerGeodeticView(viewer, geoBridge) {
+  const carto = viewer?.camera?.positionCartographic;
+  if (!carto) return null;
+  const toDeg =
+    typeof geoBridge?.toDegrees === 'function'
+      ? geoBridge.toDegrees
+      : (rad) => (rad * 180) / Math.PI;
+  const lat = Number.isFinite(carto.latitude) ? toDeg(carto.latitude) : null;
+  const lon = Number.isFinite(carto.longitude) ? toDeg(carto.longitude) : null;
+  const heightM = Number.isFinite(carto.height) ? carto.height : 10_000;
+  if (lat === null || lon === null) return null;
+  return {
+    lat: Number(lat.toFixed(6)),
+    lon: Number(lon.toFixed(6)),
+    heightM: Math.max(150, Math.round(heightM)),
+  };
+}
+
+/**
+ * Attach a compact privacy-safe quick-action menu to the top-left O.L.I.V.
+ * Phoenix HUD crest (long-press, right-click, or compact chevron trigger)
+ * preserving normal short-tap behavior.
+ */
+export function installCrestQuickMenu(
+  targetWindow = globalThis,
+  {
+    getViewer = () => targetWindow.__OLIV_ACTIVE_VIEWER__ || null,
+    getGeoBridge = () => targetWindow.__OLIV_GLOBE_GEO__ || null,
+    vault = null,
+    hibernateGuard = null,
+    longPressMs = 500,
+  } = {},
+) {
+  const doc = targetWindow?.document;
+  if (!targetWindow || !doc) {
+    return {
+      open: () => {},
+      close: () => {},
+      toggle: () => {},
+      sync: () => {},
+      setCurrentViewAsCustomHome: async () => null,
+      jumpToCustomHome: async () => false,
+      disconnect: () => {},
+    };
+  }
+  if (targetWindow[CREST_MENU_SYMBOL]) {
+    return targetWindow[CREST_MENU_SYMBOL];
+  }
+
+  let disposed = false;
+  let isOpen = false;
+  let pressTimer = null;
+  let suppressNextLogoClick = false;
+  let boundLogo = null;
+
+  const scheduleTimer =
+    typeof targetWindow.setTimeout === 'function'
+      ? targetWindow.setTimeout.bind(targetWindow)
+      : setTimeout;
+  const cancelTimer =
+    typeof targetWindow.clearTimeout === 'function'
+      ? targetWindow.clearTimeout.bind(targetWindow)
+      : clearTimeout;
+
+  const getVault = () => vault || targetWindow.olivVault || null;
+  const getHibernate = () =>
+    hibernateGuard || targetWindow.olivHibernate || null;
+
+  const ensureStyles = () => {
+    if (!doc.head || doc.getElementById('oliv-crest-menu-styles')) return;
+    const style = doc.createElement('style');
+    style.id = 'oliv-crest-menu-styles';
+    style.textContent = CREST_MENU_STYLES;
+    doc.head.appendChild(style);
+  };
+
+  const flyToPreset = (preset, label) => {
+    const ok = flyViewerToGeodetic(getViewer(), getGeoBridge(), preset);
+    // i18n-ignore: O.L.I.V. crest menu toast
+    showOlivHudToast(doc, ok ? `FLYING TO ${label}` : `${label} SELECTED`, {
+      durationMs: 2400,
+      tone: 'cyan',
+    });
+    return ok;
+  };
+
+  const setCurrentViewAsCustomHome = async () => {
+    const view = readViewerGeodeticView(getViewer(), getGeoBridge());
+    if (!view) {
+      // i18n-ignore: O.L.I.V. custom home toast
+      showOlivHudToast(doc, 'CAMERA VIEW NOT READY YET', {
+        durationMs: 2400,
+        tone: 'gold',
+      });
+      return null;
+    }
+    const v = getVault();
+    if (v?.setPreference) {
+      await v.setPreference(CUSTOM_HOME_PREF_ID, view);
+    }
+    // i18n-ignore: O.L.I.V. custom home saved toast
+    showOlivHudToast(doc, 'CUSTOM HOME SAVED TO LOCAL VAULT', {
+      durationMs: 2600,
+      tone: 'gold',
+    });
+    return view;
+  };
+
+  const jumpToCustomHome = async () => {
+    const v = getVault();
+    const saved = v?.getPreference
+      ? await v.getPreference(CUSTOM_HOME_PREF_ID, null)
+      : null;
+    if (!saved || !Number.isFinite(saved.lat) || !Number.isFinite(saved.lon)) {
+      // i18n-ignore: O.L.I.V. custom home missing toast
+      showOlivHudToast(doc, 'NO CUSTOM HOME SAVED YET', {
+        durationMs: 2600,
+        tone: 'gold',
+      });
+      return false;
+    }
+    return flyToPreset(
+      {
+        lat: saved.lat,
+        lon: saved.lon,
+        heightM: Number.isFinite(saved.heightM) ? saved.heightM : 2_500,
+      },
+      'CUSTOM HOME',
+    );
+  };
+
+  const updateKeepAwakeBadge = () => {
+    const badge = doc.getElementById('oliv-menu-keep-awake-badge');
+    if (!badge) return;
+    const active = Boolean(getHibernate()?.isKeepAwake?.());
+    badge.setAttribute('data-active', String(active));
+    // i18n-ignore: O.L.I.V. keep awake state badge
+    badge.textContent = active ? 'ON' : 'OFF';
+  };
+
+  const ensureMenuDom = () => {
+    if (!doc.body) return null;
+    ensureStyles();
+    let menu = doc.getElementById('oliv-crest-menu');
+    if (menu) return menu;
+
+    menu = doc.createElement('div');
+    menu.id = 'oliv-crest-menu';
+    menu.setAttribute('role', 'menu');
+    // i18n-ignore: O.L.I.V. quick action menu
+    menu.setAttribute('aria-label', 'O.L.I.V. Quick Actions');
+    menu.hidden = true;
+
+    const kicker = doc.createElement('div');
+    kicker.className = 'oliv-menu-kicker';
+    // i18n-ignore: O.L.I.V. quick action menu kicker
+    kicker.textContent = 'O.L.I.V. SOVEREIGN COMMAND';
+    menu.appendChild(kicker);
+
+    const addItem = (id, label, onClick, badgeEl = null) => {
+      const btn = doc.createElement('button');
+      btn.id = id;
+      btn.type = 'button';
+      btn.className = 'oliv-menu-item';
+      btn.setAttribute('role', 'menuitem');
+      const text = doc.createElement('span');
+      text.textContent = label;
+      btn.appendChild(text);
+      if (badgeEl) btn.appendChild(badgeEl);
+      btn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        void onClick();
+      });
+      menu.appendChild(btn);
+      return btn;
+    };
+
+    // i18n-ignore: O.L.I.V. SA Regional preset
+    addItem(
+      'oliv-menu-sa-regional',
+      'Fly to SA Regional (Adelaide Plains)',
+      () => {
+        flyToPreset(SA_REGIONAL_PRESET, 'SA REGIONAL');
+        close();
+      },
+    );
+
+    // i18n-ignore: O.L.I.V. Mallala preset
+    addItem('oliv-menu-mallala', 'Fly to Mallala Overhead', () => {
+      flyToPreset(MALLALA_OVERHEAD_PRESET, 'MALLALA OVERHEAD');
+      close();
+    });
+
+    // i18n-ignore: O.L.I.V. Jump to Custom Home
+    addItem('oliv-menu-jump-home', 'Jump to Custom Home', async () => {
+      await jumpToCustomHome();
+      close();
+    });
+
+    // i18n-ignore: O.L.I.V. Set Current View as Custom Home
+    addItem(
+      'oliv-menu-set-home',
+      'Set Current View as Custom Home',
+      async () => {
+        await setCurrentViewAsCustomHome();
+        close();
+      },
+    );
+
+    const keepAwakeBadge = doc.createElement('span');
+    keepAwakeBadge.id = 'oliv-menu-keep-awake-badge';
+    keepAwakeBadge.className = 'oliv-menu-badge';
+    keepAwakeBadge.textContent = 'OFF'; // i18n-ignore: O.L.I.V. state badge
+    // i18n-ignore: O.L.I.V. 4K TV Keep-Awake toggle
+    addItem(
+      'oliv-menu-keep-awake',
+      '4K TV / Keep-Awake Mode',
+      async () => {
+        const hg = getHibernate();
+        const next = !hg?.isKeepAwake?.();
+        await hg?.setKeepAwake?.(next);
+        updateKeepAwakeBadge();
+        showOlivHudToast(
+          doc,
+          // i18n-ignore: O.L.I.V. keep awake toast
+          next ? '4K TV KEEP-AWAKE ENABLED' : 'AUTO-HIBERNATE ENABLED (3 MIN)',
+          { durationMs: 2400, tone: next ? 'gold' : 'cyan' },
+        );
+      },
+      keepAwakeBadge,
+    );
+
+    // i18n-ignore: O.L.I.V. Export Vault Backup
+    addItem(
+      'oliv-menu-export-vault',
+      'Export Vault Backup (.json)',
+      async () => {
+        const v = getVault();
+        if (v?.downloadBackupFile) {
+          await v.downloadBackupFile(targetWindow);
+          // i18n-ignore: O.L.I.V. vault export toast
+          showOlivHudToast(doc, 'VAULT BACKUP EXPORTED (.JSON)', {
+            durationMs: 2600,
+            tone: 'cyan',
+          });
+        }
+        close();
+      },
+    );
+
+    const fileInput = doc.createElement('input');
+    fileInput.id = 'oliv-menu-import-file';
+    fileInput.type = 'file';
+    fileInput.accept = '.json,application/json';
+    fileInput.hidden = true;
+    fileInput.addEventListener('change', async () => {
+      const file = fileInput.files?.[0];
+      fileInput.value = '';
+      if (!file) return;
+      try {
+        const text = await file.text();
+        const v = getVault();
+        await v?.importBackup?.(text, { merge: true });
+        // i18n-ignore: O.L.I.V. vault import toast
+        showOlivHudToast(doc, 'VAULT BACKUP IMPORTED', {
+          durationMs: 2800,
+          tone: 'gold',
+        });
+      } catch {
+        // i18n-ignore: O.L.I.V. vault import error toast
+        showOlivHudToast(doc, 'INVALID VAULT BACKUP JSON', {
+          durationMs: 3000,
+          tone: 'gold',
+        });
+      }
+      close();
+    });
+    menu.appendChild(fileInput);
+
+    // i18n-ignore: O.L.I.V. Import Vault Backup
+    addItem('oliv-menu-import-vault', 'Import Vault Backup (.json)', () => {
+      fileInput.click?.();
+    });
+
+    doc.body.appendChild(menu);
+    updateKeepAwakeBadge();
+    return menu;
+  };
+
+  const open = () => {
+    const menu = ensureMenuDom();
+    if (!menu) return;
+    isOpen = true;
+    menu.hidden = false;
+    updateKeepAwakeBadge();
+    const trigger = doc.getElementById('oliv-crest-menu-trigger');
+    trigger?.setAttribute?.('aria-expanded', 'true');
+  };
+
+  const close = () => {
+    isOpen = false;
+    const menu = doc.getElementById('oliv-crest-menu');
+    if (menu) menu.hidden = true;
+    const trigger = doc.getElementById('oliv-crest-menu-trigger');
+    trigger?.setAttribute?.('aria-expanded', 'false');
+  };
+
+  const toggle = () => {
+    if (isOpen) close();
+    else open();
+  };
+
+  const onDocumentPointerDown = (ev) => {
+    if (!isOpen) return;
+    const target = ev.target;
+    if (
+      target?.closest?.('#oliv-crest-menu') ||
+      target?.closest?.('#oliv-crest-menu-trigger')
+    ) {
+      return;
+    }
+    close();
+  };
+
+  const onKeyDown = (ev) => {
+    if (isOpen && ev.key === 'Escape') {
+      close();
+    }
+  };
+
+  const clearPress = () => {
+    if (pressTimer !== null) {
+      cancelTimer(pressTimer);
+      pressTimer = null;
+    }
+  };
+
+  const onLogoPointerDown = () => {
+    clearPress();
+    suppressNextLogoClick = false;
+    pressTimer = scheduleTimer(() => {
+      pressTimer = null;
+      suppressNextLogoClick = true;
+      toggle();
+    }, longPressMs);
+  };
+
+  const onLogoContextMenu = (ev) => {
+    ev.preventDefault();
+    toggle();
+  };
+
+  const onLogoClickCapture = (ev) => {
+    if (suppressNextLogoClick) {
+      suppressNextLogoClick = false;
+      ev.preventDefault();
+      ev.stopImmediatePropagation?.();
+      ev.stopPropagation();
+    }
+  };
+
+  const sync = () => {
+    if (disposed || !doc.body) return;
+    ensureStyles();
+    const logoBtn = doc.querySelector?.('#title-bar .title-logo');
+    if (logoBtn && logoBtn !== boundLogo) {
+      if (boundLogo) {
+        boundLogo.removeEventListener('pointerdown', onLogoPointerDown);
+        boundLogo.removeEventListener('pointerup', clearPress);
+        boundLogo.removeEventListener('pointerleave', clearPress);
+        boundLogo.removeEventListener('pointercancel', clearPress);
+        boundLogo.removeEventListener('contextmenu', onLogoContextMenu);
+        boundLogo.removeEventListener('click', onLogoClickCapture, true);
+      }
+      boundLogo = logoBtn;
+      logoBtn.addEventListener('pointerdown', onLogoPointerDown);
+      logoBtn.addEventListener('pointerup', clearPress);
+      logoBtn.addEventListener('pointerleave', clearPress);
+      logoBtn.addEventListener('pointercancel', clearPress);
+      logoBtn.addEventListener('contextmenu', onLogoContextMenu);
+      logoBtn.addEventListener('click', onLogoClickCapture, true);
+    }
+
+    if (logoBtn && !doc.getElementById('oliv-crest-menu-trigger')) {
+      const trigger = doc.createElement('button');
+      trigger.id = 'oliv-crest-menu-trigger';
+      trigger.type = 'button';
+      trigger.setAttribute('aria-haspopup', 'menu');
+      trigger.setAttribute('aria-expanded', 'false');
+      trigger.setAttribute('aria-controls', 'oliv-crest-menu');
+      trigger.setAttribute(
+        'aria-label',
+        // i18n-ignore: O.L.I.V. quick menu button label
+        'O.L.I.V. quick navigation and vault menu',
+      );
+      // i18n-ignore: O.L.I.V. quick menu caret
+      trigger.textContent = '▾';
+      trigger.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        toggle();
+      });
+      logoBtn.insertAdjacentElement('afterend', trigger);
+    }
+  };
+
+  doc.addEventListener?.('pointerdown', onDocumentPointerDown);
+  targetWindow.addEventListener?.('keydown', onKeyDown);
+  if (doc.readyState === 'loading') {
+    doc.addEventListener?.('DOMContentLoaded', sync, { once: true });
+  } else {
+    sync();
+  }
+
+  const controller = {
+    open,
+    close,
+    toggle,
+    sync,
+    setCurrentViewAsCustomHome,
+    jumpToCustomHome,
+    disconnect() {
+      if (disposed) return;
+      disposed = true;
+      clearPress();
+      doc.removeEventListener?.('pointerdown', onDocumentPointerDown);
+      targetWindow.removeEventListener?.('keydown', onKeyDown);
+      if (boundLogo) {
+        boundLogo.removeEventListener('pointerdown', onLogoPointerDown);
+        boundLogo.removeEventListener('pointerup', clearPress);
+        boundLogo.removeEventListener('pointerleave', clearPress);
+        boundLogo.removeEventListener('pointercancel', clearPress);
+        boundLogo.removeEventListener('contextmenu', onLogoContextMenu);
+        boundLogo.removeEventListener('click', onLogoClickCapture, true);
+        boundLogo = null;
+      }
+      doc.getElementById('oliv-crest-menu')?.remove?.();
+      doc.getElementById('oliv-crest-menu-trigger')?.remove?.();
+      delete targetWindow[CREST_MENU_SYMBOL];
+    },
+  };
+
+  targetWindow[CREST_MENU_SYMBOL] = controller;
+  return controller;
+}
+
 /**
  * Boot O.L.I.V. client runtime guards and DOM observer.
  */
@@ -716,6 +1533,7 @@ export function bootOliv(targetWindow = globalThis) {
   if (!targetWindow || targetWindow[BOOT_SYMBOL]) return null;
   targetWindow[BOOT_SYMBOL] = true;
 
+  const vault = installSovereignVault(targetWindow);
   installOlivFetchGuard(targetWindow);
   hydrateRuntimeConfig(targetWindow);
   void seedGeminiDefaultProvider(targetWindow);
@@ -724,9 +1542,38 @@ export function bootOliv(targetWindow = globalThis) {
   const doc = targetWindow.document;
   if (!doc) return { disconnect() {} };
 
+  const hibernateGuard = installHibernateGuard(targetWindow, { vault });
   const watchdog = installSplashWatchdog(targetWindow);
   const mobileUx = installOlivMobileUx(targetWindow);
   const brandMotion = installOlivBrandMotion(targetWindow);
+
+  // Chain the global viewer capture hook so myLocation & crestQuickMenu always
+  // see the mounted 3D viewer and plain geo helper adapter cleanly.
+  const prevViewerHook = targetWindow.__OLIV_ON_CESIUM_VIEWER__;
+  targetWindow.__OLIV_ON_CESIUM_VIEWER__ = (viewer, geoBridge) => {
+    if (viewer) {
+      targetWindow.__OLIV_ACTIVE_VIEWER__ = viewer;
+    }
+    if (geoBridge && typeof geoBridge === 'object') {
+      targetWindow.__OLIV_GLOBE_GEO__ = geoBridge;
+    }
+    if (typeof prevViewerHook === 'function') {
+      prevViewerHook(viewer, geoBridge);
+    }
+  };
+  if (globalThis !== targetWindow) {
+    globalThis.__OLIV_ON_CESIUM_VIEWER__ =
+      targetWindow.__OLIV_ON_CESIUM_VIEWER__;
+  }
+
+  const myLocation = installMyLocationBeacon(targetWindow, {
+    vault,
+    hibernateGuard,
+  });
+  const crestQuickMenu = installCrestQuickMenu(targetWindow, {
+    vault,
+    hibernateGuard,
+  });
 
   let observer = null;
   let scheduled = false;
@@ -735,6 +1582,7 @@ export function bootOliv(targetWindow = globalThis) {
     rebrandDomTree(doc);
     syncCloudRunKeySetupNote(doc);
     brandMotion?.sync?.();
+    crestQuickMenu?.sync?.();
   };
   const scheduleBrand = () => {
     if (scheduled) return;
@@ -769,11 +1617,18 @@ export function bootOliv(targetWindow = globalThis) {
   }
 
   return {
+    vault,
+    hibernateGuard,
+    myLocation,
+    crestQuickMenu,
     disconnect() {
       observer?.disconnect();
+      crestQuickMenu?.disconnect();
+      myLocation?.disconnect();
       watchdog?.disconnect();
       mobileUx?.disconnect();
       brandMotion?.disconnect();
+      hibernateGuard?.disconnect();
     },
   };
 }

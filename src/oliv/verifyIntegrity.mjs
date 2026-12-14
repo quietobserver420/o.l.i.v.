@@ -37,6 +37,10 @@ export const REQUIRED_SOVEREIGN_FILES = Object.freeze([
   'src/oliv/brandMotion.js',
   'src/oliv/boot.js',
   'src/oliv/mobileUx.js',
+  'src/oliv/hibernateGuard.mjs',
+  'src/oliv/myLocation.mjs',
+  'src/oliv/storageVault.mjs',
+  'src/oliv/timeUtils.mjs',
   'server/oliv/viteConfig.mjs',
   'server/oliv/cloudAuthGate.mjs',
   'server/oliv/cloudrunServer.mjs',
@@ -46,6 +50,7 @@ export const REQUIRED_SOVEREIGN_FILES = Object.freeze([
   'server/oliv/resilientProxies.mjs',
   'server/oliv/runtimeKeyBridge.mjs',
   'server/oliv/upstashCache.mjs',
+  'server/oliv/timeUtils.mjs',
   'public/oliv/manifest.webmanifest',
   'public/oliv/brand/oliv-crest-hud.svg',
   'public/oliv/brand/favicon-v33.svg',
@@ -167,6 +172,9 @@ export function verifySovereignWiring(files = {}) {
   const cloudAuthGate = String(files['server/oliv/cloudAuthGate.mjs'] || '');
   if (
     !cloudAuthGate.includes('timingSafeEqual') ||
+    !cloudAuthGate.includes('hkdfSync') ||
+    !cloudAuthGate.includes('oliv-omni-v33-salt') ||
+    !cloudAuthGate.includes('AUTH_LOCKOUT_WINDOW_SECONDS') ||
     !cloudAuthGate.includes('/healthz') ||
     !cloudAuthGate.includes('/oliv-auth') ||
     !cloudAuthGate.includes('OLIV_ACCESS_KEY') ||
@@ -175,10 +183,22 @@ export function verifySovereignWiring(files = {}) {
     !cloudAuthGate.includes('crest-hero-v33.png')
   ) {
     errors.push(
-      'server/oliv/cloudAuthGate.mjs must enforce timingSafeEqual OLIV_ACCESS_KEY auth, WebSocket upgrade auth, Phoenix crest login gate, public PWA/brand whitelist, /oliv-auth, and /healthz',
+      'server/oliv/cloudAuthGate.mjs must enforce HKDF cookie signing, timingSafeEqual OLIV_ACCESS_KEY auth, 429 brute-force lockout, WebSocket upgrade auth, Phoenix crest login gate, public PWA/brand whitelist, /oliv-auth, and /healthz',
     );
   } else {
     checks.push('wiring:server/oliv/cloudAuthGate.mjs');
+  }
+
+  const upstashCache = String(files['server/oliv/upstashCache.mjs'] || '');
+  if (
+    !upstashCache.includes('oliv:cache:') ||
+    !upstashCache.includes('oliv:ratelimit:')
+  ) {
+    errors.push(
+      'server/oliv/upstashCache.mjs must namespace cache keys under oliv:cache: and rate-limit keys under oliv:ratelimit:',
+    );
+  } else {
+    checks.push('wiring:server/oliv/upstashCache.mjs');
   }
 
   const openWaters = String(files['server/oliv/openWatersAis.mjs'] || '');
@@ -216,8 +236,15 @@ export function verifySovereignWiring(files = {}) {
     errors.push(
       'src/oliv/boot.js must not reference deprecated airplanes.live (403 feeders-only)',
     );
-  } else if (!bootJs.includes('installOlivBrandMotion')) {
-    errors.push('src/oliv/boot.js must wire installOlivBrandMotion');
+  } else if (
+    !bootJs.includes('installOlivBrandMotion') ||
+    !bootJs.includes('installHibernateGuard') ||
+    !bootJs.includes('installMyLocationBeacon') ||
+    !bootJs.includes('installSovereignVault')
+  ) {
+    errors.push(
+      'src/oliv/boot.js must wire installOlivBrandMotion, installHibernateGuard, installMyLocationBeacon, and installSovereignVault',
+    );
   } else {
     checks.push('wiring:src/oliv/boot.js');
   }

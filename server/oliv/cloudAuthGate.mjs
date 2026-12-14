@@ -20,7 +20,13 @@
  *    SameSite=Lax` cookie signed with `OLIV_ACCESS_KEY`.
  */
 
-import { createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
+import {
+  createHash,
+  createHmac,
+  hkdfSync,
+  randomBytes,
+  timingSafeEqual,
+} from 'node:crypto';
 import {
   cloudRunOptionsFromEnv,
   codespacesOptionsFromEnv,
@@ -31,10 +37,15 @@ import {
   CLOUD_RUN_AUTH_SYMBOL,
   isCloudRunHost,
 } from '../../src/localRequestGate.mjs';
+import { createUpstashRateLimiter } from './upstashCache.mjs';
 
 export const OLIV_SESSION_COOKIE_NAME = 'oliv_session';
 export const OLIV_SESSION_MAX_AGE_SECONDS = 7_776_000; // 90 days
 export const OLIV_CLOUD_AUTH_VERIFIED = CLOUD_RUN_AUTH_SYMBOL;
+export const OLIV_SESSION_HKDF_SALT = 'oliv-omni-v33-salt';
+export const OLIV_SESSION_HKDF_INFO = 'oliv-session-hmac';
+export const AUTH_MAX_FAILED_ATTEMPTS = 5;
+export const AUTH_LOCKOUT_WINDOW_SECONDS = 900; // 15 minutes
 
 const SESSION_TOKEN_PATTERN =
   /^v1\.(\d{10,13})\.([a-f0-9]{16,64})\.([a-f0-9]{64})$/;
@@ -116,24 +127,35 @@ export function isAuthGateEnabled(env = process.env) {
 }
 
 /**
- * Constant-time passcode verification via fixed-size HMAC-SHA256 digests and
+ * Deterministically derive the 32-byte HMAC session signing key from
+ * `OLIV_ACCESS_KEY` via HKDF-SHA256 so Cloud Run scale-to-zero container
+ * restarts never invalidate active 90-day cookies.
+ */
+export function deriveSessionHmacKey(accessKey) {
+  const key = String(accessKey || '').trim();
+  if (!key) {
+    throw new Error('Cannot derive session HMAC key without OLIV_ACCESS_KEY');
+  }
+  return Buffer.from(
+    hkdfSync('sha256', key, OLIV_SESSION_HKDF_SALT, OLIV_SESSION_HKDF_INFO, 32),
+  );
+}
+
+/**
+ * Constant-time passcode verification over fixed-size SHA-256 digests via
  * `crypto.timingSafeEqual` so passcode length never leaks through timing.
  */
 export function verifyPasscodeTimingSafe(candidate, expectedKey) {
   const actual = String(candidate ?? '');
   const expected = String(expectedKey ?? '').trim();
   if (!actual || !expected) return false;
-  const actualDigest = createHmac('sha256', 'oliv-passcode-compare-v1')
-    .update(actual)
-    .digest();
-  const expectedDigest = createHmac('sha256', 'oliv-passcode-compare-v1')
-    .update(expected)
-    .digest();
+  const actualDigest = createHash('sha256').update(actual, 'utf8').digest();
+  const expectedDigest = createHash('sha256').update(expected, 'utf8').digest();
   return timingSafeEqual(actualDigest, expectedDigest);
 }
 
 /**
- * Create a stateless HMAC-SHA256 signed session token valid for 90 days.
+ * Create a stateless HKDF-derived HMAC-SHA256 signed session token valid for 90 days.
  */
 export function createSessionToken(
   accessKey,
@@ -143,21 +165,18 @@ export function createSessionToken(
     nonce,
   } = {},
 ) {
-  const key = String(accessKey || '').trim();
-  if (!key) {
-    throw new Error('Cannot create session token without OLIV_ACCESS_KEY');
-  }
+  const hmacKey = deriveSessionHmacKey(accessKey);
   const expiresAt = Math.floor(nowSec) + Math.floor(maxAgeSec);
   const nonceHex = nonce || randomBytes(16).toString('hex');
   const payload = `v1.${expiresAt}.${nonceHex}`;
-  const sigHex = createHmac('sha256', key)
+  const sigHex = createHmac('sha256', hmacKey)
     .update(`oliv-session:${payload}`)
     .digest('hex');
   return `${payload}.${sigHex}`;
 }
 
 /**
- * Verify an HMAC-SHA256 signed session token using `crypto.timingSafeEqual`.
+ * Verify an HKDF-derived HMAC-SHA256 signed session token using `crypto.timingSafeEqual`.
  */
 export function verifySessionToken(
   token,
@@ -170,8 +189,9 @@ export function verifySessionToken(
   if (!match) return false;
   const expiresAt = Number(match[1]);
   if (!Number.isFinite(expiresAt) || expiresAt <= nowSec) return false;
+  const hmacKey = deriveSessionHmacKey(key);
   const payload = `v1.${match[1]}.${match[2]}`;
-  const expected = createHmac('sha256', key)
+  const expected = createHmac('sha256', hmacKey)
     .update(`oliv-session:${payload}`)
     .digest();
   const provided = Buffer.from(match[3], 'hex');
@@ -591,14 +611,142 @@ function prefersJson(req) {
 }
 
 /**
+ * Extract normalized client IP for auth brute-force rate limiting (prefers
+ * Cloud Run's leftmost `X-Forwarded-For` entry, falls back to socket peer).
+ */
+export function extractAuthClientIp(req) {
+  const xff = String(req?.headers?.['x-forwarded-for'] || '').trim();
+  const raw = xff
+    ? xff.split(',', 1)[0].trim()
+    : String(req?.socket?.remoteAddress || 'unknown').trim();
+  return raw.replace(/^::ffff:/i, '') || 'unknown';
+}
+
+/**
+ * Create a dual-backed IP brute-force limiter (`5` failed attempts per
+ * `15 minutes` -> `HTTP 429` with `Retry-After: 900`). Uses Upstash Redis
+ * `oliv:ratelimit:*` TTL keys when configured and a bounded in-memory Map
+ * fallback (evicting expired / oldest entries) otherwise.
+ */
+export function createAuthBruteForceLimiter({
+  env = () => process.env,
+  fetchImpl = (...args) => globalThis.fetch(...args),
+  now = () => Date.now(),
+  maxAttempts = AUTH_MAX_FAILED_ATTEMPTS,
+  windowSeconds = AUTH_LOCKOUT_WINDOW_SECONDS,
+  maxMemoryEntries = 2048,
+  upstashLimiter = null,
+} = {}) {
+  const redis = upstashLimiter || createUpstashRateLimiter({ env, fetchImpl });
+  const memoryStore = new Map();
+  const windowMs = windowSeconds * 1000;
+
+  const ipHashKey = (ip) => {
+    const digest = createHash('sha256')
+      .update(`oliv-auth-ip:${String(ip || 'unknown')}`)
+      .digest('hex')
+      .slice(0, 24);
+    return `auth:${digest}`;
+  };
+
+  const pruneMemory = (ts) => {
+    for (const [k, entry] of memoryStore.entries()) {
+      if (entry.expiresAt <= ts) {
+        memoryStore.delete(k);
+      }
+    }
+    while (memoryStore.size > maxMemoryEntries) {
+      memoryStore.delete(memoryStore.keys().next().value);
+    }
+  };
+
+  const readMemoryCount = (key, ts) => {
+    const entry = memoryStore.get(key);
+    if (!entry) return 0;
+    if (entry.expiresAt <= ts) {
+      memoryStore.delete(key);
+      return 0;
+    }
+    return entry.count;
+  };
+
+  return {
+    maxAttempts,
+    windowSeconds,
+
+    async isLockedOut(ip) {
+      const key = ipHashKey(ip);
+      const ts = now();
+      if (redis.isEnabled()) {
+        const remote = await redis.getCount(key);
+        if (remote !== null) {
+          return remote >= maxAttempts;
+        }
+      }
+      return readMemoryCount(key, ts) >= maxAttempts;
+    },
+
+    async recordFailure(ip) {
+      const key = ipHashKey(ip);
+      const ts = now();
+      pruneMemory(ts);
+
+      let memCount = readMemoryCount(key, ts);
+      const prev = memoryStore.get(key);
+      const expiresAt =
+        prev && prev.expiresAt > ts ? prev.expiresAt : ts + windowMs;
+      memCount += 1;
+      memoryStore.delete(key);
+      memoryStore.set(key, { count: memCount, expiresAt });
+
+      if (redis.isEnabled()) {
+        const remoteCount = await redis.increment(key, windowSeconds);
+        if (remoteCount !== null) {
+          return {
+            count: remoteCount,
+            lockedOut: remoteCount >= maxAttempts,
+            retryAfter: windowSeconds,
+            backend: 'upstash',
+          };
+        }
+      }
+      return {
+        count: memCount,
+        lockedOut: memCount >= maxAttempts,
+        retryAfter: windowSeconds,
+        backend: 'memory',
+      };
+    },
+
+    async reset(ip) {
+      const key = ipHashKey(ip);
+      memoryStore.delete(key);
+      if (redis.isEnabled()) {
+        await redis.reset(key);
+      }
+    },
+  };
+}
+
+/**
  * Create the fail-closed Cloud Run authentication gate + `/healthz` middleware.
  *
- * @param {{ env?: () => Record<string, string | undefined>, now?: () => number }} [options]
+ * @param {{
+ *   env?: () => Record<string, string | undefined>,
+ *   now?: () => number,
+ *   fetchImpl?: typeof fetch,
+ *   authRateLimiter?: ReturnType<typeof createAuthBruteForceLimiter>,
+ * }} [options]
  */
 export function createCloudAuthGateMiddleware({
   env = () => process.env,
   now = () => Date.now(),
+  fetchImpl = (...args) => globalThis.fetch(...args),
+  authRateLimiter = null,
 } = {}) {
+  const bruteForceLimiter =
+    authRateLimiter || createAuthBruteForceLimiter({ env, fetchImpl, now });
+
   return async (req, res, next) => {
     const currentEnv = env();
     const pathname = String(req.url || '/').split(/[?#]/, 1)[0];
@@ -706,6 +854,40 @@ export function createCloudAuthGateMiddleware({
         return;
       }
 
+      const clientIp = extractAuthClientIp(req);
+      const sendLockedOut = () => {
+        const retryAfter = String(
+          bruteForceLimiter.windowSeconds || AUTH_LOCKOUT_WINDOW_SECONDS,
+        );
+        if (prefersJson(req)) {
+          sendJson(
+            res,
+            429,
+            {
+              ok: false,
+              error: 'Too many failed access key attempts. Try again later.',
+              retryAfter: Number(retryAfter),
+            },
+            { 'Retry-After': retryAfter },
+          );
+          return;
+        }
+        sendHtml(
+          res,
+          429,
+          renderPasscodeLoginPage({
+            errorMessage:
+              'Too many failed attempts. Access locked for 15 minutes.',
+          }),
+          { 'Retry-After': retryAfter },
+        );
+      };
+
+      if (await bruteForceLimiter.isLockedOut(clientIp)) {
+        sendLockedOut();
+        return;
+      }
+
       let rawBody = '';
       try {
         rawBody = await readAuthBody(req);
@@ -720,6 +902,11 @@ export function createCloudAuthGateMiddleware({
         req.headers?.['content-type'],
       );
       if (!verifyPasscodeTimingSafe(candidate, accessKey)) {
+        const outcome = await bruteForceLimiter.recordFailure(clientIp);
+        if (outcome.lockedOut) {
+          sendLockedOut();
+          return;
+        }
         if (prefersJson(req)) {
           sendJson(res, 401, { ok: false, error: 'Invalid access key' });
           return;
@@ -733,6 +920,8 @@ export function createCloudAuthGateMiddleware({
         );
         return;
       }
+
+      await bruteForceLimiter.reset(clientIp);
 
       const nowSec = Math.floor(now() / 1000);
       const token = createSessionToken(accessKey, { nowSec });
