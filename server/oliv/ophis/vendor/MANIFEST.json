@@ -1,0 +1,122 @@
+{
+  "source_archive": "Ophis_v12_Slim.zip",
+  "src": {
+    "ophis_config.js": {
+      "file": "ophis_config.js.v12",
+      "bytes": 20686,
+      "sha256": "21e90785c774c8d52c6b57e525b333f3ee556ff325239d58ad63087a531c8a43"
+    },
+    "ophis_logging.js": {
+      "file": "ophis_logging.js.v12",
+      "bytes": 1926,
+      "sha256": "6f371b9cf2673b89bf288c973c9294e761b31364cc181e31feedfc0b2fda456a"
+    },
+    "ophis_utils.js": {
+      "file": "ophis_utils.js.v12",
+      "bytes": 34923,
+      "sha256": "2bb92aa804976321dbb94948f64e3beb253fd715daff7f7aba08f01bf7c06713"
+    },
+    "ophis_dependencies.js": {
+      "file": "ophis_dependencies.js.v12",
+      "bytes": 10567,
+      "sha256": "7c7e8a72b49616e67aa6b8bd98f4be05b3fcb635e1d9cf4ac3f5827aa970b8d7"
+    },
+    "ophis_model__params.js": {
+      "file": "ophis_model__params.js.v12",
+      "bytes": 6642,
+      "sha256": "e0d1165bdc5f5a445bb44225b3addaf55b9982e06329be09ce9b0c8c96fe489b"
+    },
+    "ophis_model__validation.js": {
+      "file": "ophis_model__validation.js.v12",
+      "bytes": 48431,
+      "sha256": "657fa60f17a631fa7c07547c134b1fea0c3ef89c533e2d208495e734031e4881"
+    },
+    "ophis_model__operations.js": {
+      "file": "ophis_model__operations.js.v12",
+      "bytes": 24214,
+      "sha256": "a02a4dea823707f7c4e3ef4caf2ecefea7dae3de0bb8c420a5767d24f2d772b1"
+    },
+    "ophis_model__sorting.js": {
+      "file": "ophis_model__sorting.js.v12",
+      "bytes": 14895,
+      "sha256": "4dd49250ceef809ff3e888368feff33a5f88088384500554a0ffd6d3add22439"
+    },
+    "ophis_model__persistence.js": {
+      "file": "ophis_model__persistence.js.v12",
+      "bytes": 13212,
+      "sha256": "d8a2fdf4b2c69d9882666f6defeaeb475936516c319532a9a332063e0043750f"
+    },
+    "ophis_view__strings.js": {
+      "file": "ophis_view__strings.js.v12",
+      "bytes": 11595,
+      "sha256": "1a537cc257abf7655cac347a3062fb79c792cc0e6a7f9760370f2e5be3a02e90"
+    },
+    "ophis_unit_tests.js": {
+      "file": "ophis_unit_tests.js.v12",
+      "bytes": 4205,
+      "sha256": "5a56347789a934a9707a4095578013bce92e74b016c3eba047251ecb98257c4e"
+    }
+  },
+  "lib": {
+    "math.js": {
+      "file": "lib/math.js.v12",
+      "bytes": 692337,
+      "sha256": "a81aab6b057fd2d35208812418ff93fd137ed16a4e09eb3be03b28190c957ce9"
+    },
+    "moment-with-locales.min.js": {
+      "file": "lib/moment-with-locales.min.js.v12",
+      "bytes": 368968,
+      "sha256": "9f5d9bbdd8b9580cdea0e3f4d2741a008016fa7b0195aa36175a5a223c2a7cd1"
+    },
+    "moment-timezone-with-data.js": {
+      "file": "lib/moment-timezone-with-data.js.v12",
+      "bytes": 793664,
+      "sha256": "4f55e343ec89bdc1926370e27bf5dac13e4a9aa1cb7bd94b05493db2d60d781c"
+    },
+    "lunarphase-js.js": {
+      "file": "lib/lunarphase-js.js.v12",
+      "bytes": 3082,
+      "sha256": "52f6d0bea74a8d75a8e1d0e5e4b96c8482187980b8f7067aac7c2d3b892a7eb4"
+    },
+    "luxon.min.js": {
+      "file": "lib/luxon.min.js.v12",
+      "bytes": 80367,
+      "sha256": "500febe4e8b7a4d198809967999baa5e479761044bab21f1146ac5b940d95170"
+    },
+    "astronomy.browser.min.js": {
+      "file": "lib/astronomy.browser.min.js.v12",
+      "bytes": 116496,
+      "sha256": "3884c4b88947c533ed9d5a8a818f655e55c644f46017c2c27cea7091be6f67e1"
+    },
+    "meuusjs.1.0.3.min.js": {
+      "file": "lib/meuusjs.1.0.3.min.js.v12",
+      "bytes": 23205,
+      "sha256": "ea54dcd42601afac63dfd424671e6b343c0323ec7b3b1b9d73b10f26e1e7c9b7"
+    },
+    "meeus-easy.js": {
+      "file": "lib/meeus-easy.js.v12",
+      "bytes": 3759,
+      "sha256": "ee284efbabad777d7ef3166fe00ef0c021af44217f1fd29b521fdeab3f5cf77b"
+    },
+    "suncalc.js": {
+      "file": "lib/suncalc.js.v12",
+      "bytes": 9285,
+      "sha256": "582b7acbb1459ac56c51bf3a33443f056101767a8a263124ac16d26eb77233ac"
+    },
+    "tz_lookup_oss.js": {
+      "file": "lib/tz_lookup_oss.js.v12",
+      "bytes": 73439,
+      "sha256": "906852259d2157fa80d44eaa8c170ab731ae6497a0a0a066452b79a43125c8d4"
+    },
+    "lunar_eclipses_processed.js": {
+      "file": "lib/lunar_eclipses_processed.js.v12",
+      "bytes": 234101,
+      "sha256": "9f3b345f64d8a255fd59d4600ccb7d0033f13e0adb9bdb46ad658081dc76c7ff"
+    },
+    "solar_eclipses_processed.js": {
+      "file": "lib/solar_eclipses_processed.js.v12",
+      "bytes": 359281,
+      "sha256": "41b9f5784eda95bca9587b3fc39211bb5aa8d8cff288cb98c694261cca74eab3"
+    }
+  }
+}
