@@ -311,6 +311,7 @@ export function rewriteOsmTiles(code, id, options = {}) {
 export function buildOlivRenderBridgeSnippet() {
   return `(() => {
       const olivVaultWaypointIds = new Set();
+      const olivWaypointRecords = new Map();
       const olivOffsetDeg = (latDeg, lonDeg, bearingDeg, distMeters) => {
         const R = 6378137.0;
         const ad = distMeters / R;
@@ -339,6 +340,61 @@ export function buildOlivRenderBridgeSnippet() {
           ? base.withAlpha(alpha)
           : base;
       };
+      const olivEyeOffset = (z) =>
+        typeof Cesium.Cartesian3 === 'function'
+          ? new Cesium.Cartesian3(0, 0, z)
+          : { x: 0, y: 0, z };
+      const dispatchWaypointPicked = (waypoint, screenPosition) => {
+        if (!waypoint) return false;
+        try {
+          if (typeof globalThis.CustomEvent === 'function') {
+            globalThis.dispatchEvent?.(
+              new globalThis.CustomEvent('oliv:waypoint-picked', {
+                detail: {
+                  waypoint: { ...waypoint },
+                  screenPosition: screenPosition || null,
+                },
+              }),
+            );
+            return true;
+          }
+        } catch {
+          /* ignore event dispatch errors in headless runtimes */
+        }
+        return false;
+      };
+      let olivPickHandler = null;
+      try {
+        if (
+          typeof Cesium.ScreenSpaceEventHandler === 'function' &&
+          Cesium.ScreenSpaceEventType?.LEFT_CLICK !== undefined &&
+          viewer?.scene?.canvas &&
+          typeof viewer?.scene?.pick === 'function'
+        ) {
+          olivPickHandler = new Cesium.ScreenSpaceEventHandler(viewer.scene.canvas);
+          olivPickHandler.setInputAction((movement) => {
+            if (!movement?.position) return;
+            let picked = null;
+            try {
+              picked = viewer.scene.pick(movement.position);
+            } catch {
+              return;
+            }
+            const rawId = picked?.id?.id ?? picked?.id;
+            const entityId = typeof rawId === 'string' ? rawId : '';
+            if (!entityId) return;
+            const record = olivWaypointRecords.get(entityId);
+            if (record) {
+              dispatchWaypointPicked(record, {
+                x: Number(movement.position.x) || 0,
+                y: Number(movement.position.y) || 0,
+              });
+            }
+          }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
+        }
+      } catch {
+        olivPickHandler = null;
+      }
       const olivBridge = {
         isReady() {
           return Boolean(
@@ -407,6 +463,7 @@ export function buildOlivRenderBridgeSnippet() {
           visible = true,
         } = {}) {
           if (!olivBridge.isReady() || !viewer.entities) return false;
+          viewer.entities.removeById?.('oliv-user-gps-core');
           viewer.entities.removeById?.('oliv-user-gps-beacon');
           viewer.entities.removeById?.('oliv-user-gps-pulse');
           viewer.entities.removeById?.('oliv-user-gps-accuracy');
@@ -426,9 +483,9 @@ export function buildOlivRenderBridgeSnippet() {
             ellipse: {
               semiMajorAxis: radiusM,
               semiMinorAxis: radiusM,
-              material: olivCssColor('#00E5FF', 0.16),
+              material: olivCssColor('#00E5FF', 0.18),
               outline: true,
-              outlineColor: olivCssColor('#D4AF37', 0.86),
+              outlineColor: olivCssColor('#00E5FF', 0.85),
               outlineWidth: 2,
               heightReference: clamp,
               ...(Cesium.ClassificationType?.BOTH !== undefined
@@ -439,33 +496,56 @@ export function buildOlivRenderBridgeSnippet() {
           const pulseSize =
             typeof Cesium.CallbackProperty === 'function'
               ? new Cesium.CallbackProperty(
-                  () => 22 + 5 * Math.sin(((Date.now() % 1800) / 1800) * Math.PI * 2),
+                  () => 26 + 7 * Math.sin(((Date.now() % 1800) / 1800) * Math.PI * 2),
                   false,
                 )
-              : 24;
+              : 28;
           viewer.entities.add({
             id: 'oliv-user-gps-pulse',
-            name: 'O.L.I.V. GPS Pulse',
+            name: 'O.L.I.V. GPS Pulse Halo',
             position: pos,
             point: {
               pixelSize: pulseSize,
-              color: olivCssColor('#00E5FF', 0.24),
-              outlineColor: olivCssColor('#00E5FF', 0.88),
-              outlineWidth: 1.8,
+              color: olivCssColor('#00E5FF', 0.22),
+              outlineColor: olivCssColor('#00E5FF', 0.92),
+              outlineWidth: 2,
               heightReference: clamp,
+              eyeOffset: olivEyeOffset(-4),
               disableDepthTestDistance: depthOff,
             },
           });
+          const puckSize =
+            typeof Cesium.CallbackProperty === 'function'
+              ? new Cesium.CallbackProperty(
+                  () => 15 + 1.5 * Math.sin(((Date.now() % 1800) / 1800) * Math.PI * 2),
+                  false,
+                )
+              : 15;
           viewer.entities.add({
             id: 'oliv-user-gps-beacon',
             name: 'My Location (Local GPS)',
             position: pos,
             point: {
-              pixelSize: 12,
+              pixelSize: puckSize,
               color: olivCssColor('#00E5FF', 1),
-              outlineColor: olivCssColor('#D4AF37', 1),
-              outlineWidth: 3.5,
+              outlineColor: olivCssColor('#FFFFFF', 0.96),
+              outlineWidth: 2.5,
               heightReference: clamp,
+              eyeOffset: olivEyeOffset(-5),
+              disableDepthTestDistance: depthOff,
+            },
+          });
+          viewer.entities.add({
+            id: 'oliv-user-gps-core',
+            name: 'My Location Core',
+            position: pos,
+            point: {
+              pixelSize: 6,
+              color: olivCssColor('#FFFFFF', 1),
+              outlineColor: olivCssColor('#00E5FF', 0.85),
+              outlineWidth: 1,
+              heightReference: clamp,
+              eyeOffset: olivEyeOffset(-6),
               disableDepthTestDistance: depthOff,
             },
           });
@@ -500,24 +580,32 @@ export function buildOlivRenderBridgeSnippet() {
             viewer.entities.removeById?.(prevId);
           }
           olivVaultWaypointIds.clear();
+          olivWaypointRecords.clear();
           const clamp = Cesium.HeightReference.CLAMP_TO_GROUND;
           const depthOff = Number.POSITIVE_INFINITY;
           const list = Array.isArray(waypoints) ? waypoints : [];
           for (const wp of list) {
             if (!wp || !Number.isFinite(wp.lat) || !Number.isFinite(wp.lon)) continue;
-            const entityId = 'oliv-vault-wp-' + String(wp.id || \`\${wp.lat}_\${wp.lon}\`);
+            const rawKey = String(wp.id || \`\${wp.lat}_\${wp.lon}\`);
+            const entityId = rawKey.startsWith('oliv-waypoint-')
+              ? rawKey
+              : 'oliv-waypoint-' + rawKey;
+            const legacyId = 'oliv-vault-wp-' + rawKey;
             olivVaultWaypointIds.add(entityId);
+            olivWaypointRecords.set(entityId, { ...wp, entityId });
+            viewer.entities.removeById?.(legacyId);
             viewer.entities.removeById?.(entityId);
             const entitySpec = {
               id: entityId,
               name: String(wp.label || 'Field Pin'),
               position: Cesium.Cartesian3.fromDegrees(wp.lon, wp.lat, 0),
               point: {
-                pixelSize: 11,
+                pixelSize: 10,
                 color: olivCssColor('#D4AF37', 1),
                 outlineColor: olivCssColor('#080C14', 1),
                 outlineWidth: 2.5,
                 heightReference: clamp,
+                eyeOffset: olivEyeOffset(0),
                 disableDepthTestDistance: depthOff,
               },
             };
@@ -529,6 +617,7 @@ export function buildOlivRenderBridgeSnippet() {
                 showBackground: true,
                 backgroundColor: olivCssColor('#080C14', 0.86),
                 heightReference: clamp,
+                eyeOffset: olivEyeOffset(0),
                 disableDepthTestDistance: depthOff,
                 ...(typeof Cesium.Cartesian2 === 'function'
                   ? { pixelOffset: new Cesium.Cartesian2(0, -18) }
@@ -539,6 +628,25 @@ export function buildOlivRenderBridgeSnippet() {
           }
           viewer.scene?.requestRender?.();
           return olivVaultWaypointIds.size;
+        },
+        getWaypoints() {
+          return [...olivWaypointRecords.values()];
+        },
+        pickWaypointById(waypointId, screenPosition = null) {
+          const raw = String(waypointId || '');
+          const entityId = raw.startsWith('oliv-waypoint-')
+            ? raw
+            : 'oliv-waypoint-' + raw;
+          const record = olivWaypointRecords.get(entityId);
+          return record ? dispatchWaypointPicked(record, screenPosition) : false;
+        },
+        dispose() {
+          try {
+            olivPickHandler?.destroy?.();
+          } catch {
+            /* ignore handler teardown errors */
+          }
+          olivPickHandler = null;
         },
       };
       globalThis.__olivRenderBridge = olivBridge;
@@ -570,8 +678,12 @@ export function buildOlivRenderBridgeSnippet() {
  *    plus `window.__olivRenderBridge` inside `applicationViewer.js`.
  *  - `src/layers/vessels/queries.js`: unlocks `Live Vessels` keyless via Open
  *    Waters AIS (`openwaters.io`) without requiring `AISSTREAM_API_KEY`.
- *  - `src/main.js`: reads Cloud Run runtime `<meta>` fallbacks for explicitly
- *    domain-restricted browser tile keys (`CESIUM_ION_TOKEN`, `GOOGLE_MAPS_API_KEY`).
+ *  - `src/layers/traffic/state.js` + `src/layers/traffic/flow.js`: reads
+ *    synchronous `window.__OLIV_RUNTIME_CONFIG__.hasTomtomKey` so Street
+ *    Traffic boots straight into live TomTom mode without cold-boot simulation flash.
+ *  - `src/main.js`: reads synchronous `window.__OLIV_RUNTIME_CONFIG__` and
+ *    `<meta>` fallbacks for explicitly domain-restricted browser tile keys
+ *    (`CESIUM_ION_TOKEN`, `GOOGLE_MAPS_API_KEY`).
  */
 export function injectOlivRuntimeHooks(code, id) {
   const normalized = normalizeModuleId(id);
@@ -651,9 +763,35 @@ export function injectOlivRuntimeHooks(code, id) {
     );
   }
 
+  // Seed Street Traffic live mode synchronously from `window.__OLIV_RUNTIME_CONFIG__.hasTomtomKey`
+  // so cold loads never flash `SIMULATED · FLOW 0%` while `/api/tomtom/status` settles.
+  if (
+    normalized.endsWith('/src/layers/traffic/state.js') &&
+    !next.includes('__OLIV_RUNTIME_CONFIG__')
+  ) {
+    next = next.replace(
+      'layerState._liveMode = false;',
+      'layerState._liveMode = Boolean(globalThis.__OLIV_RUNTIME_CONFIG__?.hasTomtomKey);',
+    );
+  }
+
+  if (
+    normalized.endsWith('/src/layers/traffic/flow.js') &&
+    !next.includes('__OLIV_RUNTIME_CONFIG__')
+  ) {
+    next = next.replace(
+      'layerState._liveMode = Boolean(status?.hasKey);',
+      'layerState._liveMode = Boolean(status?.hasKey || globalThis.__OLIV_RUNTIME_CONFIG__?.hasTomtomKey);',
+    );
+    next = next.replace(
+      'layerState._liveMode = false;\n          layerState._flowStatusUnavailable = true;',
+      'const olivBootHasTomtom = Boolean(globalThis.__OLIV_RUNTIME_CONFIG__?.hasTomtomKey);\n          layerState._liveMode = olivBootHasTomtom;\n          layerState._flowStatusUnavailable = !olivBootHasTomtom;\n          if (olivBootHasTomtom) registerDynamicCredit(layerState._viewer, TOMTOM_CREDIT);',
+    );
+  }
+
   // Hydrate Mapillary client token at runtime identically to CESIUM_ION_TOKEN
-  // via `<meta name="oliv-mapillary-token">` and `/api/oliv/runtime-config`
-  // so `Street Level -> MAPILLARY` unlocks without build-time env baking.
+  // via synchronous `window.__OLIV_RUNTIME_CONFIG__`, `<meta name="oliv-mapillary-token">`,
+  // and `/api/oliv/runtime-config` so `Street Level -> MAPILLARY` unlocks on frame 1.
   if (normalized.endsWith('/src/standalone/layerSources.js')) {
     next = next.replace(
       /token:\s*import\.meta\.env\?\.MAPILLARY_CLIENT_TOKEN\s*\|\|\s*'',/,
@@ -689,8 +827,8 @@ export function injectOlivRuntimeHooks(code, id) {
     );
   }
 
-  // Bridge Cloud Run runtime `<meta>` tags and `/api/oliv/runtime-config` for
-  // explicitly browser-exposed, domain-restricted 3D tile keys without
+  // Bridge Cloud Run synchronous `window.__OLIV_RUNTIME_CONFIG__` and `<meta>`
+  // tags for explicitly browser-exposed, domain-restricted 3D tile keys without
   // rebuilding the container image.
   if (normalized.endsWith('/src/main.js')) {
     next = next.replace(

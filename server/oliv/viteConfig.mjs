@@ -23,6 +23,11 @@ import {
   OLIV_MANIFEST,
   viteOlivPlugin,
 } from '../../src/oliv/viteOlivPlugin.mjs';
+import { createCelestrakBridgeMiddleware } from './celestrakBridge.mjs';
+import {
+  createUpstashStaleFeedMiddleware,
+  createUsgsEarthquakesMiddleware,
+} from './feedCacheHardening.mjs';
 import {
   createGeminiHudSummaryHandler,
   createOlivCapabilitiesHandler,
@@ -37,8 +42,11 @@ import {
   createResilientRegionalBriefMiddleware,
 } from './resilientProxies.mjs';
 import {
+  appendCspScriptHash,
+  buildRuntimeBootstrapScript,
   createOlivRuntimeConfigHandler,
   createTomTomEnvSanitizerMiddleware,
+  injectRuntimeClientBootstrap,
   injectRuntimeClientMeta,
 } from './runtimeKeyBridge.mjs';
 import { createOlivServiceWorkerMiddleware } from './serviceWorker.mjs';
@@ -46,23 +54,59 @@ import { createOlivServiceWorkerMiddleware } from './serviceWorker.mjs';
 const OLIV_MANIFEST_JSON = `${JSON.stringify(OLIV_MANIFEST, null, 2)}\n`;
 
 /**
- * Vite plugin installing O.L.I.V. resilient proxies, keyless Open Waters AIS
- * vessels, OpenAQ viewport-priority + Upstash cache, TomTom env sanitizer,
- * Gemini HUD summary fallback, service worker, runtime config, and capability
- * endpoints ahead of upstream provider defaults (while still running AFTER
- * `api-response-headers` and `host-check`).
+ * Vite plugin installing O.L.I.V. resilient proxies, hardened CelesTrak GP +
+ * SATCAT + warm bridge, Upstash 72h stale-on-error keyless feed caching,
+ * keyless Open Waters AIS vessels, OpenAQ viewport-priority + Upstash cache,
+ * TomTom env sanitizer, Gemini HUD summary fallback, service worker, runtime
+ * config, and capability endpoints ahead of upstream provider defaults (while
+ * still running AFTER `api-response-headers` and `host-check`).
  */
 export function olivServerPlugin(options = {}) {
   const env = options.env || (() => process.env);
-  const vessels = createOpenWatersVesselsMiddleware({ env });
-  const flights = createResilientFlightsMiddleware({ env });
-  const military = createResilientMilitaryMiddleware();
-  const openAq = createOpenAqBridgeMiddleware({ env });
+  const fetchOpt = options.fetchImpl ? { fetchImpl: options.fetchImpl } : {};
+  const cacheOpt = options.upstashCache
+    ? { upstashCache: options.upstashCache }
+    : {};
+
+  const vessels = createOpenWatersVesselsMiddleware({ env, ...fetchOpt });
+  const flights = createResilientFlightsMiddleware({
+    env,
+    ...fetchOpt,
+    ...cacheOpt,
+  });
+  const military = createResilientMilitaryMiddleware({ ...fetchOpt });
+  const celestrak = createCelestrakBridgeMiddleware({
+    env,
+    ...fetchOpt,
+    ...cacheOpt,
+  });
+  const usgsEarthquakes = createUsgsEarthquakesMiddleware({
+    env,
+    ...fetchOpt,
+    ...cacheOpt,
+  });
+  const staleFeedCache = createUpstashStaleFeedMiddleware({
+    env,
+    ...fetchOpt,
+    ...cacheOpt,
+  });
+  const openAq = createOpenAqBridgeMiddleware({
+    env,
+    ...fetchOpt,
+    ...cacheOpt,
+  });
   const tomTomSanitizer = createTomTomEnvSanitizerMiddleware({ env });
-  const newsPlugin = createResilientNewsPlugin({ env });
-  const regionalBrief = createResilientRegionalBriefMiddleware();
-  const geminiHudSummary = createGeminiHudSummaryHandler({ env });
-  const openAiHudFallback = createOpenAiHudSummaryFallbackMiddleware({ env });
+  const newsPlugin = createResilientNewsPlugin({ env, ...fetchOpt });
+  const regionalBrief = createResilientRegionalBriefMiddleware({
+    env,
+    ...fetchOpt,
+    ...cacheOpt,
+  });
+  const geminiHudSummary = createGeminiHudSummaryHandler({ env, ...fetchOpt });
+  const openAiHudFallback = createOpenAiHudSummaryFallbackMiddleware({
+    env,
+    ...fetchOpt,
+  });
   const capabilities = createOlivCapabilitiesHandler({ env });
   const runtimeConfig = createOlivRuntimeConfigHandler({ env });
   const serviceWorker = createOlivServiceWorkerMiddleware();
@@ -72,8 +116,31 @@ export function olivServerPlugin(options = {}) {
 
   const install = (server, hookName) => {
     server.middlewares.use(serviceWorker);
+    // In Vite dev/preview (not Cloud Run static handler), whitelist the exact
+    // SHA-256 hash for `<script id="oliv-runtime-config">` on HTML responses.
+    if (hookName === 'configureServer') {
+      server.middlewares.use((req, res, next) => {
+        const pathname = String(req.url || '/').split(/[?#]/, 1)[0];
+        if (pathname === '/' || pathname === '/index.html') {
+          const existingCsp = res.getHeader?.('Content-Security-Policy');
+          if (typeof existingCsp === 'string' && existingCsp) {
+            const { scriptCspHash } = buildRuntimeBootstrapScript(env());
+            res.setHeader(
+              'Content-Security-Policy',
+              appendCspScriptHash(existingCsp, scriptCspHash),
+            );
+          }
+        }
+        next();
+      });
+    }
+    server.middlewares.use(staleFeedCache);
     server.middlewares.use('/api/oliv/capabilities', capabilities);
     server.middlewares.use('/api/oliv/runtime-config', runtimeConfig);
+    server.middlewares.use('/api/oliv/celestrak-warm', celestrak.warmHandler);
+    server.middlewares.use('/api/oliv/usgs-earthquakes', usgsEarthquakes);
+    server.middlewares.use('/api/celestrak', celestrak.gpHandler);
+    server.middlewares.use('/api/celestrak-satcat', celestrak.satcatHandler);
     server.middlewares.use('/api/gemini/hud-summary', geminiHudSummary);
     server.middlewares.use('/api/openai/hud-summary', openAiHudFallback);
     server.middlewares.use('/api/vessels', vessels);
@@ -93,7 +160,13 @@ export function olivServerPlugin(options = {}) {
       isBuildCommand = config.command === 'build';
     },
     transformIndexHtml(html) {
-      return injectRuntimeClientMeta(html, env());
+      // Never bake environment-specific inline config into static `dist/index.html`
+      // at Docker build time; `cloudrunServer.mjs` injects it fresh per authenticated
+      // request at serve time.
+      if (isBuildCommand) {
+        return injectRuntimeClientMeta(html, env());
+      }
+      return injectRuntimeClientBootstrap(html, env()).html;
     },
     closeBundle() {
       if (!isBuildCommand) return;

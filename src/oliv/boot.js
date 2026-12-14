@@ -260,12 +260,17 @@ export function hydrateRuntimeConfig(targetWindow = globalThis) {
       : {};
 
   const config = {
-    mapillaryClientToken:
-      existing.mapillaryClientToken || readMeta('oliv-mapillary-token'),
-    hasTomtomKey: Boolean(existing.hasTomtomKey),
     cesiumIonToken: existing.cesiumIonToken || readMeta('oliv-cesium-token'),
     googleMapsApiKey:
       existing.googleMapsApiKey || readMeta('oliv-google-maps-key'),
+    mapillaryClientToken:
+      existing.mapillaryClientToken || readMeta('oliv-mapillary-token'),
+    hasTomtomKey: Boolean(existing.hasTomtomKey),
+    hasOpenAqKey: Boolean(existing.hasOpenAqKey),
+    hasFirmsKey: Boolean(existing.hasFirmsKey),
+    hasOpenWatersKey: Boolean(existing.hasOpenWatersKey),
+    hasOpenSkyKey: Boolean(existing.hasOpenSkyKey),
+    hasGeminiKey: Boolean(existing.hasGeminiKey),
     cloudRun: existing.cloudRun || readMeta('oliv-cloudrun') === 'true',
   };
 
@@ -292,6 +297,21 @@ export function hydrateRuntimeConfig(targetWindow = globalThis) {
             : {}),
           ...(typeof remote.hasTomtomKey === 'boolean'
             ? { hasTomtomKey: remote.hasTomtomKey }
+            : {}),
+          ...(typeof remote.hasOpenAqKey === 'boolean'
+            ? { hasOpenAqKey: remote.hasOpenAqKey }
+            : {}),
+          ...(typeof remote.hasFirmsKey === 'boolean'
+            ? { hasFirmsKey: remote.hasFirmsKey }
+            : {}),
+          ...(typeof remote.hasOpenWatersKey === 'boolean'
+            ? { hasOpenWatersKey: remote.hasOpenWatersKey }
+            : {}),
+          ...(typeof remote.hasOpenSkyKey === 'boolean'
+            ? { hasOpenSkyKey: remote.hasOpenSkyKey }
+            : {}),
+          ...(typeof remote.hasGeminiKey === 'boolean'
+            ? { hasGeminiKey: remote.hasGeminiKey }
             : {}),
           ...(typeof remote.cesiumIonToken === 'string' && remote.cesiumIonToken
             ? { cesiumIonToken: remote.cesiumIonToken }
@@ -631,9 +651,130 @@ export function installOlivFetchGuard(
       });
     }
 
+    // Route USGS all_day GeoJSON through our Upstash-backed proxy first so
+    // Cloud Run cold starts and upstream blips serve cached earthquakes cleanly,
+    // falling back to direct browser fetch if the proxy is unavailable.
+    if (
+      method === 'GET' &&
+      /^https:\/\/earthquake\.usgs\.gov\/earthquakes\/feed\/v1\.0\/summary\/all_day\.geojson(?:[?#].*)?$/i.test(
+        rawUrl,
+      )
+    ) {
+      const controller = notifyFeed(rawUrl);
+      try {
+        const proxied = await nativeFetch('/api/oliv/usgs-earthquakes', {
+          credentials: 'same-origin',
+          headers: { Accept: 'application/json' },
+          ...(init?.signal ? { signal: init.signal } : {}),
+        });
+        if (proxied?.ok) return proxied;
+      } catch {
+        /* fall back cleanly to direct USGS fetch */
+      } finally {
+        controller?.notifyFeedFetchEnd();
+      }
+      return nativeFetch(nextInput, init);
+    }
+
+    // Detect same-origin CelesTrak GP & SATCAT requests for Tier (c) browser-direct
+    // CORS fallback & background session warm while datacenter IP is cooling down.
+    let celestrakReq = null;
+    if (method === 'GET') {
+      try {
+        const parsed = new URL(
+          rawUrl,
+          targetWindow.location?.origin || 'http://localhost',
+        );
+        const isSameOrigin =
+          rawUrl.startsWith('/') ||
+          parsed.origin ===
+            (targetWindow.location?.origin || 'http://localhost');
+        if (isSameOrigin) {
+          const gpMatch = /^\/api\/celestrak\/([A-Za-z0-9-]+)$/.exec(
+            parsed.pathname,
+          );
+          const satcatMatch = /^\/api\/celestrak-satcat\/([A-Za-z0-9-]+)$/.exec(
+            parsed.pathname,
+          );
+          if (gpMatch) celestrakReq = { kind: 'gp', group: gpMatch[1] };
+          else if (satcatMatch)
+            celestrakReq = { kind: 'satcat', group: satcatMatch[1] };
+        }
+      } catch {
+        /* ignore malformed URL */
+      }
+    }
+
+    const warmCelesTrakFromBrowser = async ({ kind, group }) => {
+      const candidates =
+        kind === 'gp'
+          ? [
+              `https://celestrak.org/NORAD/elements/gp.php?GROUP=${encodeURIComponent(group)}&FORMAT=json`,
+              `https://raw.githubusercontent.com/satvisorcom/satvisor-data/master/celestrak/json/${encodeURIComponent(group)}.json`,
+              `https://raw.githubusercontent.com/satvisorcom/satvisor-data/master/celestrak/${encodeURIComponent(group)}.tle`,
+            ]
+          : [
+              `https://celestrak.org/satcat/records.php?GROUP=${encodeURIComponent(group)}&FORMAT=CSV`,
+              `https://raw.githubusercontent.com/satvisorcom/satvisor-data/master/celestrak/satcat/${encodeURIComponent(group)}.csv`,
+            ];
+      for (const candidateUrl of candidates) {
+        try {
+          const direct = await nativeFetch(candidateUrl, {
+            mode: 'cors',
+            credentials: 'omit',
+            signal: AbortSignal.timeout(8_000),
+          });
+          if (!direct?.ok) continue;
+          const body = await direct.text();
+          const valid =
+            kind === 'gp'
+              ? /^\s*\[/.test(body) || /^1\s+\d/m.test(body)
+              : /^OBJECT_NAME,/.test(body);
+          if (!valid) continue;
+          void nativeFetch('/api/oliv/celestrak-warm', {
+            method: 'POST',
+            credentials: 'same-origin',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ kind, group, body }),
+          }).catch(() => {});
+          return body;
+        } catch {
+          /* try next candidate */
+        }
+      }
+      return null;
+    };
+
     const controller = notifyFeed(rawUrl);
     try {
-      return await nativeFetch(nextInput, init);
+      const response = await nativeFetch(nextInput, init);
+      if (celestrakReq) {
+        const warmKey = `${celestrakReq.kind}:${celestrakReq.group}`;
+        targetWindow.__OLIV_CELESTRAK_WARMED__ ||= new Set();
+        if (!response?.ok) {
+          const directBody = await warmCelesTrakFromBrowser(celestrakReq);
+          if (directBody) {
+            targetWindow.__OLIV_CELESTRAK_WARMED__.add(warmKey);
+            return new Response(directBody, {
+              status: 200,
+              headers: {
+                'Content-Type':
+                  celestrakReq.kind === 'gp'
+                    ? 'application/json; charset=utf-8'
+                    : 'text/plain; charset=utf-8',
+                'X-OLIV-Celestrak-Source': 'client-cors-fallback',
+              },
+            });
+          }
+        } else if (
+          response.headers?.get?.('X-OLIV-Celestrak-Needs-Warm') === '1' &&
+          !targetWindow.__OLIV_CELESTRAK_WARMED__.has(warmKey)
+        ) {
+          targetWindow.__OLIV_CELESTRAK_WARMED__.add(warmKey);
+          void warmCelesTrakFromBrowser(celestrakReq);
+        }
+      }
+      return response;
     } finally {
       controller?.notifyFeedFetchEnd();
     }
@@ -1288,6 +1429,29 @@ export function installCrestQuickMenu(
     badge.textContent = active ? 'ON' : 'OFF';
   };
 
+  const updatePinsBadge = async () => {
+    const badge = doc.getElementById('oliv-menu-pins-badge');
+    const labelSpan = doc.getElementById('oliv-menu-manage-pins-label');
+    let count = Number(targetWindow.olivPinsManager?.getCount?.());
+    if (!Number.isFinite(count)) {
+      try {
+        const list = await getVault()?.getAll?.('waypoints');
+        count = Array.isArray(list) ? list.length : 0;
+      } catch {
+        count = 0;
+      }
+    }
+    count = Math.max(0, Math.floor(count || 0));
+    if (labelSpan) {
+      // i18n-ignore: O.L.I.V. Field Pins menu row label
+      labelSpan.textContent = `Manage Field Pins (${count})`;
+    }
+    if (badge) {
+      badge.setAttribute('data-active', String(count > 0));
+      badge.textContent = String(count);
+    }
+  };
+
   const ensureMenuDom = () => {
     if (!doc.body) return null;
     ensureStyles();
@@ -1307,13 +1471,14 @@ export function installCrestQuickMenu(
     kicker.textContent = 'O.L.I.V. SOVEREIGN COMMAND';
     menu.appendChild(kicker);
 
-    const addItem = (id, label, onClick, badgeEl = null) => {
+    const addItem = (id, label, onClick, badgeEl = null, labelId = null) => {
       const btn = doc.createElement('button');
       btn.id = id;
       btn.type = 'button';
       btn.className = 'oliv-menu-item';
       btn.setAttribute('role', 'menuitem');
       const text = doc.createElement('span');
+      if (labelId) text.id = labelId;
       text.textContent = label;
       btn.appendChild(text);
       if (badgeEl) btn.appendChild(badgeEl);
@@ -1391,6 +1556,22 @@ export function installCrestQuickMenu(
       keepAwakeBadge,
     );
 
+    const pinsBadge = doc.createElement('span');
+    pinsBadge.id = 'oliv-menu-pins-badge';
+    pinsBadge.className = 'oliv-menu-badge';
+    pinsBadge.textContent = '0';
+    // i18n-ignore: O.L.I.V. Manage Field Pins
+    addItem(
+      'oliv-menu-manage-pins',
+      'Manage Field Pins (0)',
+      async () => {
+        close();
+        await targetWindow.olivPinsManager?.open?.();
+      },
+      pinsBadge,
+      'oliv-menu-manage-pins-label',
+    );
+
     // i18n-ignore: O.L.I.V. Export Vault Backup
     addItem(
       'oliv-menu-export-vault',
@@ -1422,15 +1603,20 @@ export function installCrestQuickMenu(
         const text = await file.text();
         const v = getVault();
         await v?.importBackup?.(text, { merge: true });
-        const bridge = getRenderBridge();
-        if (
-          v?.getAll &&
-          bridge?.isReady?.() &&
-          typeof bridge.syncVaultWaypoints === 'function'
-        ) {
-          const waypoints = await v.getAll('waypoints');
-          bridge.syncVaultWaypoints(waypoints);
+        if (targetWindow.olivPinsManager?.refresh) {
+          await targetWindow.olivPinsManager.refresh();
+        } else {
+          const bridge = getRenderBridge();
+          if (
+            v?.getAll &&
+            bridge?.isReady?.() &&
+            typeof bridge.syncVaultWaypoints === 'function'
+          ) {
+            const waypoints = await v.getAll('waypoints');
+            bridge.syncVaultWaypoints(waypoints);
+          }
         }
+        void updatePinsBadge();
         // i18n-ignore: O.L.I.V. vault import toast
         showOlivHudToast(doc, 'VAULT BACKUP IMPORTED', {
           durationMs: 2800,
@@ -1454,6 +1640,7 @@ export function installCrestQuickMenu(
 
     doc.body.appendChild(menu);
     updateKeepAwakeBadge();
+    void updatePinsBadge();
     return menu;
   };
 
@@ -1472,8 +1659,14 @@ export function installCrestQuickMenu(
     openedAt = now();
     menu.hidden = false;
     updateKeepAwakeBadge();
+    void updatePinsBadge();
     syncExpandedAttrs(true);
   };
+
+  const onWaypointsChanged = () => {
+    void updatePinsBadge();
+  };
+  targetWindow.addEventListener?.('oliv:waypoints-changed', onWaypointsChanged);
 
   const close = () => {
     isOpen = false;
@@ -1591,6 +1784,10 @@ export function installCrestQuickMenu(
       disposed = true;
       doc.removeEventListener?.('pointerdown', onDocumentPointerDown);
       targetWindow.removeEventListener?.('keydown', onKeyDown);
+      targetWindow.removeEventListener?.(
+        'oliv:waypoints-changed',
+        onWaypointsChanged,
+      );
       if (boundLogo) {
         boundLogo.removeEventListener('contextmenu', onLogoContextMenu, true);
         boundLogo.removeEventListener('click', onLogoClickCapture, true);

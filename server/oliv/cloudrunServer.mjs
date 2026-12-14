@@ -58,8 +58,9 @@ import {
   OLIV_CLOUD_AUTH_VERIFIED,
 } from './cloudAuthGate.mjs';
 import {
+  appendCspScriptHash,
   createCloudRunKeySetupMiddleware,
-  injectRuntimeClientMeta,
+  injectRuntimeClientBootstrap,
   sanitizeRuntimeEnvKeys,
 } from './runtimeKeyBridge.mjs';
 import { createOlivServiceWorkerMiddleware } from './serviceWorker.mjs';
@@ -381,11 +382,19 @@ function createStaticDistHandler({
           : 'public, max-age=3600';
 
     if (isHtml) {
-      for (const [header, value] of Object.entries(CLOUDRUN_BROWSER_HEADERS)) {
-        res.setHeader(header, value);
-      }
       const rawHtml = readFileSync(filePath, 'utf8');
-      const finalHtml = injectRuntimeClientMeta(rawHtml, env());
+      const { html: finalHtml, scriptCspHash } = injectRuntimeClientBootstrap(
+        rawHtml,
+        env(),
+      );
+      for (const [header, value] of Object.entries(CLOUDRUN_BROWSER_HEADERS)) {
+        res.setHeader(
+          header,
+          header === 'Content-Security-Policy'
+            ? appendCspScriptHash(value, scriptCspHash)
+            : value,
+        );
+      }
       const bodyBuffer = Buffer.from(finalHtml, 'utf8');
       const encoding = selectCompression(req, ext, bodyBuffer.length);
       res.setHeader('Content-Type', contentType);
@@ -474,6 +483,7 @@ export function createCloudRunServer({
   env = () => process.env,
   now = () => Date.now(),
   fetchImpl,
+  upstashCache = null,
   authRateLimiter = null,
   nominatimStorageDir,
   layerCountWarmup = false,
@@ -595,8 +605,12 @@ export function createCloudRunServer({
   // 4b. Read-only Cloud Run POWER UP status & write refusal (`/api/setup/*`).
   stack.use('/api/setup', createCloudRunKeySetupMiddleware({ env }));
 
-  // 5. O.L.I.V. Stage 1 server spine (Open Waters AIS, resilient proxies, Gemini HUD, capabilities).
-  olivServerPlugin({ env }).configurePreviewServer(serverShim);
+  // 5. O.L.I.V. Stage 1 server spine (Open Waters AIS, resilient proxies, CelesTrak/feed caches, Gemini HUD, capabilities).
+  olivServerPlugin({
+    env,
+    ...(fetchImpl ? { fetchImpl } : {}),
+    ...(upstashCache ? { upstashCache } : {}),
+  }).configurePreviewServer(serverShim);
 
   // Ensure ephemeral /tmp runtime directories exist (Cloud Run mounts a fresh
   // in-memory tmpfs on /tmp at container boot, backing /app/.gev-cache and

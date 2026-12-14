@@ -13,10 +13,14 @@
  * or transient network blips seamlessly degrade to bounded in-memory stores.
  */
 
+import { gunzipSync, gzipSync } from 'node:zlib';
+
 export const OLIV_CACHE_KEY_PREFIX = 'oliv:cache:';
 export const OLIV_RATELIMIT_KEY_PREFIX = 'oliv:ratelimit:';
 const DEFAULT_TIMEOUT_MS = 1500;
 const DEFAULT_CACHE_TTL_SECONDS = 20;
+const BLOB_GZIP_PREFIX = 'oliv-gz1:';
+const DEFAULT_MAX_BLOB_ENCODED_BYTES = 920_000;
 
 /**
  * Strip whitespace, CR/LF, and accidental matching surrounding quotes that
@@ -79,6 +83,65 @@ export function createUpstashCache({
   timeoutMs = DEFAULT_TIMEOUT_MS,
   keyPrefix = OLIV_CACHE_KEY_PREFIX,
 } = {}) {
+  const getRawString = async (key, callTimeoutMs = timeoutMs) => {
+    const creds = resolveUpstashCredentials(env);
+    const fullKey = normalizeCacheKey(key, keyPrefix);
+    if (!creds || !fullKey) return null;
+    try {
+      const response = await fetchImpl(
+        `${creds.url}/get/${encodeURIComponent(fullKey)}`,
+        {
+          method: 'GET',
+          headers: {
+            Authorization: `Bearer ${creds.token}`,
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(callTimeoutMs),
+        },
+      );
+      if (!response.ok) return null;
+      const payload = await response.json();
+      const raw = payload?.result;
+      return typeof raw === 'string' && raw ? raw : null;
+    } catch {
+      return null;
+    }
+  };
+
+  const setRawString = async (
+    key,
+    rawValue,
+    ttlSeconds = DEFAULT_CACHE_TTL_SECONDS,
+    { nx = false, callTimeoutMs = timeoutMs } = {},
+  ) => {
+    const creds = resolveUpstashCredentials(env);
+    const fullKey = normalizeCacheKey(key, keyPrefix);
+    if (!creds || !fullKey) return false;
+    const ttl = Math.max(
+      1,
+      Math.round(Number(ttlSeconds) || DEFAULT_CACHE_TTL_SECONDS),
+    );
+    const command = ['SET', fullKey, String(rawValue), 'EX', String(ttl)];
+    if (nx) command.push('NX');
+    try {
+      const response = await fetchImpl(creds.url, {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${creds.token}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify(command),
+        signal: AbortSignal.timeout(callTimeoutMs),
+      });
+      if (!response?.ok) return false;
+      if (!nx) return true;
+      const payload = await response.json();
+      return payload?.result === 'OK';
+    } catch {
+      return false;
+    }
+  };
+
   return {
     keyPrefix: String(keyPrefix || OLIV_CACHE_KEY_PREFIX).startsWith(
       OLIV_CACHE_KEY_PREFIX,
@@ -91,25 +154,9 @@ export function createUpstashCache({
     },
 
     async getJson(key) {
-      const creds = resolveUpstashCredentials(env);
-      const fullKey = normalizeCacheKey(key, keyPrefix);
-      if (!creds || !fullKey) return null;
+      const raw = await getRawString(key);
+      if (!raw) return null;
       try {
-        const response = await fetchImpl(
-          `${creds.url}/get/${encodeURIComponent(fullKey)}`,
-          {
-            method: 'GET',
-            headers: {
-              Authorization: `Bearer ${creds.token}`,
-              Accept: 'application/json',
-            },
-            signal: AbortSignal.timeout(timeoutMs),
-          },
-        );
-        if (!response.ok) return null;
-        const payload = await response.json();
-        const raw = payload?.result;
-        if (typeof raw !== 'string' || !raw) return null;
         return JSON.parse(raw);
       } catch {
         return null;
@@ -117,13 +164,17 @@ export function createUpstashCache({
     },
 
     async setJson(key, value, ttlSeconds = DEFAULT_CACHE_TTL_SECONDS) {
+      return setRawString(key, JSON.stringify(value), ttlSeconds);
+    },
+
+    async setNx(key, value, ttlSeconds = DEFAULT_CACHE_TTL_SECONDS) {
+      return setRawString(key, String(value ?? '1'), ttlSeconds, { nx: true });
+    },
+
+    async del(key) {
       const creds = resolveUpstashCredentials(env);
       const fullKey = normalizeCacheKey(key, keyPrefix);
       if (!creds || !fullKey) return false;
-      const ttl = Math.max(
-        1,
-        Math.round(Number(ttlSeconds) || DEFAULT_CACHE_TTL_SECONDS),
-      );
       try {
         const response = await fetchImpl(creds.url, {
           method: 'POST',
@@ -131,16 +182,50 @@ export function createUpstashCache({
             Authorization: `Bearer ${creds.token}`,
             'Content-Type': 'application/json',
           },
-          body: JSON.stringify([
-            'SET',
-            fullKey,
-            JSON.stringify(value),
-            'EX',
-            String(ttl),
-          ]),
+          body: JSON.stringify(['DEL', fullKey]),
           signal: AbortSignal.timeout(timeoutMs),
         });
         return Boolean(response?.ok);
+      } catch {
+        return false;
+      }
+    },
+
+    async getBlobJson(key, { callTimeoutMs = Math.max(timeoutMs, 3500) } = {}) {
+      const raw = await getRawString(key, callTimeoutMs);
+      if (!raw) return null;
+      try {
+        if (raw.startsWith(BLOB_GZIP_PREFIX)) {
+          const decoded = gunzipSync(
+            Buffer.from(raw.slice(BLOB_GZIP_PREFIX.length), 'base64'),
+          ).toString('utf8');
+          return JSON.parse(decoded);
+        }
+        return JSON.parse(raw);
+      } catch {
+        return null;
+      }
+    },
+
+    async setBlobJson(
+      key,
+      value,
+      ttlSeconds = DEFAULT_CACHE_TTL_SECONDS,
+      {
+        maxEncodedBytes = DEFAULT_MAX_BLOB_ENCODED_BYTES,
+        callTimeoutMs = Math.max(timeoutMs, 3500),
+      } = {},
+    ) {
+      try {
+        const serialized = JSON.stringify(value);
+        const encoded =
+          serialized.length > 2048
+            ? `${BLOB_GZIP_PREFIX}${gzipSync(Buffer.from(serialized, 'utf8'), { level: 6 }).toString('base64')}`
+            : serialized;
+        if (Buffer.byteLength(encoded, 'utf8') > maxEncodedBytes) {
+          return false;
+        }
+        return setRawString(key, encoded, ttlSeconds, { callTimeoutMs });
       } catch {
         return false;
       }

@@ -17,6 +17,7 @@
  *     local `.env` writes (`POST /api/setup/keys` -> `403 cloudrun-readonly`).
  */
 
+import { createHash } from 'node:crypto';
 import { keySetupStatus } from '../../src/keySetupCore.mjs';
 import { isCodespacesProxyEnabled } from '../../src/localRequestGate.mjs';
 import { sameSiteGated } from '../providers/common/same-site.js';
@@ -82,7 +83,7 @@ export function sanitizeRuntimeEnvKeys(targetEnv = process.env) {
  * runtime env.
  * Server-only secrets (`GEMINI_API_KEY`, `FIRMS_MAP_KEY`, `TOMTOM_API_KEY`,
  * `OPENAQ_API_KEY`, `OLIV_ACCESS_KEY`, `OPENWATERS_API_KEY`,
- * `UPSTASH_REDIS_REST_TOKEN`) are NEVER returned here.
+ * `UPSTASH_REDIS_REST_TOKEN`, `OPENSKY_CLIENT_SECRET`) are NEVER returned here.
  */
 export function resolveRuntimeClientKeys(currentEnv = process.env) {
   const cesiumIonToken =
@@ -100,20 +101,41 @@ export function resolveRuntimeClientKeys(currentEnv = process.env) {
 }
 
 /**
- * Build the passcode-protected `/api/oliv/runtime-config` payload hydrating
- * browser-side runtime tokens (`MAPILLARY_CLIENT_TOKEN`, `CESIUM_ION_TOKEN`,
- * `GOOGLE_MAPS_API_KEY`) and boolean server-key readiness (`hasTomtomKey`)
- * without build-time env baking or server-secret leakage.
+ * Build the passcode-protected runtime configuration payload shared identically
+ * between synchronous `<head>` injection (`window.__OLIV_RUNTIME_CONFIG__`)
+ * and `GET /api/oliv/runtime-config`.
+ *
+ * Exposes ONLY domain-restricted client tokens (`cesiumIonToken`,
+ * `googleMapsApiKey`, `mapillaryClientToken`) and boolean server-key readiness
+ * flags (`hasTomtomKey`, `hasOpenAqKey`, `hasFirmsKey`, `hasOpenWatersKey`,
+ * `hasOpenSkyKey`, `hasGeminiKey`, `cloudRun`) — ZERO server-only secret values.
  */
 export function buildOlivRuntimeConfig(currentEnv = process.env) {
   const { cesiumIonToken, googleMapsApiKey, mapillaryClientToken } =
     resolveRuntimeClientKeys(currentEnv);
   const hasTomtomKey = Boolean(sanitizeEnvSecret(currentEnv?.TOMTOM_API_KEY));
+  const hasOpenAqKey = Boolean(sanitizeEnvSecret(currentEnv?.OPENAQ_API_KEY));
+  const hasFirmsKey = Boolean(sanitizeEnvSecret(currentEnv?.FIRMS_MAP_KEY));
+  const hasOpenWatersKey = Boolean(
+    sanitizeEnvSecret(currentEnv?.OPENWATERS_API_KEY),
+  );
+  const hasOpenSkyKey = Boolean(
+    sanitizeEnvSecret(currentEnv?.OPENSKY_CLIENT_ID) &&
+    sanitizeEnvSecret(currentEnv?.OPENSKY_CLIENT_SECRET),
+  );
+  const hasGeminiKey = Boolean(
+    sanitizeGeminiApiKey(currentEnv?.GEMINI_API_KEY),
+  );
   return {
-    mapillaryClientToken,
-    hasTomtomKey,
     cesiumIonToken,
     googleMapsApiKey,
+    mapillaryClientToken,
+    hasTomtomKey,
+    hasOpenAqKey,
+    hasFirmsKey,
+    hasOpenWatersKey,
+    hasOpenSkyKey,
+    hasGeminiKey,
     cloudRun: isCloudRunEnvironment(currentEnv),
   };
 }
@@ -175,6 +197,50 @@ function escapeHtmlAttr(value) {
     .replace(/>/g, '&gt;');
 }
 
+function serializeSafeInlineJson(value) {
+  return JSON.stringify(value)
+    .replace(/</g, '\\u003c')
+    .replace(/>/g, '\\u003e')
+    .replace(/&/g, '\\u0026')
+    .replace(/\u2028/g, '\\u2028')
+    .replace(/\u2029/g, '\\u2029');
+}
+
+/**
+ * Build the synchronous inline `<script>` body seeding
+ * `window.__OLIV_RUNTIME_CONFIG__` and its exact SHA-256 CSP hash (zero
+ * `'unsafe-inline'` required).
+ */
+export function buildRuntimeBootstrapScript(currentEnv = process.env) {
+  const config = buildOlivRuntimeConfig(currentEnv);
+  const scriptBody = `window.__OLIV_RUNTIME_CONFIG__ = ${serializeSafeInlineJson(config)};`;
+  const digest = createHash('sha256')
+    .update(scriptBody, 'utf8')
+    .digest('base64');
+  return {
+    config,
+    scriptBody,
+    scriptTag: `<script id="oliv-runtime-config">${scriptBody}</script>`,
+    scriptCspHash: `sha256-${digest}`,
+  };
+}
+
+/**
+ * Append a SHA-256 script hash (`'sha256-...'`) into the `script-src` directive
+ * of a Content-Security-Policy header without weakening CSP to `'unsafe-inline'`.
+ */
+export function appendCspScriptHash(cspHeader, scriptCspHash) {
+  const csp = String(cspHeader || '');
+  const hash = String(scriptCspHash || '').trim();
+  if (!csp || !hash) return csp;
+  const token = `'${hash}'`;
+  if (csp.includes(token)) return csp;
+  if (/\bscript-src\b/i.test(csp)) {
+    return csp.replace(/(\bscript-src\b[^;]*)/i, `$1 ${token}`);
+  }
+  return `${csp}; script-src 'self' ${token}`;
+}
+
 /**
  * Inject CSP-safe `<meta>` runtime tags into authenticated `index.html`:
  *  - `oliv-default-provider="gemini"` when Gemini is configured without OpenAI
@@ -182,7 +248,7 @@ function escapeHtmlAttr(value) {
  *  - `oliv-cesium-token` / `oliv-google-maps-key` / `oliv-mapillary-token` when
  *    those browser-exposed client keys are provided as Cloud Run runtime env vars
  *
- * Uses zero inline `<script>` and NEVER writes server secrets.
+ * NEVER writes server secrets.
  */
 export function injectRuntimeClientMeta(html, currentEnv = process.env) {
   let out = String(html || '');
@@ -226,6 +292,45 @@ export function injectRuntimeClientMeta(html, currentEnv = process.env) {
 
   if (tags.length === 0) return out;
   return out.replace(/<\/head>/i, `${tags.join('\n')}\n</head>`);
+}
+
+/**
+ * Inject BOTH `<meta>` runtime tags AND a synchronous `<script id="oliv-runtime-config">`
+ * block into `<head>` BEFORE any module `<script>` tag executes, eliminating
+ * cold-boot races where upstream layers/providers evaluate before
+ * `fetch('/api/oliv/runtime-config')` settles.
+ *
+ * Returns `{ html, scriptCspHash, config }` so the caller can whitelist the
+ * exact SHA-256 hash in the response's `Content-Security-Policy` header.
+ */
+export function injectRuntimeClientBootstrap(html, currentEnv = process.env) {
+  let out = injectRuntimeClientMeta(html, currentEnv);
+  const { config, scriptTag, scriptCspHash } =
+    buildRuntimeBootstrapScript(currentEnv);
+  if (!/<\/head>/i.test(out)) {
+    return { html: out, scriptCspHash, config };
+  }
+
+  // Strip any stale injected bootstrap script before re-injecting.
+  out = out.replace(
+    /\s*<script\s+id="oliv-runtime-config">[\s\S]*?<\/script>\s*/gi,
+    '\n',
+  );
+
+  // Inject inside <head> strictly BEFORE the first <script tag in <head> (or before </head>).
+  const headCloseIdx = out.search(/<\/head>/i);
+  const headSection = out.slice(0, headCloseIdx);
+  const firstScriptInHead = headSection.search(/<script\b/i);
+  if (firstScriptInHead >= 0) {
+    out =
+      out.slice(0, firstScriptInHead) +
+      `${scriptTag}\n  ` +
+      out.slice(firstScriptInHead);
+  } else {
+    out = out.replace(/<\/head>/i, `  ${scriptTag}\n</head>`);
+  }
+
+  return { html: out, scriptCspHash, config };
 }
 
 /**

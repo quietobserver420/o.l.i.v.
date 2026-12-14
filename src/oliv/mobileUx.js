@@ -113,7 +113,11 @@ export function registerOlivServiceWorker(targetWindow = globalThis) {
 }
 
 const MOBILE_UX_STYLES = `
-/* ── O.L.I.V. Cloud Run Read-Only POWER UP Guard (all viewports) ── */
+/* ── O.L.I.V. Cloud Run Read-Only POWER UP Guard & Modal Layering (all viewports) ── */
+#key-setup {
+  z-index: 1350 !important;
+}
+
 body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
   display: none !important;
 }
@@ -272,17 +276,17 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
     pointer-events: none !important;
   }
 
-  /* ── 1b. Live Loading Toast Pill Clearance (strictly below [Search][Mic][Ask] row) ── */
+  /* ── 1b. Live Loading & HUD Status Toast Clearance (strictly below [Search][Mic][Ask] and left of [⚡][🌐][▶]) ── */
   body.oliv-mobile #global-loading-status,
   body.oliv-mobile #traffic-sync-chip,
   body.oliv-mobile #cctv-sync-chip {
     top: calc(env(safe-area-inset-top, 0px) + 106px) !important;
-    left: 10px !important;
+    left: 12px !important;
     right: auto !important;
     transform: none !important;
-    max-width: calc(100vw - 20px) !important;
-    padding: 6px 12px !important;
-    gap: 8px !important;
+    max-width: calc(100vw - 88px) !important;
+    padding: 6px 11px !important;
+    gap: 7px !important;
     box-sizing: border-box !important;
     overflow: hidden !important;
     justify-content: flex-start !important;
@@ -298,6 +302,21 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
     top: calc(env(safe-area-inset-top, 0px) + 174px) !important;
   }
 
+  body.oliv-mobile #oliv-hud-toast,
+  body.oliv-mobile #toast {
+    top: calc(env(safe-area-inset-top, 0px) + 104px) !important;
+    bottom: auto !important;
+    left: 12px !important;
+    right: auto !important;
+    transform: none !important;
+    max-width: calc(100vw - 88px) !important;
+    box-sizing: border-box !important;
+    text-align: left !important;
+    white-space: normal !important;
+    overflow-wrap: anywhere !important;
+    line-height: 1.3 !important;
+  }
+
   body.oliv-mobile #global-loading-label {
     flex: 0 1 auto !important;
     min-width: 0 !important;
@@ -309,7 +328,7 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
   body.oliv-mobile #global-loading-detail {
     flex: 1 1 auto !important;
     min-width: 0 !important;
-    max-width: 44vw !important;
+    max-width: 100% !important;
     overflow: hidden !important;
     text-overflow: ellipsis !important;
     white-space: nowrap !important;
@@ -661,12 +680,12 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
     pointer-events: none !important;
   }
 
-  /* ── 3. Collapsed Timeline Pill (● LIVE · HH:MM UTC [· ACDT/ACST]) ── */
+  /* ── 3. Collapsed Timeline Pill (● LIVE · HH:MM [UTC/ACDT/ACST]) — always visible across all zoom levels ── */
   body.oliv-mobile:not(.oliv-mobile-timeline-expanded) #world-timeline {
     display: none !important;
   }
 
-  body.oliv-mobile.oliv-has-timeline:not([data-mobile-sheet]):not(.oliv-mobile-chat-open):not(.oliv-mobile-library-open):not(.oliv-mobile-keysetup-open):not(.oliv-mobile-search-open):not(.cockpit-mode):not(.recording-mode):not(.ui-clean-view) #oliv-mobile-timeline-pill {
+  body.oliv-mobile:not([data-mobile-sheet]):not(.oliv-mobile-chat-open):not(.oliv-mobile-library-open):not(.oliv-mobile-keysetup-open):not(.oliv-mobile-search-open):not(.cockpit-mode):not(.recording-mode):not(.ui-clean-view) #oliv-mobile-timeline-pill {
     position: fixed;
     left: 50%;
     bottom: calc(var(--oliv-tab-space) + 10px);
@@ -676,7 +695,7 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
     align-items: center;
     gap: 6px;
     height: 30px;
-    max-width: calc(100vw - 108px);
+    max-width: calc(100vw - 112px);
     padding: 0 8px 0 10px;
     border-radius: 999px;
     border: 1px solid rgba(0, 229, 255, 0.34);
@@ -733,6 +752,10 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
   #oliv-mobile-timeline-pill .oliv-tl-caret {
     opacity: 0.7;
     font-size: 10px;
+  }
+
+  #oliv-mobile-timeline-pill .oliv-tl-caret[hidden] {
+    display: none;
   }
 
   body.oliv-mobile.oliv-mobile-timeline-expanded:not([data-mobile-sheet]):not(.oliv-mobile-chat-open):not(.oliv-mobile-library-open):not(.oliv-mobile-keysetup-open):not(.oliv-mobile-search-open) #world-timeline {
@@ -840,14 +863,14 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
     cursor: pointer;
   }
 
-  /* Keep #view-switcher clear of collapsed bottom pill */
+  /* Keep #view-switcher clear of #oliv-my-location-btn and collapsed bottom pill */
   body.mobile-shell:not(.cockpit-mode) #view-switcher {
-    right: 10px !important;
-    bottom: calc(var(--oliv-tab-space) + 10px) !important;
+    right: 12px !important;
+    bottom: calc(var(--oliv-tab-space) + 56px) !important;
   }
 
   body.mobile-shell.oliv-mobile-timeline-expanded:not(.cockpit-mode) #view-switcher {
-    bottom: calc(var(--oliv-tab-space) + 104px) !important;
+    bottom: calc(var(--oliv-tab-space) + 114px) !important;
   }
 
   body.mobile-shell[data-mobile-sheet] :is(#view-switcher, #oliv-mobile-hud-triggers, #oliv-mobile-timeline-pill, #oliv-mobile-attribution-btn, #oliv-mobile-attribution-popover) {
@@ -1810,9 +1833,8 @@ export function installOlivMobileUx(targetWindow = globalThis) {
     const timelineEl = doc.getElementById('world-timeline');
     const hasTimeline = Boolean(timelineEl);
     toggleClassIfChanged(doc.body, 'oliv-has-timeline', hasTimeline);
-    if (!hasTimeline) {
-      if (timelineExpanded) setTimelineExpanded(false);
-      return;
+    if (!hasTimeline && timelineExpanded) {
+      setTimelineExpanded(false);
     }
 
     let pill = doc.getElementById('oliv-mobile-timeline-pill');
@@ -1822,7 +1844,7 @@ export function installOlivMobileUx(targetWindow = globalThis) {
       pill.type = 'button';
       pill.setAttribute('aria-expanded', 'false');
       pill.setAttribute('aria-controls', 'world-timeline');
-      pill.setAttribute('aria-label', 'Toggle world timeline'); // i18n-ignore: O.L.I.V. mobile UX
+      pill.setAttribute('aria-label', 'Live clock and world timeline'); // i18n-ignore: O.L.I.V. mobile UX
 
       const dot = doc.createElement('span');
       dot.className = 'oliv-tl-dot is-live';
@@ -1856,17 +1878,24 @@ export function installOlivMobileUx(targetWindow = globalThis) {
       caret.setAttribute('aria-hidden', 'true');
       caret.textContent = '▴'; // i18n-ignore: O.L.I.V. mobile UX
       pill.append(dot, label, tzChip, caret);
-      pill.addEventListener('click', () =>
-        setTimelineExpanded(!timelineExpanded),
-      );
+      pill.addEventListener('click', () => {
+        if (doc.getElementById('world-timeline')) {
+          setTimelineExpanded(!timelineExpanded);
+        } else {
+          void toggleClockTimezone();
+        }
+      });
       doc.body.appendChild(pill);
     }
 
-    const live = isTimelineLive(timelineEl);
-    const singleClock = extractTimelineSingleClock(timelineEl, clockTzMode);
+    const live = hasTimeline ? isTimelineLive(timelineEl) : true;
+    const singleClock = hasTimeline
+      ? extractTimelineSingleClock(timelineEl, clockTzMode)
+      : formatSingleClockTime(new Date(), clockTzMode);
     const dot = pill.querySelector('.oliv-tl-dot');
     const text = pill.querySelector('.oliv-tl-text');
     const tzChip = pill.querySelector('#oliv-mobile-tz-toggle');
+    const caret = pill.querySelector('.oliv-tl-caret');
     toggleClassIfChanged(dot, 'is-live', live);
     // i18n-ignore: O.L.I.V. mobile UX
     setTextIfChanged(
@@ -1882,7 +1911,13 @@ export function installOlivMobileUx(targetWindow = globalThis) {
       );
       setTextIfChanged(tzChip, singleClock.badge);
     }
-    syncExpandedTimelineHeaderSaSuffix();
+    if (caret) {
+      caret.hidden = !hasTimeline;
+    }
+    setAttrIfChanged(pill, 'data-has-timeline', String(hasTimeline));
+    if (hasTimeline) {
+      syncExpandedTimelineHeaderSaSuffix();
+    }
   };
 
   // ── Compact ⓘ Attribution Button & Popover ──
@@ -2274,8 +2309,7 @@ export function installOlivMobileUx(targetWindow = globalThis) {
       mobile &&
       Boolean(keySetup) &&
       !keySetup.hidden &&
-      !keySetup.hasAttribute('hidden') &&
-      keySetup.classList?.contains?.('visible');
+      !keySetup.hasAttribute('hidden');
     const voiceActive = mobile && !chatOpen && isVoiceSessionActive(voiceCtrl);
 
     const wasChatOpen = doc.body.classList.contains('oliv-mobile-chat-open');
@@ -2609,6 +2643,28 @@ export function installOlivMobileUx(targetWindow = globalThis) {
     });
   }
 
+  const setI =
+    typeof targetWindow.setInterval === 'function'
+      ? targetWindow.setInterval.bind(targetWindow)
+      : setInterval;
+  const clearI =
+    typeof targetWindow.clearInterval === 'function'
+      ? targetWindow.clearInterval.bind(targetWindow)
+      : clearInterval;
+  const clockTicker = setI(() => {
+    if (
+      disposed ||
+      doc.visibilityState === 'hidden' ||
+      doc.documentElement?.getAttribute?.('data-oliv-hibernated') === 'true'
+    ) {
+      return;
+    }
+    if (isMobileViewport(targetWindow)) {
+      syncTimelinePill();
+    }
+  }, 15_000);
+  clockTicker?.unref?.();
+
   if (doc.readyState === 'loading') {
     listen(doc, 'DOMContentLoaded', sync, { once: true });
   } else {
@@ -2628,6 +2684,7 @@ export function installOlivMobileUx(targetWindow = globalThis) {
     disconnect() {
       if (disposed) return;
       disposed = true;
+      clearI(clockTicker);
       if (pendingPlaceTimer !== null) {
         clearTimeout(pendingPlaceTimer);
         pendingPlaceTimer = null;

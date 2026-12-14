@@ -42,8 +42,10 @@ export const REQUIRED_SOVEREIGN_FILES = Object.freeze([
   'src/oliv/storageVault.mjs',
   'src/oliv/timeUtils.mjs',
   'server/oliv/viteConfig.mjs',
+  'server/oliv/celestrakBridge.mjs',
   'server/oliv/cloudAuthGate.mjs',
   'server/oliv/cloudrunServer.mjs',
+  'server/oliv/feedCacheHardening.mjs',
   'server/oliv/serviceWorker.mjs',
   'server/oliv/openAqBridge.mjs',
   'server/oliv/openWatersAis.mjs',
@@ -110,12 +112,14 @@ export function verifySovereignWiring(files = {}) {
   if (
     !olivViteConfig.includes('viteOlivPlugin') ||
     !olivViteConfig.includes('olivServerPlugin') ||
+    !olivViteConfig.includes('celestrakBridge.mjs') ||
+    !olivViteConfig.includes('feedCacheHardening.mjs') ||
     !olivViteConfig.includes('openWatersAis.mjs') ||
     !olivViteConfig.includes('openAqBridge.mjs') ||
     !olivViteConfig.includes('/api/oliv/runtime-config')
   ) {
     errors.push(
-      'server/oliv/viteConfig.mjs must wire viteOlivPlugin, olivServerPlugin, openWatersAis.mjs, openAqBridge.mjs, and /api/oliv/runtime-config',
+      'server/oliv/viteConfig.mjs must wire viteOlivPlugin, olivServerPlugin, celestrakBridge.mjs, feedCacheHardening.mjs, openWatersAis.mjs, openAqBridge.mjs, and /api/oliv/runtime-config',
     );
   } else {
     checks.push('wiring:server/oliv/viteConfig.mjs');

@@ -217,30 +217,35 @@ test('Step 1F.1: __olivRenderBridge injects cleanly into src/render/cesium/appli
     assert.equal(okBeacon, true);
     assert.ok(runtime.getRequestRenderCalls() > beforeRender);
     const beacon = runtime.entitiesMap.get('oliv-user-gps-beacon');
+    const core = runtime.entitiesMap.get('oliv-user-gps-core');
     const pulse = runtime.entitiesMap.get('oliv-user-gps-pulse');
     const accuracy = runtime.entitiesMap.get('oliv-user-gps-accuracy');
     const heading = runtime.entitiesMap.get('oliv-user-gps-heading');
-    assert.ok(beacon && pulse && accuracy && heading);
+    assert.ok(beacon && core && pulse && accuracy && heading);
     assert.equal(beacon.point.heightReference, 'CLAMP_TO_GROUND');
     assert.equal(
       beacon.point.disableDepthTestDistance,
       Number.POSITIVE_INFINITY,
     );
     assert.equal(beacon.point.color.hex, '#00E5FF');
-    assert.equal(beacon.point.outlineColor.hex, '#D4AF37');
+    assert.equal(beacon.point.outlineColor.hex, '#FFFFFF');
+    assert.equal(beacon.point.eyeOffset.z, -5);
+    assert.equal(core.point.color.hex, '#FFFFFF');
+    assert.equal(core.point.eyeOffset.z, -6);
     assert.equal(accuracy.ellipse.semiMajorAxis, 35);
     assert.equal(accuracy.ellipse.heightReference, 'CLAMP_TO_GROUND');
     assert.equal(accuracy.ellipse.classificationType, 'BOTH');
     assert.equal(heading.polyline.clampToGround, true);
 
-    // Clearing GPS beacon removes all 4 entities
+    // Clearing GPS beacon removes all 5 entities
     bridge.setGpsBeacon({ visible: false });
+    assert.equal(runtime.entitiesMap.has('oliv-user-gps-core'), false);
     assert.equal(runtime.entitiesMap.has('oliv-user-gps-beacon'), false);
     assert.equal(runtime.entitiesMap.has('oliv-user-gps-pulse'), false);
     assert.equal(runtime.entitiesMap.has('oliv-user-gps-accuracy'), false);
     assert.equal(runtime.entitiesMap.has('oliv-user-gps-heading'), false);
 
-    // 4. syncVaultWaypoints renders Ophis Gold pins with CLAMP_TO_GROUND + POSITIVE_INFINITY
+    // 4. syncVaultWaypoints renders Ophis Gold pins with standardized oliv-waypoint-* IDs below GPS eyeOffset
     const renderedCount = bridge.syncVaultWaypoints([
       {
         id: 'wp-mallala',
@@ -250,10 +255,11 @@ test('Step 1F.1: __olivRenderBridge injects cleanly into src/render/cesium/appli
       },
     ]);
     assert.equal(renderedCount, 1);
-    const wpEntity = runtime.entitiesMap.get('oliv-vault-wp-wp-mallala');
+    const wpEntity = runtime.entitiesMap.get('oliv-waypoint-wp-mallala');
     assert.ok(wpEntity);
     assert.equal(wpEntity.point.color.hex, '#D4AF37');
     assert.equal(wpEntity.point.heightReference, 'CLAMP_TO_GROUND');
+    assert.equal(wpEntity.point.eyeOffset.z, 0);
     assert.equal(
       wpEntity.point.disableDepthTestDistance,
       Number.POSITIVE_INFINITY,
@@ -438,11 +444,11 @@ test('Step 1F.2: myLocation.mjs shows LOCATING GPS..., falls back after 7s high-
   await gps.dropPin();
   assert.equal(bridgeCalls.waypoints.at(-1).length, 2);
 
-  // CSS places Drop Pin cleanly above #oliv-my-location-btn without covering bottom LIVE clock pill
+  // CSS places Drop Pin + Pins (N) row cleanly above #oliv-my-location-btn without covering bottom LIVE clock pill
   const css = win.document.getElementById('oliv-my-location-styles').textContent;
   assert.match(
     css,
-    /body\.oliv-mobile #oliv-drop-gps-pin-btn\s*\{[\s\S]*position:\s*fixed;[\s\S]*right:\s*12px;[\s\S]*bottom:\s*calc\(var\(--mobile-nav-h,\s*58px\)\s*\+\s*58px/,
+    /body\.oliv-mobile #oliv-gps-pin-row\s*\{[\s\S]*position:\s*fixed;[\s\S]*right:\s*12px;[\s\S]*bottom:\s*calc\(var\(--mobile-nav-h,\s*58px\)\s*\+\s*52px/,
   );
 
   gps.disconnect();

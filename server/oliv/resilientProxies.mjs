@@ -1243,18 +1243,23 @@ export async function fetchResilientRegionalNews(
 
 /**
  * Create a resilient `/api/regional-brief` middleware that completes within
- * `<= 4s` even when news upstreams stall on datacenter IPs.
+ * `<= 4s` even when news upstreams stall on datacenter IPs, backed by Upstash
+ * Redis primary (5m) + 72-hour stale-on-error retention across cold starts.
  */
 export function createResilientRegionalBriefMiddleware({
   placeProvider = fetchRegionalPlace,
   weatherProvider = fetchRegionalWeather,
   fetchImpl = (...args) => globalThis.fetch(...args),
+  env = () => process.env,
+  upstashCache = null,
   now = Date.now,
   timeoutMs = RESILIENT_UPSTREAM_TIMEOUT_MS,
 } = {}) {
   const cache = new Map();
   const inFlight = new Map();
+  const redis = upstashCache || createUpstashCache({ env, fetchImpl });
   const limiter = makeRateLimiter({ windowMs: 60_000, max: 30, globalMax: 90 });
+  const REGIONAL_BRIEF_STALE_TTL_SEC = 259_200; // 72h
 
   async function refresh(point, key) {
     const [placeRes, weatherRes] = await Promise.allSettled([
@@ -1298,9 +1303,25 @@ export function createResilientRegionalBriefMiddleware({
       newsFetchedAt: retrievedAt,
       articles: news.articles,
     };
-    cache.set(key, { payload, cachedAt: now() });
+    const record = { payload, cachedAt: now() };
+    cache.set(key, record);
     while (cache.size > REGIONAL_BRIEF_MAX_CACHE) {
       cache.delete(cache.keys().next().value);
+    }
+    if (redis.isEnabled()) {
+      const redisKey = `feeds:regional-brief:${key}`;
+      void Promise.allSettled([
+        redis.setJson(
+          redisKey,
+          record,
+          Math.round(REGIONAL_BRIEF_CACHE_MS / 1000),
+        ),
+        redis.setJson(
+          `${redisKey}:stale`,
+          record,
+          REGIONAL_BRIEF_STALE_TTL_SEC,
+        ),
+      ]);
     }
     return payload;
   }
@@ -1331,6 +1352,7 @@ export function createResilientRegionalBriefMiddleware({
       return;
     }
     const key = `${(Math.round(point.latitude * 10) / 10).toFixed(1)},${(Math.round(point.longitude * 10) / 10).toFixed(1)}`;
+    const redisKey = `feeds:regional-brief:${key}`;
     const cached = cache.get(key);
     if (cached && now() - cached.cachedAt <= REGIONAL_BRIEF_CACHE_MS) {
       res.writeHead(200, {
@@ -1340,6 +1362,22 @@ export function createResilientRegionalBriefMiddleware({
       });
       res.end(JSON.stringify({ ...cached.payload, status: 'cached' }));
       return;
+    }
+    if (!cached && redis.isEnabled()) {
+      const remote = await redis.getJson(redisKey);
+      if (remote?.payload) {
+        cache.set(key, {
+          payload: remote.payload,
+          cachedAt: Number.isFinite(remote.cachedAt) ? remote.cachedAt : now(),
+        });
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'public, max-age=60',
+          'X-Regional-Brief': 'UPSTASH-HIT',
+        });
+        res.end(JSON.stringify({ ...remote.payload, status: 'cached' }));
+        return;
+      }
     }
     try {
       const payload = await coalesceProxyRequest(inFlight, key, () =>
@@ -1352,6 +1390,18 @@ export function createResilientRegionalBriefMiddleware({
       });
       res.end(JSON.stringify(payload));
     } catch {
+      const stale =
+        cached ||
+        (redis.isEnabled() ? await redis.getJson(`${redisKey}:stale`) : null);
+      if (stale?.payload) {
+        res.writeHead(200, {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+          'X-Regional-Brief': 'STALE-ERROR',
+        });
+        res.end(JSON.stringify({ ...stale.payload, status: 'stale' }));
+        return;
+      }
       res.writeHead(502, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ error: 'Regional briefing unavailable' }));
     }
