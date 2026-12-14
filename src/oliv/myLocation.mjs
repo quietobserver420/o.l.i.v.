@@ -30,6 +30,17 @@
 import { showOlivHudToast } from './hibernateGuard.mjs';
 
 export const GPS_STATES = Object.freeze(['off', 'locate', 'follow']);
+export const GPS_HIGH_ACCURACY_TIMEOUT_MS = 7_000;
+export const GPS_LOCATE_HIGH_ACCURACY_OPTIONS = Object.freeze({
+  enableHighAccuracy: true,
+  timeout: GPS_HIGH_ACCURACY_TIMEOUT_MS,
+  maximumAge: 5_000,
+});
+export const GPS_FALLBACK_QUERY_OPTIONS = Object.freeze({
+  enableHighAccuracy: false,
+  timeout: 10_000,
+  maximumAge: 30_000,
+});
 export const GPS_QUERY_OPTIONS = Object.freeze({
   enableHighAccuracy: true,
   timeout: 10_000,
@@ -162,7 +173,13 @@ function resolveColor(hex, alpha, geoBridge) {
   return { css: hex, alpha: alpha ?? 1 };
 }
 
-function readCameraAltitudeMeters(viewer, targetWindow) {
+function readCameraAltitudeMeters(renderBridge, viewer, targetWindow) {
+  if (renderBridge?.isReady?.()) {
+    const view = renderBridge.getCameraView?.();
+    if (Number.isFinite(view?.height) && view.height >= 0) {
+      return view.height;
+    }
+  }
   const height = viewer?.camera?.positionCartographic?.height;
   if (Number.isFinite(height) && height >= 0) return height;
   const fallback =
@@ -177,8 +194,9 @@ const MY_LOCATION_STYLES = `
   position: fixed;
   z-index: 166;
   display: inline-flex;
-  align-items: center;
-  gap: 6px;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 8px;
   right: 16px;
   bottom: 124px;
   pointer-events: auto;
@@ -191,10 +209,19 @@ body:is(.cockpit-mode, .scene-playback-mode, .ui-clean-view, .recording-mode, .o
 
 @media (max-width: 767.98px) {
   body.oliv-mobile #oliv-gps-dock {
-    right: 10px;
-    bottom: calc(var(--oliv-tab-space, calc(58px + env(safe-area-inset-bottom, 0px))) + 10px);
+    right: 12px;
+    bottom: calc(var(--mobile-nav-h, 58px) + env(safe-area-inset-bottom, 0px) + 10px);
+    flex-direction: column;
+    align-items: flex-end;
   }
-  body.oliv-mobile[data-mobile-sheet] #oliv-gps-dock {
+  body.oliv-mobile #oliv-drop-gps-pin-btn {
+    position: fixed;
+    right: 12px;
+    bottom: calc(var(--mobile-nav-h, 58px) + 58px + env(safe-area-inset-bottom, 0px));
+    z-index: 167;
+  }
+  body.oliv-mobile[data-mobile-sheet] #oliv-gps-dock,
+  body.oliv-mobile[data-mobile-sheet] #oliv-drop-gps-pin-btn {
     display: none !important;
   }
 }
@@ -271,6 +298,8 @@ const RETICLE_SVG = `<svg viewBox="0 0 24 24" width="18" height="18" fill="none"
 export function installMyLocationBeacon(
   targetWindow = globalThis,
   {
+    getRenderBridge = () =>
+      targetWindow.__olivRenderBridge || globalThis.__olivRenderBridge || null,
     getViewer = () => targetWindow.__OLIV_ACTIVE_VIEWER__ || null,
     getGeoBridge = () => targetWindow.__OLIV_GLOBE_GEO__ || null,
     vault = null,
@@ -286,6 +315,7 @@ export function installMyLocationBeacon(
       tap: () => 'off',
       turnOff: () => 'off',
       dropPin: async () => null,
+      syncSavedWaypoints: async () => 0,
       disconnect: () => {},
     };
   }
@@ -303,6 +333,7 @@ export function installMyLocationBeacon(
   let lastCoarseWarnedAt = 0;
   let longPressTimer = null;
   let suppressNextClick = false;
+  let locateRequestSeq = 0;
   const waypointEntityIds = new Set();
 
   const scheduleTimer =
@@ -315,6 +346,7 @@ export function installMyLocationBeacon(
       : clearTimeout;
 
   const getGeolocation = () => targetWindow.navigator?.geolocation || null;
+  const getActiveVault = () => vault || targetWindow.olivVault || null;
 
   const ensureStyles = () => {
     if (!doc.head || doc.getElementById('oliv-my-location-styles')) return;
@@ -341,6 +373,11 @@ export function installMyLocationBeacon(
   };
 
   const removeBeaconEntities = () => {
+    const bridge = getRenderBridge();
+    if (bridge?.isReady?.() && typeof bridge.setGpsBeacon === 'function') {
+      bridge.setGpsBeacon({ visible: false });
+      return;
+    }
     const viewer = getViewer();
     const entities = viewer?.entities;
     if (!entities?.removeById) return;
@@ -355,6 +392,21 @@ export function installMyLocationBeacon(
       removeBeaconEntities();
       return;
     }
+    const heading = Number.isFinite(compassHeadingDeg)
+      ? compassHeadingDeg
+      : currentFix.heading;
+    const bridge = getRenderBridge();
+    if (bridge?.isReady?.() && typeof bridge.setGpsBeacon === 'function') {
+      bridge.setGpsBeacon({
+        lon: currentFix.lon,
+        lat: currentFix.lat,
+        accuracyMeters: currentFix.accuracy,
+        headingDeg: state === 'follow' ? heading : null,
+        visible: true,
+      });
+      return;
+    }
+
     const viewer = getViewer();
     const entities = viewer?.entities;
     if (!entities?.add) return;
@@ -400,9 +452,6 @@ export function installMyLocationBeacon(
     });
 
     // Optional compass heading wedge/ray in FOLLOW state
-    const heading = Number.isFinite(compassHeadingDeg)
-      ? compassHeadingDeg
-      : currentFix.heading;
     if (state === 'follow' && Number.isFinite(heading)) {
       const wedgeLen = Math.max(45, Math.min(2500, radiusM * 1.6));
       const leftEdge = offsetGeodeticPoint(lat, lon, heading - 18, wedgeLen);
@@ -429,19 +478,86 @@ export function installMyLocationBeacon(
     viewer?.scene?.requestRender?.();
   };
 
-  const flyToFix = (fix, { force = false } = {}) => {
+  const syncSavedWaypoints = async () => {
+    if (disposed) return 0;
+    const activeVault = getActiveVault();
+    if (!activeVault?.getAll) return 0;
+    let waypoints = [];
+    try {
+      waypoints = (await activeVault.getAll('waypoints')) || [];
+    } catch {
+      return 0;
+    }
+    if (!Array.isArray(waypoints)) return 0;
+
+    const bridge = getRenderBridge();
+    if (
+      bridge?.isReady?.() &&
+      typeof bridge.syncVaultWaypoints === 'function'
+    ) {
+      return bridge.syncVaultWaypoints(waypoints);
+    }
+
     const viewer = getViewer();
-    if (!viewer?.camera?.flyTo || !fix) return;
     const geo = getGeoBridge();
-    const currentAlt = readCameraAltitudeMeters(viewer, targetWindow);
-    const targetAlt = force
-      ? resolveGpsFlyAltitude(currentAlt)
-      : resolveGpsFlyAltitude(currentAlt);
+    if (!viewer?.entities?.add) return 0;
+    for (const prevId of waypointEntityIds) {
+      viewer.entities.removeById?.(prevId);
+    }
+    waypointEntityIds.clear();
+    for (const record of waypoints) {
+      if (
+        !record ||
+        !Number.isFinite(record.lat) ||
+        !Number.isFinite(record.lon)
+      ) {
+        continue;
+      }
+      const entityId = `oliv-waypoint-${record.id}`;
+      waypointEntityIds.add(entityId);
+      viewer.entities.removeById?.(entityId);
+      viewer.entities.add({
+        id: entityId,
+        name: record.label,
+        position: geodeticToCartesian3(record.lon, record.lat, 0, geo),
+        point: {
+          pixelSize: 9,
+          color: resolveColor('#D4AF37', 1.0, geo),
+          outlineColor: resolveColor('#080C14', 1.0, geo),
+          outlineWidth: 2,
+          disableDepthTestDistance: Number.POSITIVE_INFINITY,
+        },
+      });
+    }
+    viewer.scene?.requestRender?.();
+    return waypointEntityIds.size;
+  };
+
+  const flyToFix = (fix) => {
+    if (!fix) return false;
+    const bridge = getRenderBridge();
+    const viewer = getViewer();
+    const currentAlt = readCameraAltitudeMeters(bridge, viewer, targetWindow);
+    const targetAlt = resolveGpsFlyAltitude(currentAlt);
+    if (bridge?.isReady?.() && typeof bridge.flyToDegrees === 'function') {
+      return bridge.flyToDegrees({
+        lon: fix.lon,
+        lat: fix.lat,
+        height: targetAlt,
+        headingDeg: 0,
+        pitchDeg: -90,
+        duration: 1.35,
+      });
+    }
+    if (!viewer?.camera?.flyTo) return false;
+    const geo = getGeoBridge();
     const destination = geodeticToCartesian3(fix.lon, fix.lat, targetAlt, geo);
     viewer.camera.flyTo({
       destination,
       duration: 1.35,
     });
+    viewer.scene?.requestRender?.();
+    return true;
   };
 
   const syncUi = () => {
@@ -527,6 +643,7 @@ export function installMyLocationBeacon(
     ) {
       return;
     }
+    const hadPreviousFix = Boolean(currentFix);
     currentFix = {
       lat: coords.latitude,
       lon: coords.longitude,
@@ -543,11 +660,17 @@ export function installMyLocationBeacon(
     if (coarseMsg && Date.now() - lastCoarseWarnedAt > 15_000) {
       lastCoarseWarnedAt = Date.now();
       showOlivHudToast(doc, coarseMsg, { durationMs: 4200, tone: 'gold' });
+    } else if (!hadPreviousFix) {
+      // i18n-ignore: O.L.I.V. GPS locked toast
+      showOlivHudToast(doc, 'GPS BEACON LOCKED', {
+        durationMs: 1800,
+        tone: 'cyan',
+      });
     }
 
     renderBeaconEntities();
     if (fly || state === 'follow') {
-      flyToFix(currentFix, { force: fly });
+      flyToFix(currentFix);
     }
     syncUi();
   };
@@ -580,11 +703,42 @@ export function installMyLocationBeacon(
     clearGpsWatch();
     detachOrientation();
     state = 'locate';
+    locateRequestSeq += 1;
+    const reqSeq = locateRequestSeq;
     syncUi();
+    // i18n-ignore: O.L.I.V. GPS locating toast
+    showOlivHudToast(doc, 'LOCATING GPS...', {
+      durationMs: GPS_HIGH_ACCURACY_TIMEOUT_MS,
+      tone: 'cyan',
+    });
     geoApi.getCurrentPosition(
-      (pos) => handlePositionFix(pos, { fly: true }),
-      handlePositionError,
-      GPS_QUERY_OPTIONS,
+      (pos) => {
+        if (disposed || state === 'off' || reqSeq !== locateRequestSeq) return;
+        handlePositionFix(pos, { fly: true });
+      },
+      (err) => {
+        if (disposed || state === 'off' || reqSeq !== locateRequestSeq) return;
+        if (Number(err?.code) === 3) {
+          geoApi.getCurrentPosition(
+            (pos) => {
+              if (disposed || state === 'off' || reqSeq !== locateRequestSeq) {
+                return;
+              }
+              handlePositionFix(pos, { fly: true });
+            },
+            (fallbackErr) => {
+              if (disposed || state === 'off' || reqSeq !== locateRequestSeq) {
+                return;
+              }
+              handlePositionError(fallbackErr);
+            },
+            GPS_FALLBACK_QUERY_OPTIONS,
+          );
+          return;
+        }
+        handlePositionError(err);
+      },
+      GPS_LOCATE_HIGH_ACCURACY_OPTIONS,
     );
     return state;
   };
@@ -610,6 +764,7 @@ export function installMyLocationBeacon(
   };
 
   const turnOff = ({ silent = false } = {}) => {
+    locateRequestSeq += 1;
     clearGpsWatch();
     detachOrientation();
     pausedFollowForHibernate = false;
@@ -638,7 +793,7 @@ export function installMyLocationBeacon(
   const dropPin = async () => {
     const fix = getUserLocation();
     if (!fix) return null;
-    const activeVault = vault || targetWindow.olivVault;
+    const activeVault = getActiveVault();
     const createdAt = new Date().toISOString();
     const record = {
       id: `gps-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
@@ -654,26 +809,35 @@ export function installMyLocationBeacon(
     };
     if (activeVault?.put) {
       await activeVault.put('waypoints', record);
-    }
-    // Render a local gold waypoint pin marker on the globe
-    const viewer = getViewer();
-    const geo = getGeoBridge();
-    if (viewer?.entities?.add) {
-      const entityId = `oliv-waypoint-${record.id}`;
-      waypointEntityIds.add(entityId);
-      viewer.entities.add({
-        id: entityId,
-        name: record.label,
-        position: geodeticToCartesian3(record.lon, record.lat, 0, geo),
-        point: {
-          pixelSize: 9,
-          color: resolveColor('#D4AF37', 1.0, geo),
-          outlineColor: resolveColor('#080C14', 1.0, geo),
-          outlineWidth: 2,
-          disableDepthTestDistance: Number.POSITIVE_INFINITY,
-        },
-      });
-      viewer.scene?.requestRender?.();
+      await syncSavedWaypoints();
+    } else {
+      const bridge = getRenderBridge();
+      if (
+        bridge?.isReady?.() &&
+        typeof bridge.syncVaultWaypoints === 'function'
+      ) {
+        bridge.syncVaultWaypoints([record]);
+      } else {
+        const viewer = getViewer();
+        const geo = getGeoBridge();
+        if (viewer?.entities?.add) {
+          const entityId = `oliv-waypoint-${record.id}`;
+          waypointEntityIds.add(entityId);
+          viewer.entities.add({
+            id: entityId,
+            name: record.label,
+            position: geodeticToCartesian3(record.lon, record.lat, 0, geo),
+            point: {
+              pixelSize: 9,
+              color: resolveColor('#D4AF37', 1.0, geo),
+              outlineColor: resolveColor('#080C14', 1.0, geo),
+              outlineWidth: 2,
+              disableDepthTestDistance: Number.POSITIVE_INFINITY,
+            },
+          });
+          viewer.scene?.requestRender?.();
+        }
+      }
     }
     // i18n-ignore: O.L.I.V. local GPS pin confirmation toast
     showOlivHudToast(doc, 'PIN SAVED TO LOCAL VAULT', {
@@ -746,11 +910,31 @@ export function installMyLocationBeacon(
     syncUi();
   };
 
+  const onRenderBridgeReady = () => {
+    if (disposed) return;
+    void syncSavedWaypoints();
+    if (state !== 'off' && currentFix) {
+      renderBeaconEntities();
+    }
+  };
+
+  targetWindow.addEventListener?.(
+    'oliv:render-bridge-ready',
+    onRenderBridgeReady,
+  );
+  if (globalThis !== targetWindow) {
+    globalThis.addEventListener?.(
+      'oliv:render-bridge-ready',
+      onRenderBridgeReady,
+    );
+  }
+
   if (doc.readyState === 'loading') {
     doc.addEventListener?.('DOMContentLoaded', ensureControls, { once: true });
   } else {
     ensureControls();
   }
+  void syncSavedWaypoints();
 
   // Integrate with 3-minute auto-hibernate guard so watchPosition pauses when
   // hidden and resumes smoothly if FOLLOW mode was active.
@@ -787,11 +971,29 @@ export function installMyLocationBeacon(
     turnOff,
     dropPin,
     renderBeaconEntities,
+    syncSavedWaypoints,
     disconnect() {
       if (disposed) return;
       disposed = true;
       unregisterHibernate();
+      targetWindow.removeEventListener?.(
+        'oliv:render-bridge-ready',
+        onRenderBridgeReady,
+      );
+      if (globalThis !== targetWindow) {
+        globalThis.removeEventListener?.(
+          'oliv:render-bridge-ready',
+          onRenderBridgeReady,
+        );
+      }
       turnOff({ silent: true });
+      const bridge = getRenderBridge();
+      if (
+        bridge?.isReady?.() &&
+        typeof bridge.syncVaultWaypoints === 'function'
+      ) {
+        bridge.syncVaultWaypoints([]);
+      }
       const viewer = getViewer();
       if (viewer?.entities?.removeById) {
         for (const id of waypointEntityIds) {

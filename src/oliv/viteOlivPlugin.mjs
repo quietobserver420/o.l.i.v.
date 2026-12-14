@@ -304,11 +304,270 @@ export function rewriteOsmTiles(code, id, options = {}) {
 }
 
 /**
+ * Construct the in-memory runtime snippet injected inside
+ * `src/render/cesium/applicationViewer.js` (where `Cesium` and `viewer` are
+ * natively in scope, keeping zero `cesium` imports inside `src/oliv/`).
+ */
+export function buildOlivRenderBridgeSnippet() {
+  return `(() => {
+      const olivVaultWaypointIds = new Set();
+      const olivOffsetDeg = (latDeg, lonDeg, bearingDeg, distMeters) => {
+        const R = 6378137.0;
+        const ad = distMeters / R;
+        const br = (bearingDeg * Math.PI) / 180;
+        const lat1 = (latDeg * Math.PI) / 180;
+        const lon1 = (lonDeg * Math.PI) / 180;
+        const sinLat1 = Math.sin(lat1);
+        const cosLat1 = Math.cos(lat1);
+        const sinAd = Math.sin(ad);
+        const cosAd = Math.cos(ad);
+        const lat2 = Math.asin(sinLat1 * cosAd + cosLat1 * sinAd * Math.cos(br));
+        const lon2 =
+          lon1 +
+          Math.atan2(
+            Math.sin(br) * sinAd * cosLat1,
+            cosAd - sinLat1 * Math.sin(lat2),
+          );
+        return {
+          lat: (lat2 * 180) / Math.PI,
+          lon: (((lon2 * 180) / Math.PI + 540) % 360) - 180,
+        };
+      };
+      const olivCssColor = (hex, alpha = 1) => {
+        const base = Cesium.Color.fromCssColorString(hex);
+        return typeof alpha === 'number' && alpha < 1 && typeof base?.withAlpha === 'function'
+          ? base.withAlpha(alpha)
+          : base;
+      };
+      const olivBridge = {
+        isReady() {
+          return Boolean(
+            viewer && !viewer.isDestroyed?.() && viewer.camera && viewer.scene,
+          );
+        },
+        flyToDegrees({
+          lon,
+          lat,
+          height,
+          headingDeg = 0,
+          pitchDeg = -90,
+          duration = 1.4,
+        } = {}) {
+          if (
+            !olivBridge.isReady() ||
+            !Number.isFinite(lon) ||
+            !Number.isFinite(lat) ||
+            !Number.isFinite(height)
+          ) {
+            return false;
+          }
+          viewer.trackedEntity = undefined;
+          viewer.camera.cancelFlight?.();
+          viewer.camera.flyTo({
+            destination: Cesium.Cartesian3.fromDegrees(lon, lat, height),
+            orientation: {
+              heading: Cesium.Math.toRadians(Number.isFinite(headingDeg) ? headingDeg : 0),
+              pitch: Cesium.Math.toRadians(Number.isFinite(pitchDeg) ? pitchDeg : -90),
+              roll: 0,
+            },
+            duration: Number.isFinite(duration) ? duration : 1.4,
+            complete: () => viewer.scene?.requestRender?.(),
+            cancel: () => viewer.scene?.requestRender?.(),
+          });
+          viewer.scene?.requestRender?.();
+          return true;
+        },
+        getCameraView() {
+          if (!olivBridge.isReady()) return null;
+          const c = viewer.camera.positionCartographic;
+          if (!c || !Number.isFinite(c.latitude) || !Number.isFinite(c.longitude)) {
+            return null;
+          }
+          return {
+            lat: Number(Cesium.Math.toDegrees(c.latitude).toFixed(6)),
+            lon: Number(Cesium.Math.toDegrees(c.longitude).toFixed(6)),
+            height: Math.max(50, Math.round(Number.isFinite(c.height) ? c.height : 10000)),
+            headingDeg: Number(
+              Cesium.Math.toDegrees(
+                Number.isFinite(viewer.camera.heading) ? viewer.camera.heading : 0,
+              ).toFixed(2),
+            ),
+            pitchDeg: Number(
+              Cesium.Math.toDegrees(
+                Number.isFinite(viewer.camera.pitch) ? viewer.camera.pitch : -Math.PI / 2,
+              ).toFixed(2),
+            ),
+          };
+        },
+        setGpsBeacon({
+          lon,
+          lat,
+          accuracyMeters = 25,
+          headingDeg = null,
+          visible = true,
+        } = {}) {
+          if (!olivBridge.isReady() || !viewer.entities) return false;
+          viewer.entities.removeById?.('oliv-user-gps-beacon');
+          viewer.entities.removeById?.('oliv-user-gps-pulse');
+          viewer.entities.removeById?.('oliv-user-gps-accuracy');
+          viewer.entities.removeById?.('oliv-user-gps-heading');
+          if (!visible || !Number.isFinite(lon) || !Number.isFinite(lat)) {
+            viewer.scene?.requestRender?.();
+            return true;
+          }
+          const pos = Cesium.Cartesian3.fromDegrees(lon, lat, 0);
+          const radiusM = Math.max(12, Number.isFinite(accuracyMeters) ? accuracyMeters : 25);
+          const clamp = Cesium.HeightReference.CLAMP_TO_GROUND;
+          const depthOff = Number.POSITIVE_INFINITY;
+          viewer.entities.add({
+            id: 'oliv-user-gps-accuracy',
+            name: 'O.L.I.V. GPS Accuracy',
+            position: pos,
+            ellipse: {
+              semiMajorAxis: radiusM,
+              semiMinorAxis: radiusM,
+              material: olivCssColor('#00E5FF', 0.16),
+              outline: true,
+              outlineColor: olivCssColor('#D4AF37', 0.86),
+              outlineWidth: 2,
+              heightReference: clamp,
+              ...(Cesium.ClassificationType?.BOTH !== undefined
+                ? { classificationType: Cesium.ClassificationType.BOTH }
+                : {}),
+            },
+          });
+          const pulseSize =
+            typeof Cesium.CallbackProperty === 'function'
+              ? new Cesium.CallbackProperty(
+                  () => 22 + 5 * Math.sin(((Date.now() % 1800) / 1800) * Math.PI * 2),
+                  false,
+                )
+              : 24;
+          viewer.entities.add({
+            id: 'oliv-user-gps-pulse',
+            name: 'O.L.I.V. GPS Pulse',
+            position: pos,
+            point: {
+              pixelSize: pulseSize,
+              color: olivCssColor('#00E5FF', 0.24),
+              outlineColor: olivCssColor('#00E5FF', 0.88),
+              outlineWidth: 1.8,
+              heightReference: clamp,
+              disableDepthTestDistance: depthOff,
+            },
+          });
+          viewer.entities.add({
+            id: 'oliv-user-gps-beacon',
+            name: 'My Location (Local GPS)',
+            position: pos,
+            point: {
+              pixelSize: 12,
+              color: olivCssColor('#00E5FF', 1),
+              outlineColor: olivCssColor('#D4AF37', 1),
+              outlineWidth: 3.5,
+              heightReference: clamp,
+              disableDepthTestDistance: depthOff,
+            },
+          });
+          if (Number.isFinite(headingDeg)) {
+            const wedgeLen = Math.max(45, Math.min(2500, radiusM * 1.6));
+            const left = olivOffsetDeg(lat, lon, headingDeg - 18, wedgeLen);
+            const tip = olivOffsetDeg(lat, lon, headingDeg, wedgeLen * 1.15);
+            const right = olivOffsetDeg(lat, lon, headingDeg + 18, wedgeLen);
+            viewer.entities.add({
+              id: 'oliv-user-gps-heading',
+              name: 'My Heading',
+              polyline: {
+                positions: [
+                  pos,
+                  Cesium.Cartesian3.fromDegrees(left.lon, left.lat, 0),
+                  Cesium.Cartesian3.fromDegrees(tip.lon, tip.lat, 0),
+                  Cesium.Cartesian3.fromDegrees(right.lon, right.lat, 0),
+                  pos,
+                ],
+                width: 2.5,
+                material: olivCssColor('#00E5FF', 0.88),
+                clampToGround: true,
+              },
+            });
+          }
+          viewer.scene?.requestRender?.();
+          return true;
+        },
+        syncVaultWaypoints(waypoints = []) {
+          if (!olivBridge.isReady() || !viewer.entities) return 0;
+          for (const prevId of olivVaultWaypointIds) {
+            viewer.entities.removeById?.(prevId);
+          }
+          olivVaultWaypointIds.clear();
+          const clamp = Cesium.HeightReference.CLAMP_TO_GROUND;
+          const depthOff = Number.POSITIVE_INFINITY;
+          const list = Array.isArray(waypoints) ? waypoints : [];
+          for (const wp of list) {
+            if (!wp || !Number.isFinite(wp.lat) || !Number.isFinite(wp.lon)) continue;
+            const entityId = 'oliv-vault-wp-' + String(wp.id || \`\${wp.lat}_\${wp.lon}\`);
+            olivVaultWaypointIds.add(entityId);
+            viewer.entities.removeById?.(entityId);
+            const entitySpec = {
+              id: entityId,
+              name: String(wp.label || 'Field Pin'),
+              position: Cesium.Cartesian3.fromDegrees(wp.lon, wp.lat, 0),
+              point: {
+                pixelSize: 11,
+                color: olivCssColor('#D4AF37', 1),
+                outlineColor: olivCssColor('#080C14', 1),
+                outlineWidth: 2.5,
+                heightReference: clamp,
+                disableDepthTestDistance: depthOff,
+              },
+            };
+            if (wp.label) {
+              entitySpec.label = {
+                text: String(wp.label),
+                font: '600 11px ui-monospace, monospace',
+                fillColor: olivCssColor('#D4AF37', 1),
+                showBackground: true,
+                backgroundColor: olivCssColor('#080C14', 0.86),
+                heightReference: clamp,
+                disableDepthTestDistance: depthOff,
+                ...(typeof Cesium.Cartesian2 === 'function'
+                  ? { pixelOffset: new Cesium.Cartesian2(0, -18) }
+                  : {}),
+              };
+            }
+            viewer.entities.add(entitySpec);
+          }
+          viewer.scene?.requestRender?.();
+          return olivVaultWaypointIds.size;
+        },
+      };
+      globalThis.__olivRenderBridge = olivBridge;
+      globalThis.__OLIV_ON_CESIUM_VIEWER__?.(viewer, {
+        fromDegrees: Cesium.Cartesian3.fromDegrees.bind(Cesium.Cartesian3),
+        fromCssColorString: Cesium.Color.fromCssColorString.bind(Cesium.Color),
+        toRadians: Cesium.Math.toRadians,
+        toDegrees: Cesium.Math.toDegrees,
+        clampToGround: Cesium.HeightReference.CLAMP_TO_GROUND,
+      });
+      try {
+        if (typeof globalThis.CustomEvent === 'function') {
+          globalThis.dispatchEvent?.(
+            new globalThis.CustomEvent('oliv:render-bridge-ready', { detail: olivBridge }),
+          );
+        }
+      } catch {
+        /* ignore event dispatch errors in headless runtimes */
+      }
+    })();`;
+}
+
+/**
  * Inject minimal, zero-touch runtime hooks into upstream modules in memory so
  * O.L.I.V. never dirties tracked upstream `src/` files on disk:
  *  - `src/overlays/worldOverlay.js` + `src/render/cesium/applicationViewer.js`
  *    + `src/layers/cyclones/index.js`: high-altitude (`> 4,500 km`) mobile
- *    label & storm-callout decluttering while preserving explicit selections.
+ *    label & storm-callout decluttering while preserving explicit selections,
+ *    plus `window.__olivRenderBridge` inside `applicationViewer.js`.
  *  - `src/layers/vessels/queries.js`: unlocks `Live Vessels` keyless via Open
  *    Waters AIS (`openwaters.io`) without requiring `AISSTREAM_API_KEY`.
  *  - `src/main.js`: reads Cloud Run runtime `<meta>` fallbacks for explicitly
@@ -360,11 +619,11 @@ export function injectOlivRuntimeHooks(code, id) {
   if (normalized.endsWith('/src/render/cesium/applicationViewer.js')) {
     if (
       next.includes('return viewer;') &&
-      !next.includes('__OLIV_ON_CESIUM_VIEWER__')
+      !next.includes('__olivRenderBridge')
     ) {
       next = next.replace(
         'return viewer;',
-        'globalThis.__OLIV_ON_CESIUM_VIEWER__?.(viewer, { fromDegrees: Cesium.Cartesian3.fromDegrees.bind(Cesium.Cartesian3), fromCssColorString: Cesium.Color.fromCssColorString.bind(Cesium.Color), toRadians: Cesium.Math.toRadians, toDegrees: Cesium.Math.toDegrees, clampToGround: Cesium.HeightReference.CLAMP_TO_GROUND });\n    return viewer;',
+        `${buildOlivRenderBridgeSnippet()}\n    return viewer;`,
       );
     }
   }

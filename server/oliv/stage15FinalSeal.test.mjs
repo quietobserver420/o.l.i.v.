@@ -479,7 +479,9 @@ test('Step 1E.2: Sovereign client-side GPS 3-state beacon, zero network coordina
   const mockGeo = {
     getCurrentPosition(success, _err, opts) {
       getPosCalls += 1;
-      assert.deepEqual(opts, GPS_QUERY_OPTIONS);
+      assert.equal(opts.enableHighAccuracy, true);
+      assert.equal(opts.timeout, 7_000);
+      assert.equal(opts.maximumAge, 5_000);
       success({
         coords: {
           latitude: -34.43741,
@@ -1004,14 +1006,17 @@ test('Step 1E.5: Australia/Adelaide fractional offset (UTC+09:30 ACST / UTC+10:3
   const tlText = win.document.querySelector(
     '#oliv-mobile-timeline-pill .oliv-tl-text',
   );
-  assert.equal(tlText.textContent, 'LIVE · 10:35 UTC');
-
-  // Tap timezone badge -> switches to UTC · ACDT (10:35 + 10:30 = 21:05 ACDT) and persists to olivVault
   const tzChip = win.document.getElementById('oliv-mobile-tz-toggle');
+  assert.equal(tlText.textContent, 'LIVE · 10:35');
+  assert.equal(tzChip.textContent, 'UTC');
+
+  // Tap timezone badge -> switches cleanly to single-time 21:05 + gold [ACDT] badge and persists to olivVault
   tzChip.click();
   await new Promise((r) => setTimeout(r, 15));
   assert.equal(ux.getClockTimezone(), 'adelaide');
-  assert.equal(tlText.textContent, 'LIVE · 10:35 UTC · 21:05 ACDT');
+  assert.equal(tlText.textContent, 'LIVE · 21:05');
+  assert.equal(tzChip.textContent, 'ACDT');
+  assert.equal(tzChip.getAttribute('data-tz-mode'), 'adelaide');
   assert.equal(await vault.getPreference('clock_tz_mode'), 'adelaide');
 
   // Tapping timezone chip must NOT expand the timeline scrubber
@@ -1075,18 +1080,20 @@ test('Step 1E.6: Phoenix crest quick menu, HUD quota guard (debounce/pan/Flash-L
     getViewer: () => viewer,
     vault,
     hibernateGuard,
-    longPressMs: 30,
   });
 
-  // Short tap on Phoenix crest preserves existing home behavior
+  // 1-tap on Phoenix crest opens O.L.I.V. SOVEREIGN COMMAND and suppresses upstream globe reset
   logoBtn.click();
-  assert.equal(homeTapCount, 1);
+  assert.equal(homeTapCount, 0);
+  const menuEl = win.document.getElementById('oliv-crest-menu');
+  assert.equal(menuEl.hidden, false);
 
-  // Open via dedicated trigger
+  // Dedicated trigger toggles it closed and back open cleanly
   const trigger = win.document.getElementById('oliv-crest-menu-trigger');
   assert.ok(trigger);
   trigger.click();
-  const menuEl = win.document.getElementById('oliv-crest-menu');
+  assert.equal(menuEl.hidden, true);
+  trigger.click();
   assert.equal(menuEl.hidden, false);
 
   // SA Regional & Mallala Overhead flyTo presets

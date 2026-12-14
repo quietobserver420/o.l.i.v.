@@ -488,10 +488,25 @@ test('verifyIntegrity.mjs validates sovereign wiring and compiled dist invariant
     manifestJson: JSON.stringify(OLIV_MANIFEST),
     chunks: {
       'assets/index-123456.js':
-        'const brand="O.L.I.V. OMNI"; const tiles="https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png";',
+        'const brand="O.L.I.V. OMNI"; globalThis.__olivRenderBridge={}; const tiles="https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png";',
     },
   });
   assert.equal(cleanDist.ok, true, cleanDist.errors.join('; '));
+
+  // Missing __olivRenderBridge in compiled dist fails explicitly
+  const missingBridgeDist = verifyCompiledDist({
+    indexHtml:
+      '<!doctype html><head><meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover, interactive-widget=resizes-content" /><link rel="manifest" href="/manifest.webmanifest" /><link rel="icon" type="image/svg+xml" href="/oliv/brand/favicon-v33.svg" /><link rel="apple-touch-icon" sizes="180x180" href="/oliv/brand/apple-touch-icon-v33.png" /><meta name="theme-color" content="#080C14" /><title>O.L.I.V. — Omni Live Intelligence View</title></head><body><img src="/oliv/brand/crest-hero-v33.png" /><h2>O.L.I.V. <span class="title-accent">OMNI</span></h2></body>',
+    manifestJson: JSON.stringify(OLIV_MANIFEST),
+    chunks: {
+      'assets/index-123456.js':
+        'const brand="O.L.I.V. OMNI"; const tiles="https://a.basemaps.cartocdn.com/rastertiles/voyager/{z}/{x}/{y}.png";',
+    },
+  });
+  assert.equal(missingBridgeDist.ok, false);
+  assert.ok(
+    missingBridgeDist.errors.some((e) => e.includes('__olivRenderBridge')),
+  );
 
   // Volunteer OSM URL or OpenStreetMapImageryProvider in compiled chunk fails
   const pollutedDist = verifyCompiledDist({
@@ -524,11 +539,13 @@ test('injectOlivRuntimeHooks wires worldOverlay lane declutter and Cesium viewer
 
   const viewerSrc = readRepo('src/render/cesium/applicationViewer.js');
   assert.equal(viewerSrc.includes('__OLIV_ON_CESIUM_VIEWER__'), false);
+  assert.equal(viewerSrc.includes('__olivRenderBridge'), false);
   const transformedViewer = injectOlivRuntimeHooks(
     viewerSrc,
     '/repo/src/render/cesium/applicationViewer.js',
   );
   assert.ok(transformedViewer.includes('__OLIV_ON_CESIUM_VIEWER__'));
+  assert.ok(transformedViewer.includes('__olivRenderBridge'));
 });
 
 test('mobileUx.js enforces high-altitude 4,500km declutter only on mobile and preserves desktop + selected/tracked entities', () => {
@@ -822,10 +839,14 @@ test('mobileUx.js manages mobile chat occlusion, keyboard enterkeyhint, place En
   win.document.querySelector('#left-panel-stack > .oliv-sheet-snap-handle').click();
   assert.equal(win.document.body.getAttribute('data-oliv-sheet-snap'), 'full');
 
-  // Timeline pill collapsed by default with LIVE · HH:MM UTC & toggles expanded
+  // Timeline pill collapsed by default with single-time LIVE · 10:35 + [UTC] badge & toggles expanded
   const tlPill = win.document.getElementById('oliv-mobile-timeline-pill');
   assert.ok(tlPill);
-  assert.match(tlPill.textContent, /LIVE · 10:35 UTC/);
+  assert.equal(
+    tlPill.querySelector('.oliv-tl-text').textContent,
+    'LIVE · 10:35',
+  );
+  assert.equal(tlPill.querySelector('#oliv-mobile-tz-toggle').textContent, 'UTC');
   assert.equal(
     win.document.body.classList.contains('oliv-mobile-timeline-expanded'),
     false,

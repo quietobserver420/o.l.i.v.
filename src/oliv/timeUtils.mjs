@@ -172,6 +172,52 @@ export function formatDualClockLabel(
 }
 
 /**
+ * Format a single-timezone HUD clock reading + badge for the collapsed mobile
+ * `LIVE` pill so tapping the badge switches cleanly between:
+ *  - `mode === 'utc'`      -> `{ time: '07:57', badge: 'UTC', mode: 'utc' }`
+ *  - `mode === 'adelaide'` -> `{ time: '18:27', badge: 'ACDT' | 'ACST', mode: 'adelaide' }`
+ * without cramming both timestamps side-by-side or truncating on narrow screens.
+ */
+export function formatSingleClockTime(
+  input = new Date(),
+  mode = 'utc',
+  { includeSeconds = false } = {},
+) {
+  const date = toValidDate(input);
+  if (mode === 'adelaide') {
+    const sa = resolveAdelaideTime(date);
+    return {
+      time: includeSeconds ? sa.hhmmss : sa.hhmm,
+      badge: sa.abbreviation,
+      utcOffsetLabel: sa.utcOffsetLabel,
+      mode: 'adelaide',
+    };
+  }
+  const utcH = pad2(date.getUTCHours());
+  const utcM = pad2(date.getUTCMinutes());
+  const utcS = pad2(date.getUTCSeconds());
+  return {
+    time: includeSeconds ? `${utcH}:${utcM}:${utcS}` : `${utcH}:${utcM}`,
+    badge: 'UTC',
+    utcOffsetLabel: 'UTC+00:00',
+    mode: 'utc',
+  };
+}
+
+/**
+ * Format the South Australia suffix appended inside the expanded timeline
+ * header `<time class="world-timeline-time">` pill (e.g. ` · 18:27 ACDT`).
+ */
+export function formatExpandedSaSuffix(
+  input = new Date(),
+  { includeSeconds = false } = {},
+) {
+  const sa = resolveAdelaideTime(input);
+  const saTime = includeSeconds ? sa.hhmmss : sa.hhmm;
+  return ` · ${saTime} ${sa.abbreviation}`;
+}
+
+/**
  * Determine whether a calendar Y-M-D falls in the historical Gregorian calendar
  * (on or after 1582-10-15) vs Julian calendar (on or before 1582-10-04).
  */

@@ -15,6 +15,8 @@ export {
   calendarToJdn,
   dateToJdn,
   formatDualClockLabel,
+  formatExpandedSaSuffix,
+  formatSingleClockTime,
   formatUtcOffset,
   getAdelaideOffsetMinutes,
   getAdelaideWallClockParts,

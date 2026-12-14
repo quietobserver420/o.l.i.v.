@@ -132,10 +132,11 @@ export function verifySovereignWiring(files = {}) {
     !olivPlugin.includes('#080C14') ||
     !olivPlugin.includes('interactive-widget=resizes-content') ||
     !olivPlugin.includes('Open Waters AIS') ||
-    !olivPlugin.includes('oliv-mapillary-token')
+    !olivPlugin.includes('oliv-mapillary-token') ||
+    !olivPlugin.includes('__olivRenderBridge')
   ) {
     errors.push(
-      'src/oliv/viteOlivPlugin.mjs must inject /src/oliv/boot.js, O.L.I.V. v3.3 Phoenix brand assets, Carto CDN rewrites, Open Waters AIS unlock, /manifest.webmanifest, and mobile viewport meta',
+      'src/oliv/viteOlivPlugin.mjs must inject /src/oliv/boot.js, __olivRenderBridge, O.L.I.V. v3.3 Phoenix brand assets, Carto CDN rewrites, Open Waters AIS unlock, /manifest.webmanifest, and mobile viewport meta',
     );
   } else {
     checks.push('wiring:src/oliv/viteOlivPlugin.mjs');
@@ -418,6 +419,7 @@ export function verifyCompiledDist({
 
   let chunkHasOliv = false;
   let chunkHasOmni = false;
+  let chunkHasRenderBridge = false;
 
   for (const [chunkName, content] of chunkEntries) {
     const text = String(content || '');
@@ -427,6 +429,9 @@ export function verifyCompiledDist({
     }
     if (text.includes('OMNI')) {
       chunkHasOmni = true;
+    }
+    if (text.includes('__olivRenderBridge')) {
+      chunkHasRenderBridge = true;
     }
     if (text.includes('basemaps.cartocdn.com')) {
       cartoHits += 1;
@@ -461,6 +466,11 @@ export function verifyCompiledDist({
       'Compiled dist/ chunks are missing O.L.I.V. / OMNI runtime branding',
     );
   }
+  if (chunkEntries.length > 0 && !chunkHasRenderBridge) {
+    errors.push(
+      'Compiled dist/ chunks are missing window.__olivRenderBridge Cesium src/render/ bridge',
+    );
+  }
   if (chunkEntries.length > 0 && cartoHits === 0) {
     errors.push(
       'Compiled dist/ chunks do not contain Carto CDN (basemaps.cartocdn.com) tile fallback URLs',
@@ -474,6 +484,7 @@ export function verifyCompiledDist({
       chunkCount: chunkEntries.length,
       brandHits,
       cartoHits,
+      renderBridgeFound: chunkHasRenderBridge,
     },
   };
 }
@@ -579,7 +590,12 @@ export function verifyIntegrityOnDisk(repoRoot, { requireDist = true } = {}) {
   let dist = {
     ok: true,
     errors: [],
-    stats: { chunkCount: 0, brandHits: 0, cartoHits: 0 },
+    stats: {
+      chunkCount: 0,
+      brandHits: 0,
+      cartoHits: 0,
+      renderBridgeFound: false,
+    },
   };
   if (requireDist) {
     const distDir = path.join(root, 'dist');
@@ -662,6 +678,7 @@ if (isDirectCliRun()) {
           distChunksScanned: report.dist.stats.chunkCount,
           brandHits: report.dist.stats.brandHits,
           cartoHits: report.dist.stats.cartoHits,
+          renderBridgeFound: report.dist.stats.renderBridgeFound,
         },
         null,
         2,

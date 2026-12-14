@@ -57,6 +57,12 @@ export const MALLALA_OVERHEAD_PRESET = Object.freeze({
   lon: 138.5099,
   heightM: 1_800,
 });
+export const AUSTRALIA_ORBIT_PRESET = Object.freeze({
+  lat: -25.2744,
+  lon: 133.7751,
+  heightM: 6_500_000,
+});
+export const CREST_MENU_OUTSIDE_DEBOUNCE_MS = 400;
 export const HUD_SUMMARY_SETTLE_MS = 2_500;
 export const HUD_SUMMARY_MIN_PAN_KM = 5;
 
@@ -970,6 +976,13 @@ export function installSplashWatchdog(
 
 const CREST_MENU_STYLES = `
 /* ── O.L.I.V. Top-Left Phoenix Crest Quick-Action Menu ── */
+#title-bar .title-logo {
+  -webkit-touch-callout: none !important;
+  user-select: none !important;
+  -webkit-user-select: none !important;
+  touch-action: manipulation !important;
+}
+
 #oliv-crest-menu-trigger {
   display: inline-flex;
   align-items: center;
@@ -1071,11 +1084,14 @@ function flyViewerToGeodetic(
   viewer,
   geoBridge,
   { lat, lon, heightM },
-  duration = 1.6,
+  duration = 1.4,
 ) {
   if (!viewer?.camera?.flyTo) return false;
+  viewer.trackedEntity = undefined;
+  viewer.camera.cancelFlight?.();
   const destination = geodeticToCartesian3(lon, lat, heightM, geoBridge);
   viewer.camera.flyTo({ destination, duration });
+  viewer.scene?.requestRender?.();
   return true;
 }
 
@@ -1098,18 +1114,23 @@ function readViewerGeodeticView(viewer, geoBridge) {
 }
 
 /**
- * Attach a compact privacy-safe quick-action menu to the top-left O.L.I.V.
- * Phoenix HUD crest (long-press, right-click, or compact chevron trigger)
- * preserving normal short-tap behavior.
+ * Attach the compact 1-tap `O.L.I.V. SOVEREIGN COMMAND` quick-action menu to
+ * the top-left O.L.I.V. Phoenix HUD crest (suppressing upstream's redundant
+ * globe-reset tap via capture `stopImmediatePropagation`, preventing mobile
+ * touch callouts/contextmenu, and guarding outside dismissal with a 400ms
+ * debounce so holding & releasing never flashes/auto-closes the menu).
  */
 export function installCrestQuickMenu(
   targetWindow = globalThis,
   {
+    getRenderBridge = () =>
+      targetWindow.__olivRenderBridge || globalThis.__olivRenderBridge || null,
     getViewer = () => targetWindow.__OLIV_ACTIVE_VIEWER__ || null,
     getGeoBridge = () => targetWindow.__OLIV_GLOBE_GEO__ || null,
     vault = null,
     hibernateGuard = null,
-    longPressMs = 500,
+    outsideDismissDebounceMs = CREST_MENU_OUTSIDE_DEBOUNCE_MS,
+    now = () => Date.now(),
   } = {},
 ) {
   const doc = targetWindow?.document;
@@ -1118,6 +1139,7 @@ export function installCrestQuickMenu(
       open: () => {},
       close: () => {},
       toggle: () => {},
+      isOpen: () => false,
       sync: () => {},
       setCurrentViewAsCustomHome: async () => null,
       jumpToCustomHome: async () => false,
@@ -1130,18 +1152,9 @@ export function installCrestQuickMenu(
 
   let disposed = false;
   let isOpen = false;
-  let pressTimer = null;
-  let suppressNextLogoClick = false;
+  let openedAt = 0;
+  let suppressClickUntil = 0;
   let boundLogo = null;
-
-  const scheduleTimer =
-    typeof targetWindow.setTimeout === 'function'
-      ? targetWindow.setTimeout.bind(targetWindow)
-      : setTimeout;
-  const cancelTimer =
-    typeof targetWindow.clearTimeout === 'function'
-      ? targetWindow.clearTimeout.bind(targetWindow)
-      : clearTimeout;
 
   const getVault = () => vault || targetWindow.olivVault || null;
   const getHibernate = () =>
@@ -1156,17 +1169,67 @@ export function installCrestQuickMenu(
   };
 
   const flyToPreset = (preset, label) => {
-    const ok = flyViewerToGeodetic(getViewer(), getGeoBridge(), preset);
+    const bridge = getRenderBridge();
+    let ok = false;
+    if (bridge?.isReady?.() && typeof bridge.flyToDegrees === 'function') {
+      ok = Boolean(
+        bridge.flyToDegrees({
+          lon: preset.lon,
+          lat: preset.lat,
+          height: preset.heightM ?? preset.height,
+          headingDeg: preset.headingDeg ?? 0,
+          pitchDeg: preset.pitchDeg ?? -90,
+          duration: preset.duration ?? 1.4,
+        }),
+      );
+    } else {
+      ok = flyViewerToGeodetic(getViewer(), getGeoBridge(), {
+        lat: preset.lat,
+        lon: preset.lon,
+        heightM: preset.heightM ?? preset.height,
+      });
+    }
     // i18n-ignore: O.L.I.V. crest menu toast
-    showOlivHudToast(doc, ok ? `FLYING TO ${label}` : `${label} SELECTED`, {
-      durationMs: 2400,
-      tone: 'cyan',
-    });
+    showOlivHudToast(
+      doc,
+      ok ? `FLYING TO ${label}` : `${label} — GLOBE NOT READY`,
+      {
+        durationMs: 2400,
+        tone: ok ? 'cyan' : 'gold',
+      },
+    );
     return ok;
   };
 
+  const readCurrentCameraView = () => {
+    const bridge = getRenderBridge();
+    if (bridge?.isReady?.() && typeof bridge.getCameraView === 'function') {
+      const bridgeView = bridge.getCameraView();
+      if (
+        bridgeView &&
+        Number.isFinite(bridgeView.lat) &&
+        Number.isFinite(bridgeView.lon)
+      ) {
+        return {
+          lat: bridgeView.lat,
+          lon: bridgeView.lon,
+          heightM: Number.isFinite(bridgeView.height)
+            ? bridgeView.height
+            : 10_000,
+          headingDeg: Number.isFinite(bridgeView.headingDeg)
+            ? bridgeView.headingDeg
+            : 0,
+          pitchDeg: Number.isFinite(bridgeView.pitchDeg)
+            ? bridgeView.pitchDeg
+            : -90,
+        };
+      }
+    }
+    return readViewerGeodeticView(getViewer(), getGeoBridge());
+  };
+
   const setCurrentViewAsCustomHome = async () => {
-    const view = readViewerGeodeticView(getViewer(), getGeoBridge());
+    const view = readCurrentCameraView();
     if (!view) {
       // i18n-ignore: O.L.I.V. custom home toast
       showOlivHudToast(doc, 'CAMERA VIEW NOT READY YET', {
@@ -1204,7 +1267,13 @@ export function installCrestQuickMenu(
       {
         lat: saved.lat,
         lon: saved.lon,
-        heightM: Number.isFinite(saved.heightM) ? saved.heightM : 2_500,
+        heightM: Number.isFinite(saved.heightM)
+          ? saved.heightM
+          : Number.isFinite(saved.height)
+            ? saved.height
+            : 2_500,
+        headingDeg: Number.isFinite(saved.headingDeg) ? saved.headingDeg : 0,
+        pitchDeg: Number.isFinite(saved.pitchDeg) ? saved.pitchDeg : -90,
       },
       'CUSTOM HOME',
     );
@@ -1289,6 +1358,16 @@ export function installCrestQuickMenu(
       },
     );
 
+    // i18n-ignore: O.L.I.V. Reset Globe to Australia Orbit
+    addItem(
+      'oliv-menu-reset-australia',
+      'Reset Globe (Australia Orbit)',
+      () => {
+        flyToPreset(AUSTRALIA_ORBIT_PRESET, 'AUSTRALIA ORBIT');
+        close();
+      },
+    );
+
     const keepAwakeBadge = doc.createElement('span');
     keepAwakeBadge.id = 'oliv-menu-keep-awake-badge';
     keepAwakeBadge.className = 'oliv-menu-badge';
@@ -1343,6 +1422,15 @@ export function installCrestQuickMenu(
         const text = await file.text();
         const v = getVault();
         await v?.importBackup?.(text, { merge: true });
+        const bridge = getRenderBridge();
+        if (
+          v?.getAll &&
+          bridge?.isReady?.() &&
+          typeof bridge.syncVaultWaypoints === 'function'
+        ) {
+          const waypoints = await v.getAll('waypoints');
+          bridge.syncVaultWaypoints(waypoints);
+        }
         // i18n-ignore: O.L.I.V. vault import toast
         showOlivHudToast(doc, 'VAULT BACKUP IMPORTED', {
           durationMs: 2800,
@@ -1369,22 +1457,29 @@ export function installCrestQuickMenu(
     return menu;
   };
 
+  const syncExpandedAttrs = (expanded) => {
+    const val = String(Boolean(expanded));
+    boundLogo?.setAttribute?.('aria-expanded', val);
+    doc
+      .getElementById('oliv-crest-menu-trigger')
+      ?.setAttribute?.('aria-expanded', val);
+  };
+
   const open = () => {
     const menu = ensureMenuDom();
     if (!menu) return;
     isOpen = true;
+    openedAt = now();
     menu.hidden = false;
     updateKeepAwakeBadge();
-    const trigger = doc.getElementById('oliv-crest-menu-trigger');
-    trigger?.setAttribute?.('aria-expanded', 'true');
+    syncExpandedAttrs(true);
   };
 
   const close = () => {
     isOpen = false;
     const menu = doc.getElementById('oliv-crest-menu');
     if (menu) menu.hidden = true;
-    const trigger = doc.getElementById('oliv-crest-menu-trigger');
-    trigger?.setAttribute?.('aria-expanded', 'false');
+    syncExpandedAttrs(false);
   };
 
   const toggle = () => {
@@ -1394,9 +1489,13 @@ export function installCrestQuickMenu(
 
   const onDocumentPointerDown = (ev) => {
     if (!isOpen) return;
+    if (now() - openedAt < outsideDismissDebounceMs) {
+      return;
+    }
     const target = ev.target;
     if (
       target?.closest?.('#oliv-crest-menu') ||
+      target?.closest?.('#title-bar .title-logo') ||
       target?.closest?.('#oliv-crest-menu-trigger')
     ) {
       return;
@@ -1410,35 +1509,25 @@ export function installCrestQuickMenu(
     }
   };
 
-  const clearPress = () => {
-    if (pressTimer !== null) {
-      cancelTimer(pressTimer);
-      pressTimer = null;
-    }
-  };
-
-  const onLogoPointerDown = () => {
-    clearPress();
-    suppressNextLogoClick = false;
-    pressTimer = scheduleTimer(() => {
-      pressTimer = null;
-      suppressNextLogoClick = true;
-      toggle();
-    }, longPressMs);
-  };
-
   const onLogoContextMenu = (ev) => {
     ev.preventDefault();
-    toggle();
+    ev.stopImmediatePropagation?.();
+    ev.stopPropagation();
+    if (!isOpen) {
+      open();
+    }
+    suppressClickUntil = now() + outsideDismissDebounceMs + 100;
   };
 
   const onLogoClickCapture = (ev) => {
-    if (suppressNextLogoClick) {
-      suppressNextLogoClick = false;
-      ev.preventDefault();
-      ev.stopImmediatePropagation?.();
-      ev.stopPropagation();
+    ev.preventDefault();
+    ev.stopImmediatePropagation?.();
+    ev.stopPropagation();
+    if (now() < suppressClickUntil) {
+      suppressClickUntil = 0;
+      return;
     }
+    toggle();
   };
 
   const sync = () => {
@@ -1447,19 +1536,14 @@ export function installCrestQuickMenu(
     const logoBtn = doc.querySelector?.('#title-bar .title-logo');
     if (logoBtn && logoBtn !== boundLogo) {
       if (boundLogo) {
-        boundLogo.removeEventListener('pointerdown', onLogoPointerDown);
-        boundLogo.removeEventListener('pointerup', clearPress);
-        boundLogo.removeEventListener('pointerleave', clearPress);
-        boundLogo.removeEventListener('pointercancel', clearPress);
-        boundLogo.removeEventListener('contextmenu', onLogoContextMenu);
+        boundLogo.removeEventListener('contextmenu', onLogoContextMenu, true);
         boundLogo.removeEventListener('click', onLogoClickCapture, true);
       }
       boundLogo = logoBtn;
-      logoBtn.addEventListener('pointerdown', onLogoPointerDown);
-      logoBtn.addEventListener('pointerup', clearPress);
-      logoBtn.addEventListener('pointerleave', clearPress);
-      logoBtn.addEventListener('pointercancel', clearPress);
-      logoBtn.addEventListener('contextmenu', onLogoContextMenu);
+      logoBtn.setAttribute('aria-haspopup', 'menu');
+      logoBtn.setAttribute('aria-controls', 'oliv-crest-menu');
+      logoBtn.setAttribute('aria-expanded', String(isOpen));
+      logoBtn.addEventListener('contextmenu', onLogoContextMenu, true);
       logoBtn.addEventListener('click', onLogoClickCapture, true);
     }
 
@@ -1468,7 +1552,7 @@ export function installCrestQuickMenu(
       trigger.id = 'oliv-crest-menu-trigger';
       trigger.type = 'button';
       trigger.setAttribute('aria-haspopup', 'menu');
-      trigger.setAttribute('aria-expanded', 'false');
+      trigger.setAttribute('aria-expanded', String(isOpen));
       trigger.setAttribute('aria-controls', 'oliv-crest-menu');
       trigger.setAttribute(
         'aria-label',
@@ -1498,21 +1582,17 @@ export function installCrestQuickMenu(
     open,
     close,
     toggle,
+    isOpen: () => isOpen,
     sync,
     setCurrentViewAsCustomHome,
     jumpToCustomHome,
     disconnect() {
       if (disposed) return;
       disposed = true;
-      clearPress();
       doc.removeEventListener?.('pointerdown', onDocumentPointerDown);
       targetWindow.removeEventListener?.('keydown', onKeyDown);
       if (boundLogo) {
-        boundLogo.removeEventListener('pointerdown', onLogoPointerDown);
-        boundLogo.removeEventListener('pointerup', clearPress);
-        boundLogo.removeEventListener('pointerleave', clearPress);
-        boundLogo.removeEventListener('pointercancel', clearPress);
-        boundLogo.removeEventListener('contextmenu', onLogoContextMenu);
+        boundLogo.removeEventListener('contextmenu', onLogoContextMenu, true);
         boundLogo.removeEventListener('click', onLogoClickCapture, true);
         boundLogo = null;
       }
