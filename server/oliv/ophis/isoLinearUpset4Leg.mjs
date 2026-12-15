@@ -234,18 +234,32 @@ export function evaluateDualTrackMatrix({
   awayVMinus = 0,
   homeDraw = 0,
   awayDraw = 0,
+  homeHasTierVIIApex = false,
+  awayHasTierVIIApex = false,
+  tierVIIApexOverride = false,
 }) {
   const homeSignal = Math.round((homeVPlus + awayVMinus) * 100) / 100;
   const awaySignal = Math.round((awayVPlus + homeVMinus) * 100) / 100;
   const drawSignal = Math.round((homeDraw + awayDraw) * 100) / 100;
   const totalSignal = homeSignal + awaySignal + drawSignal;
 
-  const favoredSide =
+  let favoredSide =
     homeSignal > awaySignal
       ? 'HOME'
       : awaySignal > homeSignal
         ? 'AWAY'
         : 'NEUTRAL';
+
+  let tierVIIApexOverrideApplied = false;
+  if (tierVIIApexOverride) {
+    if (homeHasTierVIIApex && !awayHasTierVIIApex) {
+      tierVIIApexOverrideApplied = favoredSide !== 'HOME';
+      favoredSide = 'HOME';
+    } else if (awayHasTierVIIApex && !homeHasTierVIIApex) {
+      tierVIIApexOverrideApplied = favoredSide !== 'AWAY';
+      favoredSide = 'AWAY';
+    }
+  }
 
   const leadingSignal = Math.max(homeSignal, awaySignal);
   const opposingNoise = Math.min(homeSignal, awaySignal);
@@ -273,6 +287,9 @@ export function evaluateDualTrackMatrix({
     conviction,
     homeInverseConvergence,
     awayInverseConvergence,
+    homeHasTierVIIApex: Boolean(homeHasTierVIIApex),
+    awayHasTierVIIApex: Boolean(awayHasTierVIIApex),
+    tierVIIApexOverrideApplied,
   };
 }
 
@@ -388,8 +405,11 @@ export function evaluateFourLegModel({
 
 /**
  * 3-Engine Consensus Gate (`Ophis CORE + GameSeer ECHO + IsoLinear CONFIRM`):
- * Produces `TRIPLE_AGREE` ONLY when all three independent engines strictly
- * favor the same side (`HOME` or `AWAY`); otherwise `DOUBLE_AGREE` or `PASS`.
+ *   - `TRIPLE_AGREE`: all three independent engines strictly favor the same side (`HOME` or `AWAY`).
+ *   - `CORE_CONFIRM_ECHO_DRAW` (sub-tier of `DOUBLE_AGREE`): `CORE === CONFIRM !== 'NEUTRAL'`
+ *     and `ECHO === 'NEUTRAL'`.
+ *   - `DOUBLE_AGREE`: 2 engines favor the same side and 0 oppose.
+ *   - `PASS`: conflict or insufficient votes.
  *
  * @param {{
  *   ophisMatrix: ReturnType<typeof evaluateDualTrackMatrix>,
@@ -407,11 +427,13 @@ export function evaluateThreeEngineConsensus({
   isoLinearAwayResonance = 0,
 }) {
   const coreVote =
-    ophisMatrix.homeSignal > ophisMatrix.awaySignal
-      ? 'HOME'
-      : ophisMatrix.awaySignal > ophisMatrix.homeSignal
-        ? 'AWAY'
-        : 'NEUTRAL';
+    ophisMatrix.favoredSide && ophisMatrix.favoredSide !== 'NEUTRAL'
+      ? ophisMatrix.favoredSide
+      : ophisMatrix.homeSignal > ophisMatrix.awaySignal
+        ? 'HOME'
+        : ophisMatrix.awaySignal > ophisMatrix.homeSignal
+          ? 'AWAY'
+          : 'NEUTRAL';
 
   const echoVote =
     gameSeerHomeSignal > gameSeerAwaySignal
@@ -447,8 +469,24 @@ export function evaluateThreeEngineConsensus({
     pick = 'AWAY';
   }
 
+  const coreConfirmEchoDraw =
+    coreVote !== 'NEUTRAL' &&
+    coreVote === confirmVote &&
+    echoVote === 'NEUTRAL';
+
+  const alignmentTier =
+    consensus === 'TRIPLE_AGREE'
+      ? 'TRIPLE_AGREE'
+      : coreConfirmEchoDraw
+        ? 'CORE_CONFIRM_ECHO_DRAW'
+        : consensus === 'DOUBLE_AGREE'
+          ? 'DOUBLE_OTHER'
+          : 'PASS';
+
   return {
     consensus,
+    alignmentTier,
+    coreConfirmEchoDraw,
     pick,
     votes: {
       core: coreVote,
@@ -478,5 +516,267 @@ export function evaluateGameSeerDualTrack(
     homeHits: hw.hitCount + al.hitCount,
     awayHits: aw.hitCount + hl.hitCount,
     details: { hw, hl, aw, al },
+  };
+}
+
+export const VENUE_SPLIT_MODES = Object.freeze({
+  POOLED: 'POOLED',
+  PURE_VENUE_SPLIT: 'PURE_VENUE_SPLIT',
+  BLENDED_50_50: 'BLENDED_50_50',
+});
+
+/**
+ * Upgrade C — 6-Event Venue-Split Container Evaluator (`Home/Away` Resonance Isolation):
+ * Scores `HomeTeam[All Home Wins / All Home Loses]` at home-venue coordinates against
+ * `AwayTeam[All Away Wins / All Away Loses]`, supporting Pure Venue-Split, Pooled,
+ * and 50/50 Blended container modes with strict `< targetDate` causality.
+ *
+ * @param {{
+ *   targetDate: string | number,
+ *   homeBuckets: { allWins: Array<string | number>, allLosses: Array<string | number>, homeWins: Array<string | number>, homeLosses: Array<string | number> },
+ *   awayBuckets: { allWins: Array<string | number>, allLosses: Array<string | number>, awayWins: Array<string | number>, awayLosses: Array<string | number> },
+ *   mode?: 'POOLED' | 'PURE_VENUE_SPLIT' | 'BLENDED_50_50',
+ *   maxDates?: number,
+ *   maxAgeDays?: number,
+ *   profile?: string,
+ *   scoringSystem?: string,
+ *   enforceMinBetaMatches?: boolean,
+ *   f8MsrfRequired?: boolean,
+ *   tierVIIApexOverride?: boolean,
+ * }} params
+ */
+export function evaluateSixEventVenueSplit({
+  targetDate,
+  homeBuckets,
+  awayBuckets,
+  mode = VENUE_SPLIT_MODES.BLENDED_50_50,
+  maxDates = 12,
+  maxAgeDays = 1095,
+  profile = OPERATION_PROFILES.V12_DEFAULT_16,
+  scoringSystem = 'SCORING_SYSTEM__GTE_V8',
+  enforceMinBetaMatches = false,
+  f8MsrfRequired = false,
+  tierVIIApexOverride = false,
+}) {
+  const targetDay = toUtcDayNumber(targetDate);
+  const targetSet = new Set([targetDay]);
+
+  const slicePrior = (arr) => {
+    const filtered = (arr || [])
+      .map(toUtcDayNumber)
+      .filter((d) => d < targetDay && targetDay - d <= maxAgeDays)
+      .sort((a, b) => a - b);
+    const dedup = [...new Set(filtered)];
+    return maxDates > 0 && dedup.length > maxDates
+      ? dedup.slice(-maxDates)
+      : dedup;
+  };
+
+  const scoreTrack = (arr) => {
+    const dates = slicePrior(arr);
+    if (dates.length < 2) {
+      return {
+        score: 0,
+        hasTierVIIApex: false,
+        xCount: dates.length,
+        hit: null,
+      };
+    }
+    const res = runOphisProjection({
+      dates,
+      profile,
+      scoringSystem,
+      enforceMinBetaMatches,
+      filters: { f8MsrfRequired },
+      targetDayNumbers: targetSet,
+    });
+    const hit = res.processed[0] || null;
+    return {
+      score: hit?.score ?? 0,
+      hasTierVIIApex: Boolean(hit?.hasTierVIIApex),
+      xCount: dates.length,
+      hit,
+    };
+  };
+
+  const evalPair = (hW, hL, aW, aL) => {
+    const rHW = scoreTrack(hW);
+    const rHL = scoreTrack(hL);
+    const rAW = scoreTrack(aW);
+    const rAL = scoreTrack(aL);
+    const matrix = evaluateDualTrackMatrix({
+      homeVPlus: rHW.score,
+      homeVMinus: rHL.score,
+      awayVPlus: rAW.score,
+      awayVMinus: rAL.score,
+      homeHasTierVIIApex: rHW.hasTierVIIApex || rAL.hasTierVIIApex,
+      awayHasTierVIIApex: rAW.hasTierVIIApex || rHL.hasTierVIIApex,
+      tierVIIApexOverride,
+    });
+    return { matrix, tracks: { rHW, rHL, rAW, rAL } };
+  };
+
+  const pooled =
+    mode === VENUE_SPLIT_MODES.PURE_VENUE_SPLIT
+      ? null
+      : evalPair(
+          homeBuckets?.allWins,
+          homeBuckets?.allLosses,
+          awayBuckets?.allWins,
+          awayBuckets?.allLosses,
+        );
+
+  const venueSplit =
+    mode === VENUE_SPLIT_MODES.POOLED
+      ? null
+      : evalPair(
+          homeBuckets?.homeWins,
+          homeBuckets?.homeLosses,
+          awayBuckets?.awayWins,
+          awayBuckets?.awayLosses,
+        );
+
+  if (mode === VENUE_SPLIT_MODES.POOLED) {
+    return { mode, activeMatrix: pooled.matrix, pooled, venueSplit: null };
+  }
+  if (mode === VENUE_SPLIT_MODES.PURE_VENUE_SPLIT) {
+    return {
+      mode,
+      activeMatrix: venueSplit.matrix,
+      pooled: null,
+      venueSplit,
+    };
+  }
+
+  // 50/50 Blended container (gracefully defaults to pooled if venue-split has 0 active signal)
+  const hasVenueData =
+    venueSplit.tracks.rHW.xCount >= 2 ||
+    venueSplit.tracks.rHL.xCount >= 2 ||
+    venueSplit.tracks.rAW.xCount >= 2 ||
+    venueSplit.tracks.rAL.xCount >= 2;
+  const wV = hasVenueData ? 0.5 : 0.0;
+  const wP = 1.0 - wV;
+
+  const blendedMatrix = evaluateDualTrackMatrix({
+    homeVPlus: wP * pooled.tracks.rHW.score + wV * venueSplit.tracks.rHW.score,
+    homeVMinus: wP * pooled.tracks.rHL.score + wV * venueSplit.tracks.rHL.score,
+    awayVPlus: wP * pooled.tracks.rAW.score + wV * venueSplit.tracks.rAW.score,
+    awayVMinus: wP * pooled.tracks.rAL.score + wV * venueSplit.tracks.rAL.score,
+    homeHasTierVIIApex:
+      pooled.matrix.homeHasTierVIIApex || venueSplit.matrix.homeHasTierVIIApex,
+    awayHasTierVIIApex:
+      pooled.matrix.awayHasTierVIIApex || venueSplit.matrix.awayHasTierVIIApex,
+    tierVIIApexOverride,
+  });
+
+  return {
+    mode,
+    activeMatrix: blendedMatrix,
+    pooled,
+    venueSplit,
+    usedVenueBlend: hasVenueData,
+  };
+}
+
+/**
+ * Upgrade D — Field Guide "3rd Objective File" (Rolling 12-Event League-Wide
+ * Upset & Draw Fingerprints):
+ * Takes strictly the last `windowSize` (default 12) league-wide qualifying
+ * event dates `< targetDate` (zero lookahead!) and evaluates `targetDate`
+ * across all three engines: Ophis v12 + GameSeer 285 + IsoLinear.
+ *
+ * @param {{
+ *   targetDate: string | number,
+ *   leagueEventDates: Array<string | number>,
+ *   windowSize?: number,
+ *   profile?: string,
+ *   scoringSystem?: string,
+ *   minYDays?: number,
+ *   f8MsrfRequired?: boolean,
+ *   catalog?: ReturnType<typeof loadGameSeer285Catalog>,
+ * }} params
+ */
+export function evaluateThirdObjectiveFile({
+  targetDate,
+  leagueEventDates = [],
+  windowSize = 12,
+  profile = OPERATION_PROFILES.V12_DEFAULT_16,
+  scoringSystem = 'SCORING_SYSTEM__GTE_V8',
+  minYDays = 1,
+  f8MsrfRequired = false,
+  catalog = loadGameSeer285Catalog(),
+}) {
+  const targetDay = toUtcDayNumber(targetDate);
+  // Strictly causal (< targetDay), deduplicated sorted ascending, then take last `windowSize`
+  const strictlyPrior = [
+    ...new Set(
+      leagueEventDates.map(toUtcDayNumber).filter((d) => d < targetDay),
+    ),
+  ].sort((a, b) => a - b);
+
+  const rollingWindow =
+    windowSize > 0 && strictlyPrior.length > windowSize
+      ? strictlyPrior.slice(-windowSize)
+      : strictlyPrior;
+
+  if (rollingWindow.length < 2) {
+    return {
+      status: 'INSUFFICIENT_HISTORY',
+      windowSize,
+      windowCount: rollingWindow.length,
+      windowDays: rollingWindow,
+      ophisScore: 0,
+      ophisHits: 0,
+      ophisMsrfHits: 0,
+      hasTierVIIApex: false,
+      gameSeerScore: 0,
+      gameSeerHits: 0,
+      gameSeerMaxRank: 0,
+      isoLinearHits: 0,
+      isoLinearScore: 0,
+      combinedScore: 0,
+      enginesTriggered: 0,
+      tripleConfirmed: false,
+    };
+  }
+
+  const ophisRes = runOphisProjection({
+    dates: rollingWindow,
+    profile,
+    scoringSystem,
+    minYDays,
+    filters: { f8MsrfRequired },
+    targetDayNumbers: new Set([targetDay]),
+  });
+  const ophisHit = ophisRes.processed[0] || null;
+  const gsRes = evaluateGameSeerDirect(targetDay, rollingWindow, { catalog });
+  const isoRes = evaluateIsoLinear(targetDay, rollingWindow);
+
+  const ophisScore = ophisHit?.score ?? 0;
+  const gameSeerScore = gsRes.weightedScore;
+  const isoLinearScore = isoRes.hitCount;
+  const enginesTriggered =
+    (ophisScore > 0 ? 1 : 0) +
+    (gsRes.hitCount > 0 ? 1 : 0) +
+    (isoRes.hitCount > 0 ? 1 : 0);
+
+  return {
+    status: 'OK',
+    windowSize,
+    windowCount: rollingWindow.length,
+    windowDays: rollingWindow,
+    ophisScore,
+    ophisHits: ophisHit?.hitCount ?? 0,
+    ophisMsrfHits: ophisHit?.msrfHits ?? 0,
+    hasTierVIIApex: Boolean(ophisHit?.hasTierVIIApex),
+    gameSeerScore,
+    gameSeerHits: gsRes.hitCount,
+    gameSeerMaxRank: gsRes.maxRank,
+    isoLinearHits: isoRes.hitCount,
+    isoLinearScore: isoRes.frequencyWeightedScore,
+    combinedScore:
+      Math.round((ophisScore + gameSeerScore + isoLinearScore) * 100) / 100,
+    enginesTriggered,
+    tripleConfirmed: enginesTriggered === 3,
   };
 }

@@ -28,6 +28,8 @@ export const GEODETIC_CONSTANTS = Object.freeze({
   PHI: 1.618033988749895,
   CIRCLE_DIV_PHI_DEG: 360 / 1.618033988749895, // 222.49223594996215 -> 222.49224 deg
   GOLDEN_ANGLE_DEG: 360 - 360 / 1.618033988749895, // 137.50776405003785 -> 137.50776 deg
+  H2O_CORE_SHADOW_DEG: 104.45, // H2O bond angle / Earth outer-core seismic shadow zone (103°-105°)
+  ANTIPODE_DEG: 180.0,
   INV_FINE_STRUCTURE_ALPHA: 137.035999,
   PHOENIX_DEGREE: 138,
   EARTH_MEAN_RADIUS_KM: 6371.0088,
@@ -701,5 +703,357 @@ export function evaluateScriptoriumNecropolisLedger(entries = []) {
     experimental,
     necropolis,
     all: [...scriptorium, ...experimental, ...necropolis],
+  };
+}
+
+/**
+ * Upgrade E — Exact Spherical Annular Zone Area Fraction (`sin(Δσ)` integral):
+ * On a unit sphere, the surface area fraction between central angles
+ * `sigma1Deg` and `sigma2Deg` (`0 <= sigma1Deg < sigma2Deg <= 180`) is:
+ *   `f(σ1, σ2) = (cos(σ1) - cos(σ2)) / 2`
+ *
+ * @param {number} sigma1Deg
+ * @param {number} sigma2Deg
+ * @returns {number}
+ */
+export function sphericalZoneAreaFraction(sigma1Deg, sigma2Deg) {
+  const s1 = Math.max(0, Math.min(180, sigma1Deg));
+  const s2 = Math.max(0, Math.min(180, sigma2Deg));
+  if (s2 <= s1) return 0;
+  const toRad = Math.PI / 180;
+  return (Math.cos(s1 * toRad) - Math.cos(s2 * toRad)) / 2;
+}
+
+/**
+ * Upgrade E — True Spherical Great-Circle Ring Geometry Evaluator:
+ * Computes exact Haversine angular distance `Δσ` and tests membership in narrow
+ * annular rings (`±halfWidthDeg`, default `±2.5°`) normalized by exact spherical
+ * zone area `(cos(σ1) - cos(σ2)) / 2`:
+ *   - `104.45°` H2O Bond / Earth Outer-Core Seismic Shadow Zone (`103°–105°`)
+ *   - `137.50776°` Golden Angle Ring
+ *   - `180°` Antipodal Cap (`[180 - halfWidthDeg, 180]`)
+ *
+ * @param {{ lat: number, lon: number }} ptA
+ * @param {{ lat: number, lon: number }} ptB
+ * @param {{ halfWidthDeg?: number }} [options]
+ */
+export function evaluateSphericalRingGeometry(
+  ptA,
+  ptB,
+  { halfWidthDeg = 2.5 } = {},
+) {
+  const gc = greatCircleSeparation(ptA.lat, ptA.lon, ptB.lat, ptB.lon);
+  const sigma = gc.degrees;
+
+  const h2oLow = Math.max(
+    0,
+    GEODETIC_CONSTANTS.H2O_CORE_SHADOW_DEG - halfWidthDeg,
+  );
+  const h2oHigh = Math.min(
+    180,
+    GEODETIC_CONSTANTS.H2O_CORE_SHADOW_DEG + halfWidthDeg,
+  );
+  const goldenLow = Math.max(
+    0,
+    GEODETIC_CONSTANTS.GOLDEN_ANGLE_DEG - halfWidthDeg,
+  );
+  const goldenHigh = Math.min(
+    180,
+    GEODETIC_CONSTANTS.GOLDEN_ANGLE_DEG + halfWidthDeg,
+  );
+  const antipodeLow = Math.max(0, 180 - halfWidthDeg);
+  const antipodeHigh = 180;
+
+  return {
+    deltaSigmaDeg: sigma,
+    greatCircleKm: gc.km,
+    halfWidthDeg,
+    inH2oCoreShadowRing: sigma >= h2oLow && sigma <= h2oHigh,
+    inGoldenAngleRing: sigma >= goldenLow && sigma <= goldenHigh,
+    inAntipodeRing: sigma >= antipodeLow && sigma <= antipodeHigh,
+    areaFractions: {
+      h2oCoreShadow: sphericalZoneAreaFraction(h2oLow, h2oHigh),
+      goldenAngle: sphericalZoneAreaFraction(goldenLow, goldenHigh),
+      antipode: sphericalZoneAreaFraction(antipodeLow, antipodeHigh),
+    },
+  };
+}
+
+/**
+ * Corpus 8 — Zero-Lookahead Online Macro Structural ZigZag Pivot Extractor:
+ * Emits a macro swing `TOP` at bar `i` ONLY at the strictly later confirmation
+ * bar `c > i` when price reverses `>= pctThreshold` below the running peak
+ * (and symmetrically `BOTTOM` when price rallies `>= pctThreshold` above the
+ * running trough). Every returned pivot records `confirmedAtDay` so downstream
+ * walk-forward projections have ZERO lookahead bias.
+ *
+ * @param {Array<{ date: string, dayNum?: number, close: number, high?: number, low?: number }>} bars
+ * @param {{ pctThreshold?: number }} [options]
+ */
+export function extractMacroZigZagPivots(bars, { pctThreshold = 0.08 } = {}) {
+  if (!Array.isArray(bars) || bars.length < 3) return [];
+
+  const getPrice = (b) => b.close;
+  const pivots = [];
+  let trend = 0; // 0=undecided, +1=uptrend searching for peak, -1=downtrend searching for trough
+  let extremeIdx = 0;
+  let extremePrice = getPrice(bars[0]);
+  let minIdx = 0;
+  let minPrice = extremePrice;
+  let maxIdx = 0;
+  let maxPrice = extremePrice;
+
+  for (let i = 1; i < bars.length; i += 1) {
+    const p = getPrice(bars[i]);
+    if (!Number.isFinite(p) || p <= 0) continue;
+
+    if (trend === 0) {
+      if (p > maxPrice) {
+        maxPrice = p;
+        maxIdx = i;
+      }
+      if (p < minPrice) {
+        minPrice = p;
+        minIdx = i;
+      }
+      if ((p - minPrice) / minPrice >= pctThreshold) {
+        pivots.push({
+          idx: minIdx,
+          date: bars[minIdx].date,
+          dayNum: bars[minIdx].dayNum,
+          price: minPrice,
+          type: 'BOTTOM',
+          confirmedAtIdx: i,
+          confirmedAtDate: bars[i].date,
+          confirmedAtDay: bars[i].dayNum,
+          pctSwing: Math.round(((p - minPrice) / minPrice) * 10000) / 100,
+        });
+        trend = 1;
+        extremeIdx = i;
+        extremePrice = p;
+      } else if ((maxPrice - p) / maxPrice >= pctThreshold) {
+        pivots.push({
+          idx: maxIdx,
+          date: bars[maxIdx].date,
+          dayNum: bars[maxIdx].dayNum,
+          price: maxPrice,
+          type: 'TOP',
+          confirmedAtIdx: i,
+          confirmedAtDate: bars[i].date,
+          confirmedAtDay: bars[i].dayNum,
+          pctSwing: Math.round(((maxPrice - p) / maxPrice) * 10000) / 100,
+        });
+        trend = -1;
+        extremeIdx = i;
+        extremePrice = p;
+      }
+    } else if (trend === 1) {
+      if (p >= extremePrice) {
+        extremePrice = p;
+        extremeIdx = i;
+      } else if ((extremePrice - p) / extremePrice >= pctThreshold) {
+        pivots.push({
+          idx: extremeIdx,
+          date: bars[extremeIdx].date,
+          dayNum: bars[extremeIdx].dayNum,
+          price: extremePrice,
+          type: 'TOP',
+          confirmedAtIdx: i,
+          confirmedAtDate: bars[i].date,
+          confirmedAtDay: bars[i].dayNum,
+          pctSwing:
+            Math.round(((extremePrice - p) / extremePrice) * 10000) / 100,
+        });
+        trend = -1;
+        extremeIdx = i;
+        extremePrice = p;
+      }
+    } else if (trend === -1) {
+      if (p <= extremePrice) {
+        extremePrice = p;
+        extremeIdx = i;
+      } else if ((p - extremePrice) / extremePrice >= pctThreshold) {
+        pivots.push({
+          idx: extremeIdx,
+          date: bars[extremeIdx].date,
+          dayNum: bars[extremeIdx].dayNum,
+          price: extremePrice,
+          type: 'BOTTOM',
+          confirmedAtIdx: i,
+          confirmedAtDate: bars[i].date,
+          confirmedAtDay: bars[i].dayNum,
+          pctSwing:
+            Math.round(((p - extremePrice) / extremePrice) * 10000) / 100,
+        });
+        trend = 1;
+        extremeIdx = i;
+        extremePrice = p;
+      }
+    }
+  }
+
+  return pivots;
+}
+
+/**
+ * Corpus 9 — Deterministic `Chronicon` & Isometric Macro Reset Verification
+ * (`5239 BCE – 2106 CE`):
+ * Verifies exact proleptic JDN, `360d` Sacred Year, and solar year intervals across:
+ *   - `-5238 (5239 BCE) + 3 * 2448 = +2106 CE` (7,344 solar years)
+ *   - `2040 -> 2046 -> 2052 -> 2070 -> 2106` (`+6, +6, +18, +36 yr`) horizon cascade
+ *   - `138yr` Phoenix, `792yr` Nemesis, `552yr`, and `1656yr` historical reset nodes.
+ */
+export function verifyChroniconMacroReset() {
+  const startAstroYear = -5238; // 5239 BCE in astronomical year numbering (1 BCE = 0)
+  const triadStepYears = 2448;
+  const endAstroYear = startAstroYear + 3 * triadStepYears; // 2106 CE
+
+  const jdnStartGreg = gregorianToJdn(startAstroYear, 1, 1);
+  const jdnEndGreg = gregorianToJdn(endAstroYear, 1, 1);
+  const jdnStartJul = julianToJdn(startAstroYear, 1, 1);
+  const jdnEndJul = julianToJdn(endAstroYear, 1, 1);
+
+  const triadSpanDaysGreg = jdnEndGreg - jdnStartGreg;
+  const triadSpanDaysJul = jdnEndJul - jdnStartJul;
+
+  const epochTriad = [0, 1, 2, 3].map((k) => {
+    const astroYear = startAstroYear + k * triadStepYears;
+    const label = astroYear <= 0 ? `${1 - astroYear} BCE` : `${astroYear} CE`;
+    const jdnGreg = gregorianToJdn(astroYear, 1, 1);
+    const jdnJul = julianToJdn(astroYear, 1, 1);
+    const deltaDaysGreg = jdnGreg - jdnStartGreg;
+    return {
+      epochIndex: k,
+      astroYear,
+      historicalLabel: label,
+      jdnGregorian: jdnGreg,
+      jdnJulian: jdnJul,
+      deltaYearsFromStart: k * triadStepYears,
+      deltaDaysGregorian: deltaDaysGreg,
+      sacred360Years: Math.round((deltaDaysGreg / 360) * 1000) / 1000,
+      solarYears: Math.round((deltaDaysGreg / 365.2425) * 1000) / 1000,
+    };
+  });
+
+  const cascadeYears = [2040, 2046, 2052, 2070, 2106];
+  const expectedSteps = [6, 6, 18, 36];
+  const horizonCascade = [];
+  for (let i = 0; i < cascadeYears.length - 1; i += 1) {
+    const y1 = cascadeYears[i];
+    const y2 = cascadeYears[i + 1];
+    const j1 = gregorianToJdn(y1, 1, 1);
+    const j2 = gregorianToJdn(y2, 1, 1);
+    const dDays = j2 - j1;
+    horizonCascade.push({
+      fromYear: y1,
+      toYear: y2,
+      stepYears: y2 - y1,
+      expectedStepYears: expectedSteps[i],
+      matchesExpectedStep: y2 - y1 === expectedSteps[i],
+      jdnDeltaDays: dDays,
+      sacred360Years: Math.round((dDays / 360) * 1000) / 1000,
+      solarYears: Math.round((dDays / 365.2425) * 1000) / 1000,
+      isoMatrixToYear: computeIsometricYearMatrix(y2),
+    });
+  }
+
+  const resetNodes = [
+    {
+      cycle: 'PHOENIX_138yr',
+      fromAstroYear: 1902,
+      toAstroYear: 2040,
+      harmonicMultiple: 1,
+      periodYears: 138,
+      note: '1902 -> 2040 (+138yr; triple Isometric Lock [1971]/[2178]/[138yr])',
+    },
+    {
+      cycle: 'PHOENIX_138yr_31x',
+      fromAstroYear: -2238, // 2239 BCE
+      toAstroYear: 2040,
+      harmonicMultiple: 31,
+      periodYears: 138,
+      note: '2239 BCE (-2238) -> 2040 CE (+4,278yr = 31 * 138yr exact)',
+    },
+    {
+      cycle: 'NEMESIS_792yr',
+      fromAstroYear: 1248,
+      toAstroYear: 2040,
+      harmonicMultiple: 1,
+      periodYears: 792,
+      note: '1248 CE -> 2040 CE (+792yr Nemesis Reset)',
+    },
+    {
+      cycle: 'NEMESIS_792yr_2x',
+      fromAstroYear: 456,
+      toAstroYear: 2040,
+      harmonicMultiple: 2,
+      periodYears: 792,
+      note: '456 CE -> 2040 CE (+1,584yr = 2 * 792yr)',
+    },
+    {
+      cycle: 'HARMONIC_552yr',
+      fromAstroYear: 1488,
+      toAstroYear: 2040,
+      harmonicMultiple: 1,
+      periodYears: 552,
+      note: '1488 CE -> 2040 CE (+552yr = 4 * 138yr)',
+    },
+    {
+      cycle: 'HARMONIC_1656yr',
+      fromAstroYear: 384,
+      toAstroYear: 2040,
+      harmonicMultiple: 1,
+      periodYears: 1656,
+      note: '384 CE -> 2040 CE (+1,656yr = 12 * 138yr)',
+    },
+    {
+      cycle: 'HARMONIC_1656yr_ANCIENT',
+      fromAstroYear: -2238, // 2239 BCE
+      toAstroYear: -582, // 583 BCE
+      harmonicMultiple: 1,
+      periodYears: 1656,
+      note: '2239 BCE (-2238) -> 583 BCE (-582) (+1,656yr = 12 * 138yr)',
+    },
+  ].map((node) => {
+    const j1 = gregorianToJdn(node.fromAstroYear, 1, 1);
+    const j2 = gregorianToJdn(node.toAstroYear, 1, 1);
+    const dDays = j2 - j1;
+    const exactYearDiff = node.toAstroYear - node.fromAstroYear;
+    return {
+      ...node,
+      exactYearDiff,
+      exactMultipleVerified:
+        exactYearDiff === node.harmonicMultiple * node.periodYears,
+      jdnDeltaDays: dDays,
+      sacred360Years: Math.round((dDays / 360) * 1000) / 1000,
+      solarYears: Math.round((dDays / 365.2425) * 1000) / 1000,
+    };
+  });
+
+  const allInvariantsPass =
+    endAstroYear === 2106 &&
+    endAstroYear - startAstroYear === 7344 &&
+    horizonCascade.every((h) => h.matchesExpectedStep) &&
+    resetNodes.every((r) => r.exactMultipleVerified);
+
+  return {
+    schemaVersion: 'oliv.chronicon.macro-reset.v21',
+    epistemicTag: 'VERIFIED_ARITHMETIC_IDENTITY_VS_HISTORICAL_HYPOTHESIS',
+    startAstroYear,
+    startHistoricalLabel: '5239 BCE',
+    endAstroYear,
+    endHistoricalLabel: '2106 CE',
+    triadStepYears,
+    triadTotalYears: endAstroYear - startAstroYear,
+    triadSpanDaysGregorian: triadSpanDaysGreg,
+    triadSpanDaysJulian: triadSpanDaysJul,
+    triadSacred360Years: Math.round((triadSpanDaysGreg / 360) * 1000) / 1000,
+    triadSolarYears: Math.round((triadSpanDaysGreg / 365.2425) * 1000) / 1000,
+    epochTriad,
+    horizonCascade,
+    resetNodes,
+    isometric2040: computeIsometricYearMatrix(2040),
+    isometric2106: computeIsometricYearMatrix(2106),
+    allInvariantsPass,
   };
 }

@@ -191,11 +191,35 @@ export function runSameWeekdayMonteCarlo({
     universeByWeekday.get(entry.weekday).push(entry.won ? 1 : 0);
   }
 
+  // Precompute exact (poolLen, poolWins) per `weekday:stratum` bucket for O(k) exact
+  // without-replacement Hypergeometric sampling (100% mathematically identical to
+  // uniform index sampling without replacement, with zero Set allocation or probing).
+  const bucketStats = new Map();
+  const weekdayStats = new Map();
+  for (const [bKey, arr] of universeByBucket.entries()) {
+    let w = 0;
+    for (let i = 0; i < arr.length; i += 1) w += arr[i];
+    bucketStats.set(bKey, { len: arr.length, wins: w });
+  }
+  for (const [wd, arr] of universeByWeekday.entries()) {
+    let w = 0;
+    for (let i = 0; i < arr.length; i += 1) w += arr[i];
+    weekdayStats.set(wd, { len: arr.length, wins: w });
+  }
+
   // Count active picks per `weekday:stratum`
+  const bucketDraws = [];
   const countsByBucket = new Map();
   for (const p of activePicks) {
     const bKey = `${p.weekday}:${p.stratum || 'ANY'}`;
     countsByBucket.set(bKey, (countsByBucket.get(bKey) || 0) + 1);
+  }
+  for (const [bKey, take] of countsByBucket.entries()) {
+    const wd = Number.parseInt(bKey.split(':')[0], 10);
+    const st = bucketStats.get(bKey) || weekdayStats.get(wd);
+    if (st && st.len > 0) {
+      bucketDraws.push({ take, len: st.len, wins: st.wins });
+    }
   }
 
   let exceedOrEqual = 0;
@@ -203,27 +227,36 @@ export function runSameWeekdayMonteCarlo({
 
   for (let t = 0; t < trials; t += 1) {
     let simWins = 0;
-    for (const [bKey, take] of countsByBucket.entries()) {
-      const wd = Number.parseInt(bKey.split(':')[0], 10);
-      const pool =
-        universeByBucket.get(bKey) || universeByWeekday.get(wd) || [];
-      const poolLen = pool.length;
-      if (poolLen === 0) continue;
-
-      if (take >= poolLen) {
-        for (let i = 0; i < take; i += 1) {
-          simWins += pool[i % poolLen];
+    for (let b = 0; b < bucketDraws.length; b += 1) {
+      const { take, len, wins } = bucketDraws[b];
+      if (take >= len) {
+        const fullCycles = Math.floor(take / len);
+        simWins += fullCycles * wins;
+        let remTake = take - fullCycles * len;
+        let remN = len;
+        let remW = wins;
+        for (let i = 0; i < remTake; i += 1) {
+          if (remW > 0 && rng() * remN < remW) {
+            simWins += 1;
+            remW -= 1;
+          }
+          remN -= 1;
         }
       } else {
-        const used = new Set();
-        for (let i = 0; i < take; i += 1) {
-          let idx = Math.floor(rng() * poolLen);
-          while (used.has(idx)) {
-            idx = (idx + 1) % poolLen;
+        // Symmetry: draw min(take, len - take) items without replacement
+        const drawComplement = take > len - take;
+        const draws = drawComplement ? len - take : take;
+        let remN = len;
+        let remW = wins;
+        let drawnWins = 0;
+        for (let i = 0; i < draws; i += 1) {
+          if (remW > 0 && rng() * remN < remW) {
+            drawnWins += 1;
+            remW -= 1;
           }
-          used.add(idx);
-          simWins += pool[idx];
+          remN -= 1;
         }
+        simWins += drawComplement ? wins - drawnWins : drawnWins;
       }
     }
     totalSimWins += simWins;

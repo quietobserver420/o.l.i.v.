@@ -28,9 +28,24 @@ export const MILLIS_PER_DAY = 86_400_000;
 export const OPERATION_PROFILES = Object.freeze({
   V12_DEFAULT_16: 'V12_DEFAULT_16',
   ORIGINAL_CORE_14_NO_HEP: 'ORIGINAL_CORE_14_NO_HEP',
+  LTE_V7_NATIVE_14: 'LTE_V7_NATIVE_14',
   RESTRICTED_OP01_08: 'RESTRICTED_OP01_08',
   SANDBOX_314159: 'SANDBOX_314159',
 });
+
+export const SCORING_SYSTEMS = Object.freeze({
+  LTE_V7: 'SCORING_SYSTEM__LTE_V7',
+  GTE_V8: 'SCORING_SYSTEM__GTE_V8',
+});
+
+export const MINIMUM_REQUIRED_BETA_MATCHES_IF_NO_OTHER_MATCHES = 2;
+export const LUNAR_DATE_MATCH_TOLERANCE_IN_DAYS = 1.0;
+export const ECLIPSE_DATE_MATCH_TOLERANCE_IN_DAYS = 1.25;
+
+export const TIER_VII_ALPHA_10D_NUMBERS = Object.freeze([
+  504, 1008, 1224, 1260, 1512, 2016, 2520,
+]);
+const TIER_VII_ALPHA_10D_SET = new Set(TIER_VII_ALPHA_10D_NUMBERS);
 
 export const PROTOCOL_PRIME = Object.freeze({
   OBJECTIVE: 'OBJECTIVE',
@@ -179,6 +194,13 @@ export function getV12RuntimeConstants() {
     HIGHEST_MSRF_NUMBER: ctx.HIGHEST_MSRF_NUMBER,
     VORTEX_FILTER_MATCH_TOLERANCE: ctx.VORTEX_FILTER_MATCH_TOLERANCE,
     SYNODIC_MONTH: ctx.SYNODIC_MONTH,
+    MINIMUM_REQUIRED_BETA_MATCHES_IF_NO_OTHER_MATCHES:
+      ctx.MINIMUM_REQUIRED_BETA_MATCHES_IF_NO_OTHER_MATCHES,
+    LUNAR_DATE_MATCH_TOLERANCE_IN_DAYS: ctx.LUNAR_DATE_MATCH_TOLERANCE_IN_DAYS,
+    ECLIPSE_DATE_MATCH_TOLERANCE_IN_DAYS:
+      ctx.ECLIPSE_DATE_MATCH_TOLERANCE_IN_DAYS,
+    FEATURE_FLAG__SUNSET__ADD_Z_VALUE_TO_X_DATE_PRIOR_SUNSET:
+      ctx.FEATURE_FLAG__SUNSET__ADD_Z_VALUE_TO_X_DATE_PRIOR_SUNSET,
     MSRF_NORMAL_COUNT: ctx.MSRF_FILTER__NORMAL.length,
     MSRF_IMPORTANT_COUNT: ctx.MSRF_FILTER__IMPORTANT.length,
     MSRF_VORTEX_COUNT: ctx.MSRF_FILTER__VORTEX.length,
@@ -352,17 +374,43 @@ function fastOphFlip(value) {
 /**
  * Exact MSRF multi-hit scoring invariant (mirrors `scoreZDates` + `sumUpMsrfMatchSubscore`
  * in genuine `ophis_model__operations.js`):
- *   - Among all MSRF matches on a Z-date, 1 match from the highest multiplier tier
- *     (`Important/Vortex = 2.0x`, `Normal = 1.5x`) is consumed as the multiplier.
- *   - All remaining MSRF matches add their base point weight (`Normal = 1.0`,
- *     `Important/Vortex = 2.0`) to `opSubscore` BEFORE multiplying.
- *   - `TotalScore = round((opSubscore + sum(remainingMsrfPoints)) * maxMultiplier, 2)`.
+ *   - Under `SCORING_SYSTEM__GTE_V8` (default):
+ *       * Among all MSRF matches on a Z-date, 1 match from the highest multiplier tier
+ *         (`Important/Vortex = 2.0x`, `Normal = 1.5x`) is consumed as the multiplier.
+ *       * All remaining MSRF matches add their base point weight (`Normal = 1.0`,
+ *         `Important/Vortex = 2.0`) to `opSubscore` BEFORE multiplying.
+ *       * `TotalScore = round((opSubscore + sum(remainingMsrfPoints)) * maxMultiplier, 2)`.
+ *   - Under `SCORING_SYSTEM__LTE_V7`:
+ *       * Additive MSRF points ONLY (`multiplier = 1.0`, NO multiplier consumed).
+ *       * Every MSRF match adds its base point weight (`Normal = 1.0`, `Important/Vortex = 2.0`).
+ *       * `TotalScore = round(opSubscore + sum(allMsrfPoints), 2)`.
  *
  * @param {number} opSubscore
  * @param {Array<{ msrfNumber: number, points: number, category: string, multiplier: number }>} msrfMatches
- * @returns {{ totalScore: number, baseScorePreMultiply: number, msrfSubscore: number, multiplier: number }}
+ * @param {{ scoringSystem?: string }} [options]
+ * @returns {{ totalScore: number, baseScorePreMultiply: number, msrfSubscore: number, multiplier: number, scoringSystem: string }}
  */
-export function computeV12TotalScore(opSubscore, msrfMatches) {
+export function computeV12TotalScore(
+  opSubscore,
+  msrfMatches,
+  { scoringSystem = SCORING_SYSTEMS.GTE_V8 } = {},
+) {
+  if (scoringSystem === SCORING_SYSTEMS.LTE_V7) {
+    let msrfSubscore = 0;
+    for (let i = 0; i < msrfMatches.length; i += 1) {
+      msrfSubscore += msrfMatches[i].points;
+    }
+    const baseScorePreMultiply = opSubscore + msrfSubscore;
+    const totalScore = Math.round(baseScorePreMultiply * 100) / 100;
+    return {
+      totalScore,
+      baseScorePreMultiply,
+      msrfSubscore,
+      multiplier: 1.0,
+      scoringSystem,
+    };
+  }
+
   let maxMultiplier = 1.0;
   for (let i = 0; i < msrfMatches.length; i += 1) {
     if (msrfMatches[i].multiplier > maxMultiplier) {
@@ -389,6 +437,7 @@ export function computeV12TotalScore(opSubscore, msrfMatches) {
     baseScorePreMultiply,
     msrfSubscore,
     multiplier: maxMultiplier,
+    scoringSystem,
   };
 }
 
@@ -540,6 +589,13 @@ export function getOperationProfileSpecs(
   if (profileName === OPERATION_PROFILES.ORIGINAL_CORE_14_NO_HEP) {
     return V12_ALL_16.slice(0, 14);
   }
+  if (profileName === OPERATION_PROFILES.LTE_V7_NATIVE_14) {
+    // Genuine cloneDefaultOperationsForAppVersionLte7(): 14 enabled operations
+    // with O6 (`X2+(Y/2.0)xOPH_PHI`) and O10 (`X1+YxOPH_PI`) at Beta 0.5 weight
+    return V12_ALL_16.slice(0, 14).map((op) =>
+      op.id === 'O6' || op.id === 'O10' ? { ...op, weight: 0.5 } : op,
+    );
+  }
   if (profileName === OPERATION_PROFILES.RESTRICTED_OP01_08) {
     return V12_ALL_16.slice(0, 8);
   }
@@ -687,6 +743,9 @@ export function runGenuineOphisV12({
   lat = 0,
   lon = 0,
   profile = OPERATION_PROFILES.V12_DEFAULT_16,
+  scoringSystem = SCORING_SYSTEMS.GTE_V8,
+  addZValueToPriorSunset = false,
+  enforceMinBetaMatches = false,
   filters = {},
   currentDate = null,
   protocolPrime = PROTOCOL_PRIME.OBJECTIVE,
@@ -702,6 +761,7 @@ export function runGenuineOphisV12({
     return {
       status: 'INSUFFICIENT_HISTORY',
       profile,
+      scoringSystem,
       protocolPrime,
       xDateCount: effectiveDates.length,
       errors: [],
@@ -715,6 +775,9 @@ export function runGenuineOphisV12({
   if (profile === OPERATION_PROFILES.ORIGINAL_CORE_14_NO_HEP) {
     operations[14].enabled = false;
     operations[15].enabled = false;
+  } else if (profile === OPERATION_PROFILES.LTE_V7_NATIVE_14) {
+    operations = ctx.cloneDefaultOperationsForAppVersionLte7();
+    operations[14].enabled = false;
   } else if (profile === OPERATION_PROFILES.RESTRICTED_OP01_08) {
     for (let i = 8; i < operations.length; i += 1) {
       operations[i].enabled = false;
@@ -723,6 +786,8 @@ export function runGenuineOphisV12({
     return runOphisProjection({
       dates,
       profile,
+      scoringSystem,
+      enforceMinBetaMatches,
       filters,
       currentDate,
       protocolPrime,
@@ -740,12 +805,17 @@ export function runGenuineOphisV12({
     ),
   );
 
+  const vmScoringSystem =
+    scoringSystem === SCORING_SYSTEMS.LTE_V7
+      ? ctx.SCORING_SYSTEM__LTE_V7
+      : ctx.SCORING_SYSTEM__GTE_V8;
+
   const isoEvent = {
     name: `oliv_${profile}`,
     scope: eventScope,
     lat,
     long: lon,
-    scoring_system: ctx.SCORING_SYSTEM__GTE_V8,
+    scoring_system: vmScoringSystem,
     operations,
     x_dates: xDates,
     z_date_sort_type: ctx.Z_DATE_SORT_TYPE__SCORE,
@@ -782,19 +852,27 @@ export function runGenuineOphisV12({
   };
 
   const prevOffset = ctx.appState.globalOptions.local_time_offset_in_millis;
+  const prevPriorSunsetFlag =
+    ctx.FEATURE_FLAG__SUNSET__ADD_Z_VALUE_TO_X_DATE_PRIOR_SUNSET;
   if (currentDate) {
     const targetMillis = toUtcDayNumber(currentDate) * MILLIS_PER_DAY;
     ctx.appState.globalOptions.local_time_offset_in_millis =
       targetMillis - Date.now();
   }
+  ctx.FEATURE_FLAG__SUNSET__ADD_Z_VALUE_TO_X_DATE_PRIOR_SUNSET = Boolean(
+    addZValueToPriorSunset,
+  );
 
   let res;
   try {
     res = ctx.runOphisOnEvent(isoEvent);
   } finally {
     ctx.appState.globalOptions.local_time_offset_in_millis = prevOffset;
+    ctx.FEATURE_FLAG__SUNSET__ADD_Z_VALUE_TO_X_DATE_PRIOR_SUNSET =
+      prevPriorSunsetFlag;
   }
 
+  const minBetaRequired = ctx.MINIMUM_REQUIRED_BETA_MATCHES_IF_NO_OTHER_MATCHES;
   const zDates = {};
   for (const key of Object.keys(res.z_structs)) {
     const z = res.z_structs[key];
@@ -802,39 +880,71 @@ export function runGenuineOphisV12({
       scope === 'HH_MM'
         ? z.z_date_readable_start_no_html
         : fromUtcDayNumber(Math.floor(Number(key) / MILLIS_PER_DAY));
+    let alphaHits = 0;
+    let betaHits = 0;
+    for (let i = 0; i < z.operation_match_structs.length; i += 1) {
+      const w = z.operation_match_structs[i].points ?? 0;
+      if (w >= 1.0) alphaHits += 1;
+      else betaHits += 1;
+    }
+    const msrfNumbers = Array.from(z.msrf_match_structs, (m) => m.msrf_number);
+    const tierVIIApexNumbers = msrfNumbers.filter((n) =>
+      TIER_VII_ALPHA_10D_SET.has(n),
+    );
+    const betaSuppressed =
+      enforceMinBetaMatches &&
+      alphaHits === 0 &&
+      msrfNumbers.length === 0 &&
+      betaHits < minBetaRequired;
+
     zDates[isoDate] = {
       date: isoDate,
       utcMillis: Number(key),
       opHits: z.operation_hit_count,
+      alphaHits,
+      betaHits,
+      betaSuppressed,
       msrfHits: z.msrf_match_structs.length,
       hitCount: z.hit_count,
       opScore: z.operation_score,
       baseScorePreMultiply: z.base_score_pre_multiply,
-      score: z.score,
-      msrfNumbers: Array.from(z.msrf_match_structs, (m) => m.msrf_number),
+      score: betaSuppressed ? 0 : z.score,
+      scoringSystem: vmScoringSystem,
+      hasTierVIIApex: tierVIIApexNumbers.length > 0,
+      tierVIIApexNumbers,
+      msrfNumbers,
       msrfMatches: Array.from(z.msrf_match_structs, (m) => ({
         msrfNumber: m.msrf_number,
         category: m.readable_name,
         points: m.points,
-        multiplier: m.readable_name === 'Normal' ? 1.5 : 2.0,
+        multiplier:
+          vmScoringSystem === SCORING_SYSTEMS.LTE_V7
+            ? 1.0
+            : m.readable_name === 'Normal'
+              ? 1.5
+              : 2.0,
         rotationCountZ: m.operation_result.rotation_count_z,
         operationOrdinal: m.operation_result.operation_ordinal,
       })),
     };
   }
 
-  const processed = (res.processed_z_dates || []).map((key) => {
-    const z = res.z_structs[key];
-    const isoDate =
-      scope === 'HH_MM'
-        ? z.z_date_readable_start_no_html
-        : fromUtcDayNumber(Math.floor(Number(key) / MILLIS_PER_DAY));
-    return zDates[isoDate];
-  });
+  const processed = (res.processed_z_dates || [])
+    .map((key) => {
+      const z = res.z_structs[key];
+      const isoDate =
+        scope === 'HH_MM'
+          ? z.z_date_readable_start_no_html
+          : fromUtcDayNumber(Math.floor(Number(key) / MILLIS_PER_DAY));
+      return zDates[isoDate];
+    })
+    .filter((entry) => entry && !entry.betaSuppressed);
 
   return {
     status: res.errors.length > 0 ? 'ERROR' : 'OK',
     profile,
+    scoringSystem: vmScoringSystem,
+    addZValueToPriorSunset: Boolean(addZValueToPriorSunset),
     protocolPrime,
     xDateCount: effectiveDates.length,
     errors: [...res.errors],
@@ -914,6 +1024,8 @@ export function applyProtocolPrimeDates(
 export function runOphisProjection({
   dates = [],
   profile = OPERATION_PROFILES.V12_DEFAULT_16,
+  scoringSystem = SCORING_SYSTEMS.GTE_V8,
+  enforceMinBetaMatches = false,
   minYDays = 1,
   filters = {},
   currentDate = null,
@@ -930,6 +1042,7 @@ export function runOphisProjection({
     return {
       status: 'INSUFFICIENT_HISTORY',
       profile,
+      scoringSystem,
       protocolPrime,
       xDateCount: effectiveIso.length,
       zDates: {},
@@ -985,12 +1098,16 @@ export function runOphisProjection({
           bucket = {
             dayNumber: zDay,
             opHits: 0,
+            alphaHits: 0,
+            betaHits: 0,
             opScore: 0,
             msrfMatches: [],
           };
           buckets.set(zDay, bucket);
         }
         bucket.opHits += 1;
+        if (op.weight >= 1.0) bucket.alphaHits += 1;
+        else bucket.betaHits += 1;
         bucket.opScore += op.weight;
 
         const m = getFastMsrfMatch(rotZ);
@@ -1021,25 +1138,43 @@ export function runOphisProjection({
       return b.rotationCountZ - a.rotationCountZ;
     });
 
-    const scored = computeV12TotalScore(bucket.opScore, bucket.msrfMatches);
+    const scored = computeV12TotalScore(bucket.opScore, bucket.msrfMatches, {
+      scoringSystem,
+    });
+    const msrfNumbers = bucket.msrfMatches.map((m) => m.msrfNumber);
+    const tierVIIApexNumbers = msrfNumbers.filter((n) =>
+      TIER_VII_ALPHA_10D_SET.has(n),
+    );
+    const betaSuppressed =
+      enforceMinBetaMatches &&
+      bucket.alphaHits === 0 &&
+      bucket.msrfMatches.length === 0 &&
+      bucket.betaHits < MINIMUM_REQUIRED_BETA_MATCHES_IF_NO_OTHER_MATCHES;
+
     const iso = fromUtcDayNumber(zDay);
     const entry = {
       date: iso,
       dayNumber: zDay,
       opHits: bucket.opHits,
+      alphaHits: bucket.alphaHits,
+      betaHits: bucket.betaHits,
+      betaSuppressed,
       msrfHits: bucket.msrfMatches.length,
       hitCount: bucket.opHits + bucket.msrfMatches.length,
       opScore: Math.round(bucket.opScore * 100) / 100,
       msrfSubscore: scored.msrfSubscore,
       baseScorePreMultiply: scored.baseScorePreMultiply,
       multiplier: scored.multiplier,
-      score: scored.totalScore,
-      msrfNumbers: bucket.msrfMatches.map((m) => m.msrfNumber),
+      score: betaSuppressed ? 0 : scored.totalScore,
+      scoringSystem,
+      hasTierVIIApex: tierVIIApexNumbers.length > 0,
+      tierVIIApexNumbers,
+      msrfNumbers,
       msrfMatches: bucket.msrfMatches,
     };
     zDates[iso] = entry;
 
-    let include = true;
+    let include = !betaSuppressed;
     if (filters.f1BeforeLastX && zDay < lastXDay) include = false;
     if (filters.f2OnLastX && zDay === lastXDay) include = false;
     if (filters.f3BeforeCurrent && currentDay !== null && zDay < currentDay) {
@@ -1083,6 +1218,7 @@ export function runOphisProjection({
   return {
     status: 'OK',
     profile,
+    scoringSystem,
     protocolPrime,
     xDateCount: effectiveIso.length,
     zDates,
@@ -1346,5 +1482,145 @@ export function getV12EclipseCatalogs() {
   return {
     solar: ctx.SOLAR_ECLIPSES_PROCESSED || [],
     lunar: ctx.LUNAR_ECLIPSES_PROCESSED || [],
+  };
+}
+
+export const LUNAR_EIGHT_PHASES = Object.freeze([
+  Object.freeze({ name: 'New Moon', angleDeg: 0, isSyzygy: true }),
+  Object.freeze({ name: 'Waxing Crescent', angleDeg: 45, isSyzygy: false }),
+  Object.freeze({ name: 'First Quarter', angleDeg: 90, isSyzygy: false }),
+  Object.freeze({ name: 'Waxing Gibbous', angleDeg: 135, isSyzygy: false }),
+  Object.freeze({ name: 'Full Moon', angleDeg: 180, isSyzygy: true }),
+  Object.freeze({ name: 'Waning Gibbous', angleDeg: 225, isSyzygy: false }),
+  Object.freeze({ name: 'Third Quarter', angleDeg: 270, isSyzygy: false }),
+  Object.freeze({ name: 'Waning Crescent', angleDeg: 315, isSyzygy: false }),
+]);
+
+function angularDiffDeg(a, b) {
+  let d = Math.abs(a - b) % 360;
+  if (d > 180) d = 360 - d;
+  return d;
+}
+
+function findEclipsesWithinTolerance(arr, targetMs, tolMs) {
+  if (!arr || arr.length === 0) return [];
+  let lo = 0;
+  let hi = arr.length - 1;
+  while (lo < hi) {
+    const mid = (lo + hi) >> 1;
+    if (arr[mid].date_millis < targetMs - tolMs) lo = mid + 1;
+    else hi = mid;
+  }
+  const hits = [];
+  for (let i = Math.max(0, lo - 1); i < arr.length; i += 1) {
+    const diff = arr[i].date_millis - targetMs;
+    if (diff > tolMs) break;
+    if (Math.abs(diff) <= tolMs) {
+      hits.push({
+        dateIso: new Date(arr[i].date_millis).toISOString().slice(0, 10),
+        eclipseType: arr[i].eclipse_type,
+        deltaDays: Math.round((diff / MILLIS_PER_DAY) * 1000) / 1000,
+      });
+    }
+  }
+  return hits;
+}
+
+/**
+ * Evaluate native `ophis_config.js` ephemeris tolerances for any UTC timestamp
+ * or ISO date:
+ *   - 8 lunar phases (`New`, `Waxing Crescent`, `1st Quarter`, `Waxing Gibbous`,
+ *     `Full`, `Waning Gibbous`, `3rd Quarter`, `Waning Crescent`) within
+ *     `LUNAR_DATE_MATCH_TOLERANCE_IN_DAYS = 1.0`
+ *   - Full/Partial Solar & Lunar Eclipses within
+ *     `ECLIPSE_DATE_MATCH_TOLERANCE_IN_DAYS = 1.25`
+ *
+ * @param {number | string | Date} utcInput
+ * @param {{ lunarToleranceDays?: number, eclipseToleranceDays?: number }} [options]
+ */
+export function evaluateV12LunarAndEclipseWindow(
+  utcInput,
+  {
+    lunarToleranceDays = LUNAR_DATE_MATCH_TOLERANCE_IN_DAYS,
+    eclipseToleranceDays = ECLIPSE_DATE_MATCH_TOLERANCE_IN_DAYS,
+  } = {},
+) {
+  const ctx = getOphisV12Context();
+  const utcMs =
+    typeof utcInput === 'number'
+      ? utcInput
+      : utcInput instanceof Date
+        ? utcInput.getTime()
+        : Date.parse(
+            String(utcInput).includes('T')
+              ? String(utcInput)
+              : `${String(utcInput).slice(0, 10)}T12:00:00Z`,
+          );
+  const vmDate = ctx.utcMillisToNativeDate(utcMs);
+  const phaseAngleDeg = ctx.Astronomy.MoonPhase(vmDate);
+  const degPerDay = 360 / ctx.SYNODIC_MONTH;
+
+  const matchedLunarPhases = [];
+  let nearestPhase = null;
+  let minDaysErr = Infinity;
+  let inSyzygyWindow = false;
+
+  for (const ph of LUNAR_EIGHT_PHASES) {
+    const errDeg = angularDiffDeg(phaseAngleDeg, ph.angleDeg);
+    const errDays = errDeg / degPerDay;
+    if (errDays < minDaysErr) {
+      minDaysErr = errDays;
+      nearestPhase = {
+        name: ph.name,
+        angleDeg: ph.angleDeg,
+        isSyzygy: ph.isSyzygy,
+        deltaDays: Math.round(errDays * 1000) / 1000,
+      };
+    }
+    if (errDays <= lunarToleranceDays) {
+      matchedLunarPhases.push({
+        name: ph.name,
+        angleDeg: ph.angleDeg,
+        isSyzygy: ph.isSyzygy,
+        deltaDays: Math.round(errDays * 1000) / 1000,
+      });
+      if (ph.isSyzygy) inSyzygyWindow = true;
+    }
+  }
+
+  const tolMs = eclipseToleranceDays * MILLIS_PER_DAY;
+  const { solar, lunar } = getV12EclipseCatalogs();
+  const solarHits = findEclipsesWithinTolerance(solar, utcMs, tolMs);
+  const lunarHits = findEclipsesWithinTolerance(lunar, utcMs, tolMs);
+
+  const fullSolar = solarHits.filter(
+    (e) => e.eclipseType.startsWith('T') || e.eclipseType.startsWith('H'),
+  );
+  const partialSolar = solarHits.filter(
+    (e) => !e.eclipseType.startsWith('T') && !e.eclipseType.startsWith('H'),
+  );
+  const fullLunar = lunarHits.filter((e) => e.eclipseType.startsWith('T'));
+  const partialLunar = lunarHits.filter((e) => !e.eclipseType.startsWith('T'));
+
+  return {
+    utcIso: new Date(utcMs).toISOString(),
+    phaseAngleDeg: Math.round(phaseAngleDeg * 1000) / 1000,
+    nearestPhase,
+    matchedLunarPhases,
+    inLunarPhaseWindow: matchedLunarPhases.length > 0,
+    inSyzygyWindow,
+    inEclipseWindow: solarHits.length > 0 || lunarHits.length > 0,
+    eclipses: {
+      fullSolar,
+      partialSolar,
+      fullLunar,
+      partialLunar,
+      allSolar: solarHits,
+      allLunar: lunarHits,
+    },
+    tolerances: {
+      lunarToleranceDays,
+      eclipseToleranceDays,
+    },
   };
 }
