@@ -1,0 +1,1824 @@
+{
+  "schemaVersion": "oliv.stage23.production_manifest.v1",
+  "generatedAt": "2026-12-15T08:29:11.114Z",
+  "zeroTouchIsolation": {
+    "scope": [
+      "server/oliv/ophis/",
+      "server/oliv/backtest/"
+    ],
+    "untouchedLiveUi": [
+      "src/oliv/boot.js",
+      "server/oliv/cloudrunServer.mjs"
+    ],
+    "mlbDisposition": "PERMANENTLY_LOCKED_NECROPOLIS"
+  },
+  "runtimeSec": {
+    "load": 20.38,
+    "extract": 57.06,
+    "gap1": 1.38,
+    "gap2": 16.97,
+    "gap3": 12.08,
+    "gap4": 22.96,
+    "gap5": 25.08,
+    "total": 155.91
+  },
+  "corpusCounts": {
+    "nfl": 3236,
+    "nflDomeImputed": 981,
+    "nflDefaultJuice": 1,
+    "aflAll": 3095,
+    "aflXlsx": 2240,
+    "soccer": 14595,
+    "soccerTotalsPaired": 13162,
+    "nrl": 2428,
+    "nrlXlsx": 2830,
+    "corruptedScraperFiltered": {
+      "AFL": {
+        "ml": 0,
+        "handicap": 0,
+        "totals": 0
+      },
+      "NRL": {
+        "ml": 0,
+        "handicap": 15,
+        "totals": 5
+      }
+    },
+    "usgsM50": 89746,
+    "usgsM7": 743,
+    "gfzDays": 34682
+  },
+  "summaryCounts": {
+    "verifiedCore": 16,
+    "experimentalOptIn": 4,
+    "quarantinedNoise": 44,
+    "stage23Only": {
+      "verifiedCore": 10,
+      "experimentalOptIn": 3,
+      "quarantinedNoise": 43
+    }
+  },
+  "frozenDiscoveryDispersion": {
+    "sigmaMargin": {
+      "EURO5": {
+        "n": 0,
+        "mean": 0,
+        "sigma": 16.5
+      },
+      "NRL": {
+        "n": 1375,
+        "mean": 0.1109,
+        "sigma": 16.4367
+      },
+      "AFL": {
+        "n": 1197,
+        "mean": 1.1779,
+        "sigma": 34.2359
+      }
+    },
+    "sigmaTotals": {
+      "NFL": {
+        "n": 1889,
+        "mean": 0.1628,
+        "sigma": 13.3463
+      },
+      "EURO5": {
+        "n": 6806,
+        "mean": 0.2931,
+        "sigma": 1.6634
+      },
+      "AFL": {
+        "n": 1188,
+        "mean": -2.979,
+        "sigma": 27.057
+      },
+      "NRL": {
+        "n": 1375,
+        "mean": 0.2273,
+        "sigma": 12.2684
+      }
+    }
+  },
+  "elasticNetMasterModels": {
+    "NFL": {
+      "mode": "BINARY",
+      "verdict": "MARKET_PRIOR_DOMINANT",
+      "selectedAlpha": 0.5,
+      "selectedLambda": 0.081054,
+      "pureMarketWonCv": true,
+      "cvEmbargoDays": 45,
+      "cvMarketLogLoss": 0.605761,
+      "cvBestLogLoss": 0.605738,
+      "cvBestBss": -0.00003,
+      "intercept": 0,
+      "nonZeroCount": 0,
+      "survivingWeights": {},
+      "zeroedFeatures": [
+        "eloMktLogitGap",
+        "ophisCoreNet",
+        "gameSeerEchoNet",
+        "isoLinearConfirmNet",
+        "tripleAgreeDir",
+        "alignedDir",
+        "f8MsrfNet",
+        "hawkesDeltaMom",
+        "hawkesStrainAdv",
+        "hawkesNetDiff",
+        "circadian3TzTravel",
+        "indoorOrHeritage"
+      ],
+      "diagnosticSparseWeights": {},
+      "holdoutProbMetrics": {
+        "n": 1343,
+        "brierModel": 0.20982,
+        "brierBaseline": 0.20982,
+        "brierSkillScore": 0,
+        "logLossModel": 0.60684,
+        "logLossBaseline": 0.60684,
+        "logLossSkill": 0
+      },
+      "holdoutEv2Portfolio": {
+        "n": 0,
+        "wins": 0,
+        "winPct": 0,
+        "expectedWins": 0,
+        "expectedWinPct": 0,
+        "edgePct": 0,
+        "exactVigFreeP": 1,
+        "mcMeanWins": 0,
+        "mcPValue": 1,
+        "atsTotal": 0,
+        "atsWinPct": 0,
+        "flatMlRoiPct": 0,
+        "kellyCount": 0,
+        "kellyRoiPct": 0,
+        "kellyEv0RoiPct": 0,
+        "brierSkillScore": 0
+      },
+      "holdoutEv3Portfolio": {
+        "n": 0,
+        "wins": 0,
+        "winPct": 0,
+        "expectedWins": 0,
+        "expectedWinPct": 0,
+        "edgePct": 0,
+        "exactVigFreeP": 1,
+        "mcMeanWins": 0,
+        "mcPValue": 1,
+        "atsTotal": 0,
+        "atsWinPct": 0,
+        "flatMlRoiPct": 0,
+        "kellyCount": 0,
+        "kellyRoiPct": 0,
+        "kellyEv0RoiPct": 0,
+        "brierSkillScore": 0
+      },
+      "recent2526ProbMetrics": {
+        "n": 491,
+        "brierModel": 0.21013,
+        "brierBaseline": 0.21013,
+        "brierSkillScore": 0,
+        "logLossModel": 0.60647,
+        "logLossBaseline": 0.60647,
+        "logLossSkill": 0
+      },
+      "recent2526Ev2Portfolio": {
+        "n": 0,
+        "wins": 0,
+        "winPct": 0,
+        "expectedWins": 0,
+        "expectedWinPct": 0,
+        "edgePct": 0,
+        "exactVigFreeP": 1,
+        "mcMeanWins": 0,
+        "mcPValue": 1,
+        "atsTotal": 0,
+        "atsWinPct": 0,
+        "flatMlRoiPct": 0,
+        "kellyCount": 0,
+        "kellyRoiPct": 0,
+        "kellyEv0RoiPct": 0,
+        "brierSkillScore": 0
+      }
+    },
+    "AFL_AFLW": {
+      "mode": "BINARY",
+      "verdict": "QUARANTINED_NOISE",
+      "selectedAlpha": 0.5,
+      "selectedLambda": 0.0361,
+      "pureMarketWonCv": false,
+      "cvEmbargoDays": 45,
+      "cvMarketLogLoss": 0.601553,
+      "cvBestLogLoss": 0.60143,
+      "cvBestBss": -0.00068,
+      "intercept": 0,
+      "nonZeroCount": 1,
+      "survivingWeights": {
+        "optusBurswood": 0.01318
+      },
+      "zeroedFeatures": [
+        "eloMktLogitGap",
+        "ophisCoreNet",
+        "gameSeerEchoNet",
+        "isoLinearConfirmNet",
+        "tripleAgreeDir",
+        "alignedDir",
+        "f8MsrfNet",
+        "hawkesDeltaMom",
+        "hawkesStrainAdv",
+        "hawkesNetDiff",
+        "post2000Venue"
+      ],
+      "diagnosticSparseWeights": {
+        "optusBurswood": 0.01318
+      },
+      "holdoutProbMetrics": {
+        "n": 1670,
+        "brierModel": 0.19006,
+        "brierBaseline": 0.18996,
+        "brierSkillScore": -0.00053,
+        "logLossModel": 0.55933,
+        "logLossBaseline": 0.5591,
+        "logLossSkill": -0.00041
+      },
+      "holdoutEv2Portfolio": {
+        "n": 0,
+        "wins": 0,
+        "winPct": 0,
+        "expectedWins": 0,
+        "expectedWinPct": 0,
+        "edgePct": 0,
+        "exactVigFreeP": 1,
+        "mcMeanWins": 0,
+        "mcPValue": 1,
+        "atsTotal": 0,
+        "atsWinPct": 0,
+        "flatMlRoiPct": 0,
+        "kellyCount": 0,
+        "kellyRoiPct": 0,
+        "kellyEv0RoiPct": 0,
+        "brierSkillScore": 0
+      },
+      "holdoutEv3Portfolio": {
+        "n": 0,
+        "wins": 0,
+        "winPct": 0,
+        "expectedWins": 0,
+        "expectedWinPct": 0,
+        "edgePct": 0,
+        "exactVigFreeP": 1,
+        "mcMeanWins": 0,
+        "mcPValue": 1,
+        "atsTotal": 0,
+        "atsWinPct": 0,
+        "flatMlRoiPct": 0,
+        "kellyCount": 0,
+        "kellyRoiPct": 0,
+        "kellyEv0RoiPct": 0,
+        "brierSkillScore": 0
+      },
+      "recent2526ProbMetrics": {
+        "n": 664,
+        "brierModel": 0.18458,
+        "brierBaseline": 0.18454,
+        "brierSkillScore": -0.00022,
+        "logLossModel": 0.54621,
+        "logLossBaseline": 0.54611,
+        "logLossSkill": -0.00019
+      },
+      "recent2526Ev2Portfolio": {
+        "n": 0,
+        "wins": 0,
+        "winPct": 0,
+        "expectedWins": 0,
+        "expectedWinPct": 0,
+        "edgePct": 0,
+        "exactVigFreeP": 1,
+        "mcMeanWins": 0,
+        "mcPValue": 1,
+        "atsTotal": 0,
+        "atsWinPct": 0,
+        "flatMlRoiPct": 0,
+        "kellyCount": 0,
+        "kellyRoiPct": 0,
+        "kellyEv0RoiPct": 0,
+        "brierSkillScore": 0
+      }
+    },
+    "EURO5": {
+      "mode": "MULTICLASS",
+      "verdict": "MARKET_PRIOR_DOMINANT",
+      "selectedAlpha": 1,
+      "selectedLambda": null,
+      "pureMarketWonCv": true,
+      "cvEmbargoDays": 45,
+      "cvMarketLogLoss": 0.974056,
+      "cvBestLogLoss": 0.974056,
+      "cvBestBss": 0,
+      "intercept": [
+        0,
+        0,
+        0
+      ],
+      "nonZeroCount": 0,
+      "survivingWeights": {},
+      "zeroedFeatures": [
+        "eloMktLogitGap",
+        "ophisCoreNet",
+        "gameSeerEchoNet",
+        "isoLinearConfirmNet",
+        "tripleAgreeDir",
+        "alignedDir",
+        "f8MsrfNet",
+        "fourLegCombined",
+        "thirdDrawActive",
+        "hawkesDeltaMom",
+        "hawkesStrainAdv",
+        "hawkesNetDiff"
+      ],
+      "diagnosticSparseWeights": {},
+      "holdoutProbMetrics": {
+        "n": 7787,
+        "brierModel": 0.57482,
+        "brierBaseline": 0.57482,
+        "brierSkillScore": 0,
+        "logLossModel": 0.96681,
+        "logLossBaseline": 0.96681,
+        "logLossSkill": 0
+      },
+      "holdoutEv2Portfolio": {
+        "n": 0,
+        "wins": 0,
+        "winPct": 0,
+        "expectedWins": 0,
+        "expectedWinPct": 0,
+        "edgePct": 0,
+        "exactVigFreeP": 1,
+        "mcMeanWins": 0,
+        "mcPValue": 1,
+        "atsTotal": 0,
+        "atsWinPct": 0,
+        "flatMlRoiPct": 0,
+        "kellyCount": 0,
+        "kellyRoiPct": 0,
+        "kellyEv0RoiPct": 0,
+        "brierSkillScore": 0
+      },
+      "holdoutEv3Portfolio": {
+        "n": 0,
+        "wins": 0,
+        "winPct": 0,
+        "expectedWins": 0,
+        "expectedWinPct": 0,
+        "edgePct": 0,
+        "exactVigFreeP": 1,
+        "mcMeanWins": 0,
+        "mcPValue": 1,
+        "atsTotal": 0,
+        "atsWinPct": 0,
+        "flatMlRoiPct": 0,
+        "kellyCount": 0,
+        "kellyRoiPct": 0,
+        "kellyEv0RoiPct": 0,
+        "brierSkillScore": 0
+      },
+      "recent2526ProbMetrics": {
+        "n": 2457,
+        "brierModel": 0.58034,
+        "brierBaseline": 0.58034,
+        "brierSkillScore": 0,
+        "logLossModel": 0.97541,
+        "logLossBaseline": 0.97541,
+        "logLossSkill": 0
+      },
+      "recent2526Ev2Portfolio": {
+        "n": 0,
+        "wins": 0,
+        "winPct": 0,
+        "expectedWins": 0,
+        "expectedWinPct": 0,
+        "edgePct": 0,
+        "exactVigFreeP": 1,
+        "mcMeanWins": 0,
+        "mcPValue": 1,
+        "atsTotal": 0,
+        "atsWinPct": 0,
+        "flatMlRoiPct": 0,
+        "kellyCount": 0,
+        "kellyRoiPct": 0,
+        "kellyEv0RoiPct": 0,
+        "brierSkillScore": 0
+      }
+    },
+    "NRL": {
+      "mode": "BINARY",
+      "verdict": "MARKET_PRIOR_DOMINANT",
+      "selectedAlpha": 1,
+      "selectedLambda": null,
+      "pureMarketWonCv": true,
+      "cvEmbargoDays": 45,
+      "cvMarketLogLoss": 0.595776,
+      "cvBestLogLoss": 0.595776,
+      "cvBestBss": 0,
+      "intercept": 0,
+      "nonZeroCount": 0,
+      "survivingWeights": {},
+      "zeroedFeatures": [
+        "eloMktLogitGap",
+        "ophisCoreNet",
+        "gameSeerEchoNet",
+        "isoLinearConfirmNet",
+        "tripleAgreeDir",
+        "alignedDir",
+        "f8MsrfNet",
+        "hawkesDeltaMom",
+        "hawkesStrainAdv",
+        "hawkesNetDiff",
+        "shortRestDiff",
+        "post1900Marshland"
+      ],
+      "diagnosticSparseWeights": {},
+      "holdoutProbMetrics": {
+        "n": 1050,
+        "brierModel": 0.21338,
+        "brierBaseline": 0.21338,
+        "brierSkillScore": 0,
+        "logLossModel": 0.61673,
+        "logLossBaseline": 0.61673,
+        "logLossSkill": 0
+      },
+      "holdoutEv2Portfolio": {
+        "n": 0,
+        "wins": 0,
+        "winPct": 0,
+        "expectedWins": 0,
+        "expectedWinPct": 0,
+        "edgePct": 0,
+        "exactVigFreeP": 1,
+        "mcMeanWins": 0,
+        "mcPValue": 1,
+        "atsTotal": 0,
+        "atsWinPct": 0,
+        "flatMlRoiPct": 0,
+        "kellyCount": 0,
+        "kellyRoiPct": 0,
+        "kellyEv0RoiPct": 0,
+        "brierSkillScore": 0
+      },
+      "holdoutEv3Portfolio": {
+        "n": 0,
+        "wins": 0,
+        "winPct": 0,
+        "expectedWins": 0,
+        "expectedWinPct": 0,
+        "edgePct": 0,
+        "exactVigFreeP": 1,
+        "mcMeanWins": 0,
+        "mcPValue": 1,
+        "atsTotal": 0,
+        "atsWinPct": 0,
+        "flatMlRoiPct": 0,
+        "kellyCount": 0,
+        "kellyRoiPct": 0,
+        "kellyEv0RoiPct": 0,
+        "brierSkillScore": 0
+      },
+      "recent2526ProbMetrics": {
+        "n": 425,
+        "brierModel": 0.22763,
+        "brierBaseline": 0.22763,
+        "brierSkillScore": 0,
+        "logLossModel": 0.6487,
+        "logLossBaseline": 0.6487,
+        "logLossSkill": 0
+      },
+      "recent2526Ev2Portfolio": {
+        "n": 0,
+        "wins": 0,
+        "winPct": 0,
+        "expectedWins": 0,
+        "expectedWinPct": 0,
+        "edgePct": 0,
+        "exactVigFreeP": 1,
+        "mcMeanWins": 0,
+        "mcPValue": 1,
+        "atsTotal": 0,
+        "atsWinPct": 0,
+        "flatMlRoiPct": 0,
+        "kellyCount": 0,
+        "kellyRoiPct": 0,
+        "kellyEv0RoiPct": 0,
+        "brierSkillScore": 0
+      }
+    }
+  },
+  "totalsElasticNetModels": {
+    "NFL": {
+      "sigmaTotDiscovery": {
+        "n": 1889,
+        "mean": 0.1628,
+        "sigma": 13.3463
+      },
+      "selectedAlpha": 1,
+      "selectedLambda": null,
+      "pureMarketWonCv": true,
+      "cvMarketLogLoss": 0.692988,
+      "cvBestLogLoss": 0.692988,
+      "cvBestBss": 0,
+      "survivingWeights": {},
+      "diagnosticSparseWeights": {}
+    },
+    "EURO5": {
+      "sigmaTotDiscovery": {
+        "n": 6806,
+        "mean": 0.2931,
+        "sigma": 1.6634
+      },
+      "selectedAlpha": 1,
+      "selectedLambda": null,
+      "pureMarketWonCv": true,
+      "cvMarketLogLoss": 0.672466,
+      "cvBestLogLoss": 0.672466,
+      "cvBestBss": 0,
+      "survivingWeights": {},
+      "diagnosticSparseWeights": {}
+    },
+    "AFL": {
+      "sigmaTotDiscovery": {
+        "n": 1188,
+        "mean": -2.979,
+        "sigma": 27.057
+      },
+      "selectedAlpha": 0.5,
+      "selectedLambda": 0.058501,
+      "pureMarketWonCv": true,
+      "cvMarketLogLoss": 0.692987,
+      "cvBestLogLoss": 0.69286,
+      "cvBestBss": 0.00025,
+      "survivingWeights": {},
+      "diagnosticSparseWeights": {
+        "combinedScoringPace": -0.00732,
+        "attackVsDefPace": -0.00732
+      }
+    },
+    "NRL": {
+      "sigmaTotDiscovery": {
+        "n": 1375,
+        "mean": 0.2273,
+        "sigma": 12.2684
+      },
+      "selectedAlpha": 1,
+      "selectedLambda": null,
+      "pureMarketWonCv": true,
+      "cvMarketLogLoss": 0.692992,
+      "cvBestLogLoss": 0.692992,
+      "cvBestBss": 0,
+      "survivingWeights": {},
+      "diagnosticSparseWeights": {}
+    }
+  },
+  "csepSeismicHudCalibration": {
+    "frozenDiscoveryThresholds": {
+      "etasQ65": 0.266,
+      "etasQ75": 0.35,
+      "burstQ65": 0.054,
+      "burstQ75": 0.093
+    },
+    "panelSummary": {
+      "totalEarthCells": 2592,
+      "activeEligibleCells": 532,
+      "aseismicCellsExcluded": 2060,
+      "sampleTimeSlices": 1604,
+      "stepDays": 5,
+      "totalActiveCellDays": 853328
+    },
+    "fullM7": {
+      "nTargets": 321,
+      "assRI": 0.64144,
+      "mssRI": 0.28288,
+      "assActive": 0.81319,
+      "mssActive": 0.62637,
+      "tiers": {
+        "WATCH": {
+          "nTargets": 321,
+          "hits": 147,
+          "tauRI": 0.27524,
+          "tauActive": 0.09064,
+          "missRate": 0.54206,
+          "recall": 0.45794,
+          "probabilityGainRI": 1.664,
+          "probabilityGainActive": 5.053,
+          "skillExcessRI": 0.1827,
+          "exactMolchanP": 0
+        },
+        "WARNING": {
+          "nTargets": 321,
+          "hits": 24,
+          "tauRI": 0.01807,
+          "tauActive": 0.00269,
+          "missRate": 0.92523,
+          "recall": 0.07477,
+          "probabilityGainRI": 4.137,
+          "probabilityGainActive": 27.8,
+          "skillExcessRI": 0.0567,
+          "exactMolchanP": 0
+        },
+        "CRITICAL_LAIC": {
+          "nTargets": 321,
+          "hits": 11,
+          "tauRI": 0.00717,
+          "tauActive": 0.00106,
+          "missRate": 0.96573,
+          "recall": 0.03427,
+          "probabilityGainRI": 4.778,
+          "probabilityGainActive": 32.455,
+          "skillExcessRI": 0.0271,
+          "exactMolchanP": 0.00003
+        }
+      },
+      "curveSample": [
+        {
+          "tauRI": 0,
+          "tauActive": 0,
+          "missRate": 1,
+          "recall": 0,
+          "gainRI": 0
+        },
+        {
+          "tauRI": 0.144,
+          "tauActive": 0.0497,
+          "missRate": 0.5981,
+          "recall": 0.4019,
+          "gainRI": 2.791
+        },
+        {
+          "tauRI": 0.3146,
+          "tauActive": 0.0993,
+          "missRate": 0.4735,
+          "recall": 0.5265,
+          "gainRI": 1.673
+        },
+        {
+          "tauRI": 0.4441,
+          "tauActive": 0.149,
+          "missRate": 0.3863,
+          "recall": 0.6137,
+          "gainRI": 1.382
+        },
+        {
+          "tauRI": 0.5648,
+          "tauActive": 0.1986,
+          "missRate": 0.2991,
+          "recall": 0.7009,
+          "gainRI": 1.241
+        },
+        {
+          "tauRI": 0.6473,
+          "tauActive": 0.2483,
+          "missRate": 0.2648,
+          "recall": 0.7352,
+          "gainRI": 1.136
+        },
+        {
+          "tauRI": 0.7065,
+          "tauActive": 0.2979,
+          "missRate": 0.215,
+          "recall": 0.785,
+          "gainRI": 1.111
+        },
+        {
+          "tauRI": 0.7521,
+          "tauActive": 0.3476,
+          "missRate": 0.1838,
+          "recall": 0.8162,
+          "gainRI": 1.085
+        },
+        {
+          "tauRI": 0.7889,
+          "tauActive": 0.3972,
+          "missRate": 0.1713,
+          "recall": 0.8287,
+          "gainRI": 1.05
+        },
+        {
+          "tauRI": 0.82,
+          "tauActive": 0.4469,
+          "missRate": 0.1464,
+          "recall": 0.8536,
+          "gainRI": 1.041
+        },
+        {
+          "tauRI": 0.8465,
+          "tauActive": 0.4965,
+          "missRate": 0.1215,
+          "recall": 0.8785,
+          "gainRI": 1.038
+        },
+        {
+          "tauRI": 0.8684,
+          "tauActive": 0.5462,
+          "missRate": 0.1184,
+          "recall": 0.8816,
+          "gainRI": 1.015
+        },
+        {
+          "tauRI": 0.8876,
+          "tauActive": 0.5958,
+          "missRate": 0.1059,
+          "recall": 0.8941,
+          "gainRI": 1.007
+        },
+        {
+          "tauRI": 0.9035,
+          "tauActive": 0.6456,
+          "missRate": 0.0903,
+          "recall": 0.9097,
+          "gainRI": 1.007
+        },
+        {
+          "tauRI": 0.915,
+          "tauActive": 0.6952,
+          "missRate": 0.081,
+          "recall": 0.919,
+          "gainRI": 1.004
+        },
+        {
+          "tauRI": 0.9333,
+          "tauActive": 0.7476,
+          "missRate": 0.0623,
+          "recall": 0.9377,
+          "gainRI": 1.005
+        },
+        {
+          "tauRI": 0.9519,
+          "tauActive": 0.7972,
+          "missRate": 0.0436,
+          "recall": 0.9564,
+          "gainRI": 1.005
+        },
+        {
+          "tauRI": 0.9685,
+          "tauActive": 0.8469,
+          "missRate": 0.028,
+          "recall": 0.972,
+          "gainRI": 1.004
+        },
+        {
+          "tauRI": 0.9823,
+          "tauActive": 0.8967,
+          "missRate": 0.0156,
+          "recall": 0.9844,
+          "gainRI": 1.002
+        },
+        {
+          "tauRI": 0.9921,
+          "tauActive": 0.9463,
+          "missRate": 0.0093,
+          "recall": 0.9907,
+          "gainRI": 0.999
+        },
+        {
+          "tauRI": 0.9986,
+          "tauActive": 0.9974,
+          "missRate": 0,
+          "recall": 1,
+          "gainRI": 1.001
+        }
+      ]
+    },
+    "declusteredM7": {
+      "nTargets": 237,
+      "assRI": 0.54514,
+      "mssRI": 0.09028,
+      "assActive": 0.75786,
+      "mssActive": 0.51572,
+      "tiers": {
+        "WATCH": {
+          "nTargets": 237,
+          "hits": 77,
+          "tauRI": 0.27524,
+          "tauActive": 0.09064,
+          "missRate": 0.67511,
+          "recall": 0.32489,
+          "probabilityGainRI": 1.18,
+          "probabilityGainActive": 3.585,
+          "skillExcessRI": 0.04966,
+          "exactMolchanP": 0.05236
+        },
+        "WARNING": {
+          "nTargets": 237,
+          "hits": 12,
+          "tauRI": 0.01807,
+          "tauActive": 0.00269,
+          "missRate": 0.94937,
+          "recall": 0.05063,
+          "probabilityGainRI": 2.802,
+          "probabilityGainActive": 18.826,
+          "skillExcessRI": 0.03256,
+          "exactMolchanP": 0.00143
+        },
+        "CRITICAL_LAIC": {
+          "nTargets": 237,
+          "hits": 5,
+          "tauRI": 0.00717,
+          "tauActive": 0.00106,
+          "missRate": 0.9789,
+          "recall": 0.0211,
+          "probabilityGainRI": 2.942,
+          "probabilityGainActive": 19.981,
+          "skillExcessRI": 0.01393,
+          "exactMolchanP": 0.02907
+        }
+      },
+      "curveSample": [
+        {
+          "tauRI": 0,
+          "tauActive": 0,
+          "missRate": 1,
+          "recall": 0,
+          "gainRI": 0
+        },
+        {
+          "tauRI": 0.144,
+          "tauActive": 0.0497,
+          "missRate": 0.7342,
+          "recall": 0.2658,
+          "gainRI": 1.846
+        },
+        {
+          "tauRI": 0.3146,
+          "tauActive": 0.0993,
+          "missRate": 0.5992,
+          "recall": 0.4008,
+          "gainRI": 1.274
+        },
+        {
+          "tauRI": 0.4442,
+          "tauActive": 0.149,
+          "missRate": 0.5105,
+          "recall": 0.4895,
+          "gainRI": 1.102
+        },
+        {
+          "tauRI": 0.5648,
+          "tauActive": 0.1986,
+          "missRate": 0.3966,
+          "recall": 0.6034,
+          "gainRI": 1.068
+        },
+        {
+          "tauRI": 0.6473,
+          "tauActive": 0.2483,
+          "missRate": 0.3502,
+          "recall": 0.6498,
+          "gainRI": 1.004
+        },
+        {
+          "tauRI": 0.7065,
+          "tauActive": 0.2979,
+          "missRate": 0.2869,
+          "recall": 0.7131,
+          "gainRI": 1.009
+        },
+        {
+          "tauRI": 0.7521,
+          "tauActive": 0.3476,
+          "missRate": 0.2447,
+          "recall": 0.7553,
+          "gainRI": 1.004
+        },
+        {
+          "tauRI": 0.7889,
+          "tauActive": 0.3972,
+          "missRate": 0.2278,
+          "recall": 0.7722,
+          "gainRI": 0.979
+        },
+        {
+          "tauRI": 0.82,
+          "tauActive": 0.4469,
+          "missRate": 0.1941,
+          "recall": 0.8059,
+          "gainRI": 0.983
+        },
+        {
+          "tauRI": 0.8465,
+          "tauActive": 0.4965,
+          "missRate": 0.1646,
+          "recall": 0.8354,
+          "gainRI": 0.987
+        },
+        {
+          "tauRI": 0.8684,
+          "tauActive": 0.5462,
+          "missRate": 0.1603,
+          "recall": 0.8397,
+          "gainRI": 0.967
+        },
+        {
+          "tauRI": 0.8876,
+          "tauActive": 0.5958,
+          "missRate": 0.1435,
+          "recall": 0.8565,
+          "gainRI": 0.965
+        },
+        {
+          "tauRI": 0.9035,
+          "tauActive": 0.6456,
+          "missRate": 0.1224,
+          "recall": 0.8776,
+          "gainRI": 0.971
+        },
+        {
+          "tauRI": 0.915,
+          "tauActive": 0.6952,
+          "missRate": 0.1097,
+          "recall": 0.8903,
+          "gainRI": 0.973
+        },
+        {
+          "tauRI": 0.9333,
+          "tauActive": 0.7476,
+          "missRate": 0.0844,
+          "recall": 0.9156,
+          "gainRI": 0.981
+        },
+        {
+          "tauRI": 0.9519,
+          "tauActive": 0.7972,
+          "missRate": 0.0591,
+          "recall": 0.9409,
+          "gainRI": 0.988
+        },
+        {
+          "tauRI": 0.9685,
+          "tauActive": 0.8469,
+          "missRate": 0.038,
+          "recall": 0.962,
+          "gainRI": 0.993
+        },
+        {
+          "tauRI": 0.9823,
+          "tauActive": 0.8967,
+          "missRate": 0.0211,
+          "recall": 0.9789,
+          "gainRI": 0.997
+        },
+        {
+          "tauRI": 0.9921,
+          "tauActive": 0.9463,
+          "missRate": 0.0127,
+          "recall": 0.9873,
+          "gainRI": 0.995
+        },
+        {
+          "tauRI": 0.9986,
+          "tauActive": 0.9974,
+          "missRate": 0,
+          "recall": 1,
+          "gainRI": 1.001
+        }
+      ]
+    }
+  },
+  "promotionRegistry": {
+    "VERIFIED_CORE": [
+      {
+        "stage": "STAGE_2_2",
+        "track": "USGS_M50_BVALUE_ETAS_LAIC",
+        "id": "S22_USGS_M50_BVALUE_ETAS_LAIC_Coupled_Aki_Utsu_b_Value_Dr",
+        "label": "Coupled: Aki-Utsu b-Value Drop + High ETAS Intensity (>= q65_disc)",
+        "holdoutN": 321,
+        "metricSummary": "Obs 7.48% vs Null 3.27% (2.285x)",
+        "pValue": 0.0002,
+        "fdrQ": 0.00033,
+        "verdict": "VERIFIED_CORE"
+      },
+      {
+        "stage": "STAGE_2_2",
+        "track": "USGS_M50_BVALUE_ETAS_LAIC",
+        "id": "S22_USGS_M50_BVALUE_ETAS_LAIC_Ogata_Spatio_Temporal_ETAS_H",
+        "label": "Ogata Spatio-Temporal ETAS High Intensity (log(1+λ) >= q75_disc)",
+        "holdoutN": 321,
+        "metricSummary": "Obs 38.01% vs Null 22.98% (1.654x)",
+        "pValue": 0.0002,
+        "fdrQ": 0.00033,
+        "verdict": "VERIFIED_CORE"
+      },
+      {
+        "stage": "STAGE_2_2",
+        "track": "USGS_M50_BVALUE_ETAS_LAIC",
+        "id": "S22_USGS_M50_BVALUE_ETAS_LAIC_Ogata_ETAS_Short_Long_Foresh",
+        "label": "Ogata ETAS Short/Long Foreshock Burst Ratio (λ_short/λ_long >= q75_disc)",
+        "holdoutN": 321,
+        "metricSummary": "Obs 36.45% vs Null 21.75% (1.676x)",
+        "pValue": 0.0002,
+        "fdrQ": 0.00033,
+        "verdict": "VERIFIED_CORE"
+      },
+      {
+        "stage": "STAGE_2_2",
+        "track": "USGS_M50_BVALUE_ETAS_LAIC",
+        "id": "S22_USGS_M50_BVALUE_ETAS_LAIC_Coupled_Aki_Utsu_b_Value_Dr",
+        "label": "Coupled: Aki-Utsu b-Value Drop + ETAS Foreshock Burst (>= q65_disc)",
+        "holdoutN": 321,
+        "metricSummary": "Obs 6.54% vs Null 2.61% (2.509x)",
+        "pValue": 0.0004,
+        "fdrQ": 0.0005,
+        "verdict": "VERIFIED_CORE"
+      },
+      {
+        "stage": "STAGE_2_2",
+        "track": "USGS_M50_BVALUE_ETAS_LAIC",
+        "id": "S22_USGS_M50_BVALUE_ETAS_LAIC_A_Seq_LAIC_Core_b_Value_Dro",
+        "label": "A-Seq LAIC Core: b-Value Drop + High ETAS + Eclipse/Syzygy ±3.0d",
+        "holdoutN": 321,
+        "metricSummary": "Obs 3.43% vs Null 1.26% (2.714x)",
+        "pValue": 0.0024,
+        "fdrQ": 0.0024,
+        "verdict": "VERIFIED_CORE"
+      },
+      {
+        "stage": "STAGE_2_2",
+        "track": "SPORTS_OPENING_TO_CLOSING_CLV",
+        "id": "S22_SPORTS_OPENING_TO_CLOSING_CLV_NRL_Open_Close_Hawkes_Shor",
+        "label": "NRL Open->Close: Hawkes Short-Rest (<6d) Strain + Elo Opening Edge",
+        "holdoutN": 84,
+        "metricSummary": "CLV +2.70% (Excess +2.44%, OpenROI 1.72%, Beat 62.6%)",
+        "pValue": 0.0052,
+        "fdrQ": 0.013,
+        "verdict": "VERIFIED_CORE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP1_AFL_AFLW",
+        "id": "G1_AFL_TRIPLE_F8_R61A_HK",
+        "label": "AFL/W: TRIPLE/CORE+CONFIRM + F8 Ghost Filter + Rule 61A + Δλ_Hawkes",
+        "holdoutN": 345,
+        "metricSummary": "Win 76.52% (Edge +5.68%, ROI +4.47%, 25-26 Edge +7.41%)",
+        "pValue": 0.0067,
+        "mcPValue": 0.0002,
+        "fdrQ": 0.0268,
+        "recent2526N": 157,
+        "recent2526EdgePct": 7.41,
+        "verdict": "VERIFIED_CORE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP1_AFL_AFLW",
+        "id": "G1_AFL_ALIGNED_R61A_HK",
+        "label": "AFL/W: TRIPLE + CORE+CONFIRM (ECHO=Draw) + Rule 61A/62 + Δλ_Hawkes",
+        "holdoutN": 468,
+        "metricSummary": "Win 75.00% (Edge +4.03%, ROI +1.28%, 25-26 Edge +4.65%)",
+        "pValue": 0.02138,
+        "mcPValue": 0.0002,
+        "fdrQ": 0.02851,
+        "recent2526N": 197,
+        "recent2526EdgePct": 4.65,
+        "verdict": "VERIFIED_CORE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP1_AFL_AFLW",
+        "id": "G1_AFL_TRIPLE_R61A_HK",
+        "label": "AFL/W: ★ TRIPLE_AGREE + Rule 61A/62 + Δλ_Hawkes",
+        "holdoutN": 443,
+        "metricSummary": "Win 75.40% (Edge +4.45%, ROI +1.85%, 25-26 Edge +5.46%)",
+        "pValue": 0.01457,
+        "mcPValue": 0.0002,
+        "fdrQ": 0.02851,
+        "recent2526N": 189,
+        "recent2526EdgePct": 5.46,
+        "verdict": "VERIFIED_CORE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP2_CLV_NRL",
+        "id": "G2_NRL_HCAP_STRAIN_ELO",
+        "label": "NRL Handicap Open->Close (Line-Adj): Short-Rest Strain + Elo Edge",
+        "market": "HANDICAP",
+        "holdoutN": 57,
+        "metricSummary": "CLV +4.08% (Excess +3.75%, FairEV +3.10%, OpenROI +10.39%, Beat 67.86%)",
+        "pValue": 0.0044,
+        "wilcoxonP": 0.00463,
+        "fdrQ": 0.00587,
+        "recent2526N": 14,
+        "recent2526ExcessClvPct": 2.15,
+        "verdict": "VERIFIED_CORE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP2_CLV_NRL",
+        "id": "G2_NRL_HCAP_ALIGNED_HK",
+        "label": "NRL Handicap Open->Close (Line-Adj): TRIPLE/CORE+CONFIRM + Δλ_Hawkes",
+        "market": "HANDICAP",
+        "holdoutN": 122,
+        "metricSummary": "CLV +3.35% (Excess +2.70%, FairEV +1.75%, OpenROI -1.76%, Beat 64.35%)",
+        "pValue": 0.00081,
+        "wilcoxonP": 0.0003,
+        "fdrQ": 0.00324,
+        "recent2526N": 34,
+        "recent2526ExcessClvPct": -0.16,
+        "verdict": "VERIFIED_CORE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP2_CLV_NRL",
+        "id": "G2_NRL_ML_STRAIN_ELO",
+        "label": "NRL ML Open->Close: Hawkes Short-Rest Strain + Elo Opening Edge",
+        "market": "ML",
+        "holdoutN": 58,
+        "metricSummary": "CLV +3.42% (Excess +3.26%, FairEV +2.65%, OpenROI +5.69%, Beat 63.16%)",
+        "pValue": 0.0044,
+        "wilcoxonP": 0.00543,
+        "fdrQ": 0.00587,
+        "recent2526N": 15,
+        "recent2526ExcessClvPct": 1.55,
+        "verdict": "VERIFIED_CORE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP3_TOTALS_AFL",
+        "id": "G3_AFL_INDOOR_PACE_OVER",
+        "label": "AFL Totals: Marvel Indoor Roof + Positive Scoring Pace -> OVER",
+        "holdoutN": 44,
+        "pushes": 0,
+        "metricSummary": "Win 56.82% (Edge +6.79%, ROI +7.57%, TotCLV +3.01% (Ex +2.76%))",
+        "pValue": 0.22689,
+        "clvPValue": 0.00071,
+        "fdrQ": 0.00284,
+        "verdict": "VERIFIED_CORE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP3_TOTALS_AFL",
+        "id": "G3_AFL_LOW_PACE_UNDER",
+        "label": "AFL Totals: Low Hawkes Scoring Pace (<=q30) -> UNDER",
+        "holdoutN": 87,
+        "pushes": 0,
+        "metricSummary": "Win 56.32% (Edge +6.29%, ROI +6.64%, TotCLV +1.30% (Ex +1.55%))",
+        "pValue": 0.14294,
+        "clvPValue": 0.0032,
+        "fdrQ": 0.0064,
+        "verdict": "VERIFIED_CORE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP4_SPACE_WEATHER_G2",
+        "id": "G4_G2_BARTELS_27D_Q80",
+        "label": "GFZ G2+ (Kp>=6/Ap>=48): 27.2753d Bartels Coronal-Hole Recurrence (Top 20%)",
+        "holdoutN": 138,
+        "metricSummary": "Obs 16.67% vs Null 11.16% (1.493x)",
+        "pValue": 0.0242,
+        "fdrQ": 0.0484,
+        "verdict": "VERIFIED_CORE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP4_SPACE_WEATHER_G2",
+        "id": "G4_G2_STACK_BARTELS_HYDROGEN",
+        "label": "GFZ G2+ (Kp>=6/Ap>=48): Stacked 27.2753d Bartels + 105° Hydrogen (Top 20%)",
+        "holdoutN": 138,
+        "metricSummary": "Obs 21.01% vs Null 14.31% (1.469x)",
+        "pValue": 0.0146,
+        "fdrQ": 0.0484,
+        "verdict": "VERIFIED_CORE"
+      }
+    ],
+    "EXPERIMENTAL_OPT_IN": [
+      {
+        "stage": "STAGE_2_2",
+        "track": "SPORTS_OPENING_TO_CLOSING_CLV",
+        "id": "S22_SPORTS_OPENING_TO_CLOSING_CLV_Pooled_Euro5_AFL_NRL_Open_",
+        "label": "Pooled (Euro5+AFL+NRL) Open->Close: Dual-Hawkes + Elo Opening Value",
+        "holdoutN": 6760,
+        "metricSummary": "CLV +0.04% (Excess +0.16%, OpenROI -4.33%, Beat 50.6%)",
+        "pValue": 0.0006,
+        "fdrQ": 0.003,
+        "verdict": "EXPERIMENTAL_OPT_IN"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP3_TOTALS_EURO5",
+        "id": "G3_EURO5_LOW_PACE_UNDER",
+        "label": "EURO5 Totals: Low Hawkes Scoring Pace (<=q30) -> UNDER",
+        "holdoutN": 2195,
+        "pushes": 0,
+        "metricSummary": "Win 51.66% (Edge -0.99%, ROI -5.77%, TotCLV +0.53% (Ex +0.23%))",
+        "pValue": 0.83126,
+        "clvPValue": 0.0004,
+        "fdrQ": 0.0016,
+        "verdict": "EXPERIMENTAL_OPT_IN"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP3_TOTALS_NRL",
+        "id": "G3_NRL_HIGH_PACE_ONLY_OVER",
+        "label": "NRL Totals: High Hawkes Scoring Pace (>=q70) -> OVER",
+        "holdoutN": 658,
+        "pushes": 0,
+        "metricSummary": "Win 49.70% (Edge -0.87%, ROI -6.27%, TotCLV +1.11% (Ex +0.38%))",
+        "pValue": 0.68581,
+        "clvPValue": 0.02559,
+        "fdrQ": 0.05118,
+        "verdict": "EXPERIMENTAL_OPT_IN"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP3_TOTALS_NRL",
+        "id": "G3_NRL_HIGH_PACE_ENERGY_OVER",
+        "label": "NRL Totals: High Hawkes Pace (>=q70) + High Ophis Energy (>=q65) -> OVER",
+        "holdoutN": 304,
+        "pushes": 0,
+        "metricSummary": "Win 47.70% (Edge -2.90%, ROI -10.12%, TotCLV +1.67% (Ex +0.94%))",
+        "pValue": 0.85733,
+        "clvPValue": 0.0008,
+        "fdrQ": 0.0032,
+        "verdict": "EXPERIMENTAL_OPT_IN"
+      }
+    ],
+    "QUARANTINED_NOISE": [
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP1_NFL",
+        "id": "G1_NFL_TRIPLE_DOGS_HK",
+        "label": "NFL: ★ TRIPLE_AGREE Contrarian Underdogs + Δλ_Hawkes",
+        "holdoutN": 58,
+        "metricSummary": "Win 41.38% (Edge +1.92%, ROI +2.29%, 25-26 Edge +3.13%)",
+        "pValue": 0.43087,
+        "mcPValue": 0.085,
+        "fdrQ": 0.43087,
+        "recent2526N": 10,
+        "recent2526EdgePct": 3.13,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP1_NFL",
+        "id": "G1_NFL_ALIGNED_HK",
+        "label": "NFL: TRIPLE + CORE+CONFIRM (ECHO=Draw, Sun -1.5h) + Δλ_Hawkes",
+        "holdoutN": 392,
+        "metricSummary": "Win 69.64% (Edge +3.35%, ROI +1.47%, 25-26 Edge +6.00%)",
+        "pValue": 0.07736,
+        "mcPValue": 0.002,
+        "fdrQ": 0.21073,
+        "recent2526N": 146,
+        "recent2526EdgePct": 6,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP1_NFL",
+        "id": "G1_NFL_TRIPLE_HK",
+        "label": "NFL: ★ TRIPLE_AGREE (Sun -1.5h) + Δλ_Hawkes",
+        "holdoutN": 376,
+        "metricSummary": "Win 68.88% (Edge +2.59%, ROI +0.17%, 25-26 Edge +4.37%)",
+        "pValue": 0.14432,
+        "mcPValue": 0.0074,
+        "fdrQ": 0.21073,
+        "recent2526N": 138,
+        "recent2526EdgePct": 4.37,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP1_NFL",
+        "id": "G1_NFL_ALIGNED_ELO_HK",
+        "label": "NFL: TRIPLE/CORE+CONFIRM + Rolling Elo Edge + Δλ_Hawkes",
+        "holdoutN": 207,
+        "metricSummary": "Win 65.70% (Edge +3.47%, ROI +2.56%, 25-26 Edge +4.73%)",
+        "pValue": 0.15805,
+        "mcPValue": 0.1136,
+        "fdrQ": 0.21073,
+        "recent2526N": 66,
+        "recent2526EdgePct": 4.73,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP1_AFL_AFLW",
+        "id": "G1_AFL_HERITAGE_TRIPLE_HK",
+        "label": "AFL/W: ★ TRIPLE_AGREE + Indoor/Pre-2000 Heritage + Δλ_Hawkes",
+        "holdoutN": 383,
+        "metricSummary": "Win 74.67% (Edge +3.41%, ROI +0.23%, 25-26 Edge +3.07%)",
+        "pValue": 0.06197,
+        "mcPValue": 0.0002,
+        "fdrQ": 0.06197,
+        "recent2526N": 166,
+        "recent2526EdgePct": 3.07,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP1_EURO5",
+        "id": "G1_SOCCER_4LEG_HIGH_HK",
+        "label": "Euro-5: 4-Leg High (|Combined|>2.5) + Δλ_Hawkes",
+        "holdoutN": 400,
+        "metricSummary": "Win 60.50% (Edge -0.09%, ROI -4.16%, 25-26 Edge +2.75%)",
+        "pValue": 0.53802,
+        "mcPValue": 0.0764,
+        "fdrQ": 0.88686,
+        "recent2526N": 122,
+        "recent2526EdgePct": 2.75,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP1_EURO5",
+        "id": "G1_SOCCER_CORE_CONFIRM_ECHO_DRAW_HK",
+        "label": "Euro-5: CORE+CONFIRM (ECHO=Draw) + Δλ_Hawkes",
+        "holdoutN": 74,
+        "metricSummary": "Win 54.05% (Edge +3.24%, ROI +0.92%, 25-26 Edge +15.12%)",
+        "pValue": 0.31867,
+        "mcPValue": 0.2416,
+        "fdrQ": 0.88686,
+        "recent2526N": 17,
+        "recent2526EdgePct": 15.12,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP1_EURO5",
+        "id": "G1_SOCCER_3RD_DRAW_LOW_HAWKES",
+        "label": "Euro-5: 3rd Draw File + Balanced Dual-Hawkes (|Δλ|<0.4) -> DRAW",
+        "holdoutN": 1380,
+        "metricSummary": "Win 25.00% (Edge -1.18%, ROI -8.98%, 25-26 Edge -2.87%)",
+        "pValue": 0.85012,
+        "mcPValue": 0.5955,
+        "fdrQ": 0.88686,
+        "recent2526N": 437,
+        "recent2526EdgePct": -2.87,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP1_EURO5",
+        "id": "G1_SOCCER_TRIPLE_F8_HK",
+        "label": "Euro-5: TRIPLE/CORE+CONFIRM + F8 Ghost Filter + Δλ_Hawkes",
+        "holdoutN": 1656,
+        "metricSummary": "Win 55.25% (Edge -1.36%, ROI -7.13%, 25-26 Edge -1.98%)",
+        "pValue": 0.88686,
+        "mcPValue": 0.0308,
+        "fdrQ": 0.88686,
+        "recent2526N": 486,
+        "recent2526EdgePct": -1.98,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP1_NRL",
+        "id": "G1_NRL_TRIPLE_F8_R58_HK",
+        "label": "NRL: TRIPLE/CORE+CONFIRM + F8 Ghost Filter + R58/61B + Δλ_Hawkes",
+        "holdoutN": 228,
+        "metricSummary": "Win 67.98% (Edge +0.97%, ROI +0.14%, 25-26 Edge -2.38%)",
+        "pValue": 0.40213,
+        "mcPValue": 0.0198,
+        "fdrQ": 0.69052,
+        "recent2526N": 94,
+        "recent2526EdgePct": -2.38,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP1_NRL",
+        "id": "G1_NRL_STRAIN_SHORT_REST_ELO",
+        "label": "NRL: Hawkes Short-Rest (<6d) Strain (>=0.30) + Rolling Elo Edge",
+        "holdoutN": 203,
+        "metricSummary": "Win 55.17% (Edge -2.49%, ROI -9.47%, 25-26 Edge -7.58%)",
+        "pValue": 0.80242,
+        "mcPValue": 0.5745,
+        "fdrQ": 0.80242,
+        "recent2526N": 83,
+        "recent2526EdgePct": -7.58,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP1_NRL",
+        "id": "G1_NRL_ALIGNED_ELO_HK",
+        "label": "NRL: TRIPLE/CORE+CONFIRM + Rolling Elo Edge + Δλ_Hawkes",
+        "holdoutN": 134,
+        "metricSummary": "Win 63.43% (Edge +0.23%, ROI +0.28%, 25-26 Edge -5.16%)",
+        "pValue": 0.51789,
+        "mcPValue": 0.144,
+        "fdrQ": 0.69052,
+        "recent2526N": 60,
+        "recent2526EdgePct": -5.16,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP1_NRL",
+        "id": "G1_NRL_CORE_STRAIN_R58",
+        "label": "NRL: Core/Consensus + Hawkes Squad-Strain Advantage (>=0.25)",
+        "holdoutN": 339,
+        "metricSummary": "Win 66.67% (Edge +2.64%, ROI +2.51%, 25-26 Edge +1.45%)",
+        "pValue": 0.15194,
+        "mcPValue": 0.0012,
+        "fdrQ": 0.60776,
+        "recent2526N": 139,
+        "recent2526EdgePct": 1.45,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP2_CLV_EURO5",
+        "id": "G2_EURO5_ML_4LEG_HK",
+        "label": "Euro-5 ML Open->Close: 4-Leg High (|Combined|>2.0) + Δλ_Hawkes",
+        "market": "ML",
+        "holdoutN": 698,
+        "metricSummary": "CLV +0.03% (Excess +0.17%, FairEV -3.65%, OpenROI +0.22%, Beat 51.72%)",
+        "pValue": 0.06399,
+        "wilcoxonP": 0.0074,
+        "fdrQ": 0.12798,
+        "recent2526N": 194,
+        "recent2526ExcessClvPct": 0.13,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP2_CLV_EURO5",
+        "id": "G2_EURO5_ML_HAWKES_ELO_EV2",
+        "label": "Euro-5 ML Open->Close: Dual-Hawkes + Elo Opening Edge (+EV>2%)",
+        "market": "ML",
+        "holdoutN": 6315,
+        "metricSummary": "CLV -0.06% (Excess +0.09%, FairEV -3.90%, OpenROI -4.59%, Beat 49.77%)",
+        "pValue": 0.00428,
+        "wilcoxonP": 0.0005,
+        "fdrQ": 0.01712,
+        "recent2526N": 1979,
+        "recent2526ExcessClvPct": 0.07,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP2_CLV_EURO5",
+        "id": "G2_EURO5_ML_CORE_CONFIRM_HK",
+        "label": "Euro-5 ML Open->Close: CORE+CONFIRM (ECHO=Draw) + Δλ_Hawkes",
+        "market": "ML",
+        "holdoutN": 74,
+        "metricSummary": "CLV -0.17% (Excess -0.02%, FairEV -4.04%, OpenROI +0.30%, Beat 52.70%)",
+        "pValue": 0.52617,
+        "wilcoxonP": 0.26778,
+        "fdrQ": 0.70156,
+        "recent2526N": 17,
+        "recent2526ExcessClvPct": -0.61,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP2_CLV_EURO5",
+        "id": "G2_EURO5_ML_ALIGNED_HK_EV2",
+        "label": "Euro-5 ML Open->Close: TRIPLE/CORE+CONFIRM + Δλ_Hawkes + +EV_open>2%",
+        "market": "ML",
+        "holdoutN": 0,
+        "metricSummary": "CLV +0.00% (Excess +0.00%, FairEV +0.00%, OpenROI +0.00%, Beat 0.00%)",
+        "pValue": 1,
+        "wilcoxonP": 1,
+        "fdrQ": 1,
+        "recent2526N": 0,
+        "recent2526ExcessClvPct": 0,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP2_CLV_NRL",
+        "id": "G2_NRL_HCAP_TRIPLE_DOGS",
+        "label": "NRL Handicap Open->Close (Line-Adj): ★ TRIPLE_AGREE Underdogs",
+        "market": "HANDICAP",
+        "holdoutN": 41,
+        "metricSummary": "CLV -0.30% (Excess +0.68%, FairEV -5.18%, OpenROI -12.93%, Beat 47.37%)",
+        "pValue": 0.30854,
+        "wilcoxonP": 0.2585,
+        "fdrQ": 0.30854,
+        "recent2526N": 13,
+        "recent2526ExcessClvPct": 0.22,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP2_CLV_AFL",
+        "id": "G2_AFL_ML_STRAIN_ELO",
+        "label": "AFL ML Open->Close: Hawkes Short-Rest Strain + Elo Opening Edge",
+        "market": "ML",
+        "holdoutN": 28,
+        "metricSummary": "CLV +1.19% (Excess +1.18%, FairEV -1.89%, OpenROI -34.67%, Beat 57.14%)",
+        "pValue": 0.17516,
+        "wilcoxonP": 0.20943,
+        "fdrQ": 0.28872,
+        "recent2526N": 0,
+        "recent2526ExcessClvPct": null,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP2_CLV_AFL",
+        "id": "G2_AFL_HCAP_TRIPLE_DOGS",
+        "label": "AFL Handicap Open->Close (Line-Adj): ★ TRIPLE_AGREE Underdogs",
+        "market": "HANDICAP",
+        "holdoutN": 30,
+        "metricSummary": "CLV +1.54% (Excess +1.15%, FairEV -1.57%, OpenROI -17.47%, Beat 62.07%)",
+        "pValue": 0.21654,
+        "wilcoxonP": 0.12048,
+        "fdrQ": 0.28872,
+        "recent2526N": 0,
+        "recent2526ExcessClvPct": null,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP2_CLV_AFL",
+        "id": "G2_AFL_ML_ALIGNED_HK",
+        "label": "AFL ML Open->Close: TRIPLE/CORE+CONFIRM + Δλ_Hawkes (18d buf)",
+        "market": "ML",
+        "holdoutN": 92,
+        "metricSummary": "CLV -0.83% (Excess -0.60%, FairEV -5.49%, OpenROI -17.21%, Beat 45.65%)",
+        "pValue": 0.78324,
+        "wilcoxonP": 0.61413,
+        "fdrQ": 0.78324,
+        "recent2526N": 0,
+        "recent2526ExcessClvPct": null,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP2_CLV_AFL",
+        "id": "G2_AFL_HCAP_STRAIN_ELO",
+        "label": "AFL Handicap Open->Close (Line-Adj): Short-Rest Strain + Elo Edge",
+        "market": "HANDICAP",
+        "holdoutN": 28,
+        "metricSummary": "CLV +1.58% (Excess +1.58%, FairEV -1.48%, OpenROI -18.29%, Beat 50.00%)",
+        "pValue": 0.15297,
+        "wilcoxonP": 0.21263,
+        "fdrQ": 0.28872,
+        "recent2526N": 0,
+        "recent2526ExcessClvPct": null,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP3_TOTALS_NFL",
+        "id": "G3_NFL_WEATHER_SUPPRESSOR_UNDER",
+        "label": "NFL Totals: Outdoor Severe Weather Suppressor (Wind>=15 mph or Temp<=35°F) -> UNDER",
+        "holdoutN": 139,
+        "pushes": 3,
+        "metricSummary": "Win 51.08% (Edge +1.05%, ROI -2.26%)",
+        "pValue": 0.43571,
+        "clvPValue": null,
+        "fdrQ": 0.58095,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP3_TOTALS_NFL",
+        "id": "G3_NFL_DOME_HIGH_PACE_OVER",
+        "label": "NFL Totals: Indoor Dome/Closed + High Hawkes Pace (>=q70) -> OVER",
+        "holdoutN": 93,
+        "pushes": 0,
+        "metricSummary": "Win 52.69% (Edge +2.69%, ROI +1.20%)",
+        "pValue": 0.33929,
+        "clvPValue": null,
+        "fdrQ": 0.58095,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP3_TOTALS_NFL",
+        "id": "G3_NFL_HIGH_PACE_ENERGY_OVER",
+        "label": "NFL Totals: High Hawkes Pace (>=q70) + High Ophis Energy (>=q65) -> OVER",
+        "holdoutN": 99,
+        "pushes": 0,
+        "metricSummary": "Win 52.53% (Edge +2.48%, ROI +0.92%)",
+        "pValue": 0.34704,
+        "clvPValue": null,
+        "fdrQ": 0.58095,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP3_TOTALS_NFL",
+        "id": "G3_NFL_LOW_PACE_UNDER",
+        "label": "NFL Totals: Low Hawkes Scoring Pace (<=q30) -> UNDER",
+        "holdoutN": 501,
+        "pushes": 3,
+        "metricSummary": "Win 47.11% (Edge -2.87%, ROI -9.56%)",
+        "pValue": 0.90837,
+        "clvPValue": null,
+        "fdrQ": 0.90837,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP3_TOTALS_EURO5",
+        "id": "G3_EURO5_HIGH_PACE_ONLY_OVER",
+        "label": "EURO5 Totals: High Hawkes Scoring Pace (>=q70) -> OVER",
+        "holdoutN": 2412,
+        "pushes": 0,
+        "metricSummary": "Win 59.00% (Edge -0.12%, ROI -4.74%, TotCLV -0.18% (Ex +0.12%))",
+        "pValue": 0.55574,
+        "clvPValue": 0.02115,
+        "fdrQ": 0.0282,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP3_TOTALS_EURO5",
+        "id": "G3_EURO5_HIGH_PACE_ENERGY_OVER",
+        "label": "EURO5 Totals: High Hawkes Pace (>=q70) + High Ophis Energy (>=q65) -> OVER",
+        "holdoutN": 942,
+        "pushes": 0,
+        "metricSummary": "Win 60.83% (Edge +0.92%, ROI -2.95%, TotCLV -0.08% (Ex +0.22%))",
+        "pValue": 0.29103,
+        "clvPValue": 0.0082,
+        "fdrQ": 0.0164,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP3_TOTALS_EURO5",
+        "id": "G3_EURO5_EN_TOTALS_EV15",
+        "label": "EURO5 Totals: Market-Offset Elastic-Net Energy+Pace (+EV > +1.5%)",
+        "holdoutN": 0,
+        "pushes": 0,
+        "metricSummary": "Win 0.00% (Edge +0.00%, ROI +0.00%)",
+        "pValue": 1,
+        "clvPValue": null,
+        "fdrQ": 1,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP3_TOTALS_AFL",
+        "id": "G3_AFL_HIGH_PACE_ENERGY_OVER",
+        "label": "AFL Totals: High Hawkes Pace (>=q70) + High Ophis Energy (>=q65) -> OVER",
+        "holdoutN": 49,
+        "pushes": 0,
+        "metricSummary": "Win 44.90% (Edge -5.10%, ROI -14.98%, TotCLV +0.43% (Ex +0.18%))",
+        "pValue": 0.8042,
+        "clvPValue": 0.43211,
+        "fdrQ": 0.57615,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP3_TOTALS_AFL",
+        "id": "G3_AFL_EN_TOTALS_EV15",
+        "label": "AFL Totals: Market-Offset Elastic-Net Energy+Pace (+EV > +1.5%)",
+        "holdoutN": 0,
+        "pushes": 0,
+        "metricSummary": "Win 0.00% (Edge +0.00%, ROI +0.00%)",
+        "pValue": 1,
+        "clvPValue": null,
+        "fdrQ": 1,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP3_TOTALS_NRL",
+        "id": "G3_NRL_LOW_PACE_UNDER",
+        "label": "NRL Totals: Low Hawkes Scoring Pace (<=q30) -> UNDER",
+        "holdoutN": 111,
+        "pushes": 0,
+        "metricSummary": "Win 48.65% (Edge -1.27%, ROI -7.36%, TotCLV -0.19% (Ex +0.54%))",
+        "pValue": 0.64168,
+        "clvPValue": 0.11378,
+        "fdrQ": 0.15171,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP3_TOTALS_NRL",
+        "id": "G3_NRL_EN_TOTALS_EV15",
+        "label": "NRL Totals: Market-Offset Elastic-Net Energy+Pace (+EV > +1.5%)",
+        "holdoutN": 0,
+        "pushes": 0,
+        "metricSummary": "Win 0.00% (Edge +0.00%, ROI +0.00%)",
+        "pValue": 1,
+        "clvPValue": null,
+        "fdrQ": 1,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP4_SEISMIC_LOCAL_FAULT",
+        "id": "G4_LF_DIURNAL46_ONLY",
+        "label": "Local-Fault 500km Prior M>=6.0: 46 Diurnal Solar-Rotation (±1d)",
+        "holdoutN": 321,
+        "metricSummary": "Full 1.008x | MargLift 1.008x (p_marg=0.4535) | Declust 1.025x",
+        "pValue": 0.45351,
+        "fdrQ": 1,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP4_SEISMIC_LOCAL_FAULT",
+        "id": "G4_LF_BDROP_ETAS_PLUS_ANY_LF",
+        "label": "Local-Fault Synthesis: b-Drop + High ETAS (>=q65) + Local 500km (TierVII/105°/46D)",
+        "holdoutN": 321,
+        "metricSummary": "Full 2.080x | MargLift 0.938x (p_marg=1.0000) | Declust 1.473x",
+        "pValue": 1,
+        "fdrQ": 1,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP4_SEISMIC_LOCAL_FAULT",
+        "id": "G4_LF_ETAS_PLUS_DIURNAL46",
+        "label": "Local-Fault Synthesis: High ETAS (>=q75) + Local 500km 46 Diurnal",
+        "holdoutN": 321,
+        "metricSummary": "Full 1.363x | MargLift 0.954x (p_marg=0.8554) | Declust 0.961x",
+        "pValue": 0.85543,
+        "fdrQ": 1,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP4_SEISMIC_LOCAL_FAULT",
+        "id": "G4_LF_LAIC_CORE_PLUS_ANY_LF",
+        "label": "Local-Fault Synthesis: A-Seq LAIC Core (b-Drop+ETAS+Syzygy±3d) + Local 500km Resonance",
+        "holdoutN": 321,
+        "metricSummary": "Full 2.877x | MargLift 1.000x (p_marg=1.0000) | Declust 1.671x",
+        "pValue": 1,
+        "fdrQ": 1,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP4_SPACE_WEATHER_G2",
+        "id": "G4_G2_STACK_HAWKES_BARTELS",
+        "label": "GFZ G2+ (Kp>=6/Ap>=48): Stacked Storm Hawkes + 27.2753d Bartels (Top 20%)",
+        "holdoutN": 138,
+        "metricSummary": "Obs 12.32% vs Null 9.70% (1.269x)",
+        "pValue": 0.14437,
+        "fdrQ": 0.19249,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP4_SPACE_WEATHER_G2",
+        "id": "G4_G2_STACK_ALL3",
+        "label": "GFZ G2+ (Kp>=6/Ap>=48): Stacked Hawkes + 27.2753d Bartels + 105° Hydrogen (Top 20%)",
+        "holdoutN": 138,
+        "metricSummary": "Obs 11.59% vs Null 9.66% (1.201x)",
+        "pValue": 0.22356,
+        "fdrQ": 0.22356,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP5_ELASTIC_NET_NFL",
+        "id": "G5_MASTER_EN_NFL",
+        "label": "NFL: Frozen m=1 Binary Market-Offset Elastic-Net",
+        "holdoutN": 1343,
+        "metricSummary": "BSS 0.00000 | LLSkill 0.00000 | +EV>2% N=0, Edge=+0.00%, ROI=+0.00%",
+        "pValue": 1,
+        "fdrQ": 1,
+        "verdict": "MARKET_PRIOR_DOMINANT"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP5_ELASTIC_NET_AFL_AFLW",
+        "id": "G5_MASTER_EN_AFL_AFLW",
+        "label": "AFL_AFLW: Frozen m=1 Binary Market-Offset Elastic-Net",
+        "holdoutN": 1670,
+        "metricSummary": "BSS -0.00053 | LLSkill -0.00041 | +EV>2% N=0, Edge=+0.00%, ROI=+0.00%",
+        "pValue": 1,
+        "fdrQ": 1,
+        "verdict": "QUARANTINED_NOISE"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP5_ELASTIC_NET_EURO5",
+        "id": "G5_MASTER_EN_EURO5",
+        "label": "EURO5: Frozen m=1 3-Way Softmax Market-Offset Elastic-Net",
+        "holdoutN": 7787,
+        "metricSummary": "BSS 0.00000 | LLSkill 0.00000 | +EV>2% N=0, Edge=+0.00%, ROI=+0.00%",
+        "pValue": 1,
+        "fdrQ": 1,
+        "verdict": "MARKET_PRIOR_DOMINANT"
+      },
+      {
+        "stage": "STAGE_2_3",
+        "track": "GAP5_ELASTIC_NET_NRL",
+        "id": "G5_MASTER_EN_NRL",
+        "label": "NRL: Frozen m=1 Binary Market-Offset Elastic-Net",
+        "holdoutN": 1050,
+        "metricSummary": "BSS 0.00000 | LLSkill 0.00000 | +EV>2% N=0, Edge=+0.00%, ROI=+0.00%",
+        "pValue": 1,
+        "fdrQ": 1,
+        "verdict": "MARKET_PRIOR_DOMINANT"
+      },
+      {
+        "stage": "STAGE_2_1_TO_2_3",
+        "track": "MLB_DAILY_CADENCE",
+        "id": "MLB_NECROPOLIS_LOCKED",
+        "label": "MLB Daily-Cadence (Permanently Locked in Necropolis after Stage 2.1 & 2.2 OOS Null)",
+        "holdoutN": 9733,
+        "metricSummary": "Stage 2.1 & 2.2 Locked Holdout OOS Edge <= 0%; permanently excluded from Stage 2.3/Stage 3 production",
+        "pValue": 1,
+        "fdrQ": 1,
+        "verdict": "QUARANTINED_NOISE"
+      }
+    ]
+  }
+}
