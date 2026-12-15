@@ -1090,26 +1090,48 @@ test(
         },
       });
 
+      const waitForCond = async (predicate, timeoutMs = 2500) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          if (predicate()) return true;
+          await new Promise((r) => setTimeout(r, 15));
+        }
+        return Boolean(predicate());
+      };
+
       // Clear any pre-existing waypoints
       await window.olivPinsManager.clearAllPins();
+      await waitForCond(() => window.olivPinsManager.getCount() === 0);
 
       // 1st tap -> LOCATE
       document.getElementById('oliv-my-location-btn').click();
-      await new Promise((r) => setTimeout(r, 80));
-      const stateAfter1 = document.getElementById('oliv-my-location-btn').getAttribute('data-gps-state');
+      await waitForCond(
+        () =>
+          document
+            .getElementById('oliv-my-location-btn')
+            ?.getAttribute('data-gps-state') === 'locate',
+      );
+      const stateAfter1 = document
+        .getElementById('oliv-my-location-btn')
+        .getAttribute('data-gps-state');
       const hudToastEl = document.getElementById('oliv-hud-toast');
       const hudToastRect = hudToastEl
         ? (() => {
             const r = hudToastEl.getBoundingClientRect();
-            return { left: Math.round(r.left), right: Math.round(r.right), width: Math.round(r.width), top: Math.round(r.top) };
+            return {
+              left: Math.round(r.left),
+              right: Math.round(r.right),
+              width: Math.round(r.width),
+              top: Math.round(r.top),
+            };
           })()
         : null;
 
-      // Drop 2 Field Pins
+      // Drop 2 Field Pins (deterministically await each IndexedDB write commit)
       document.getElementById('oliv-drop-gps-pin-btn').click();
-      await new Promise((r) => setTimeout(r, 60));
+      await waitForCond(() => window.olivPinsManager.getCount() === 1);
       document.getElementById('oliv-drop-gps-pin-btn').click();
-      await new Promise((r) => setTimeout(r, 60));
+      await waitForCond(() => window.olivPinsManager.getCount() === 2);
       const countAfterDrop = window.olivPinsManager.getCount();
       const pinsPillText = document.getElementById('oliv-pins-manager-btn')?.textContent;
       const pinRowRect = document.getElementById('oliv-gps-pin-row').getBoundingClientRect();
@@ -1118,30 +1140,38 @@ test(
       // Tap-on-map Popover: pick pin #1 -> Rename -> Delete Pin
       const pins = window.olivPinsManager.getWaypoints();
       window.__olivRenderBridge.pickWaypointById(pins[0].id);
-      await new Promise((r) => setTimeout(r, 40));
+      await waitForCond(() => !document.getElementById('oliv-waypoint-popover')?.hidden);
       const popoverOpen = !document.getElementById('oliv-waypoint-popover').hidden;
       document.getElementById('oliv-wp-pop-rename').click();
       document.getElementById('oliv-wp-pop-rename-input').value = 'Mallala Workshop Shed';
       document.getElementById('oliv-wp-pop-rename-save').click();
-      await new Promise((r) => setTimeout(r, 60));
+      await waitForCond(
+        () =>
+          document.getElementById('oliv-wp-pop-title')?.textContent ===
+          'Mallala Workshop Shed',
+      );
       const renamedTitle = document.getElementById('oliv-wp-pop-title')?.textContent;
       document.getElementById('oliv-wp-pop-copy').click();
       document.getElementById('oliv-wp-pop-delete').click();
-      await new Promise((r) => setTimeout(r, 60));
+      await waitForCond(() => window.olivPinsManager.getCount() === 1);
       const countAfterPopDelete = window.olivPinsManager.getCount();
 
       // Open O.L.I.V. SOVEREIGN COMMAND menu -> verify Manage Field Pins (1) -> open drawer -> Fly To -> 2-tap Clear All
       document.querySelector('#title-bar .title-logo').click();
-      await new Promise((r) => setTimeout(r, 50));
+      await waitForCond(
+        () =>
+          document.getElementById('oliv-menu-manage-pins-label')?.textContent ===
+          'Manage Field Pins (1)',
+      );
       const menuLabel = document.getElementById('oliv-menu-manage-pins-label')?.textContent;
       document.getElementById('oliv-menu-manage-pins').click();
-      await new Promise((r) => setTimeout(r, 80));
+      await waitForCond(() => !document.getElementById('oliv-pins-manager-drawer')?.hidden);
       const drawerOpen = !document.getElementById('oliv-pins-manager-drawer').hidden;
       const drawerTitle = document.getElementById('oliv-pins-drawer-title')?.textContent;
 
       // 1-tap Fly To on remaining pin
       document.querySelector('#oliv-pins-drawer-list [data-action="fly"]').click();
-      await new Promise((r) => setTimeout(r, 40));
+      await new Promise((r) => setTimeout(r, 30));
 
       // Reopen drawer -> 2-tap Clear All Pins
       await window.olivPinsManager.open();
@@ -1150,18 +1180,57 @@ test(
       const armedText = clearBtn.textContent;
       const countAfter1stClearTap = window.olivPinsManager.getCount();
       clearBtn.click(); // 2nd tap clears all
-      await new Promise((r) => setTimeout(r, 120));
+      await waitForCond(() => window.olivPinsManager.getCount() === 0);
       const countAfter2ndClearTap = window.olivPinsManager.getCount();
       const idbRemaining = (await window.olivVault?.getAll?.('waypoints')) || [];
       window.olivPinsManager.close();
 
+      // Deterministic IndexedDB close + deleteDatabase teardown check (zero 60ms race)
+      if (window.olivVault?.close && typeof indexedDB !== 'undefined') {
+        const dbName = window.olivVault.dbName || 'oliv_sovereign_vault';
+        await window.olivVault.close();
+        await new Promise((resolve) => {
+          const delReq = indexedDB.deleteDatabase(dbName);
+          let settled = false;
+          const done = () => {
+            if (settled) return;
+            settled = true;
+            resolve();
+          };
+          delReq.onsuccess = done;
+          delReq.onerror = done;
+          delReq.onblocked = async () => {
+            try {
+              await window.olivVault?.close?.();
+            } catch {
+              /* ignore close retry */
+            }
+            setTimeout(done, 150);
+          };
+        });
+      }
+
       // 2nd tap GPS -> FOLLOW, 3rd tap -> STEALTH OFF
       document.getElementById('oliv-my-location-btn').click();
-      await new Promise((r) => setTimeout(r, 40));
-      const stateAfter2 = document.getElementById('oliv-my-location-btn').getAttribute('data-gps-state');
+      await waitForCond(
+        () =>
+          document
+            .getElementById('oliv-my-location-btn')
+            ?.getAttribute('data-gps-state') === 'follow',
+      );
+      const stateAfter2 = document
+        .getElementById('oliv-my-location-btn')
+        .getAttribute('data-gps-state');
       document.getElementById('oliv-my-location-btn').click();
-      await new Promise((r) => setTimeout(r, 40));
-      const stateAfter3 = document.getElementById('oliv-my-location-btn').getAttribute('data-gps-state');
+      await waitForCond(
+        () =>
+          document
+            .getElementById('oliv-my-location-btn')
+            ?.getAttribute('data-gps-state') === 'off',
+      );
+      const stateAfter3 = document
+        .getElementById('oliv-my-location-btn')
+        .getAttribute('data-gps-state');
 
       // Test crest camera presets through __olivRenderBridge
       document.querySelector('#title-bar .title-logo').click();

@@ -22,6 +22,7 @@ import {
   OLIV_BRAND_COLORS,
   OLIV_HUD_STATES,
 } from './brandMotion.js';
+import { installChronosStudio } from './chronosStudio.js';
 import {
   HIBERNATE_DELAY_MS,
   installHibernateGuard,
@@ -37,6 +38,7 @@ import { installSovereignVault } from './storageVault.mjs';
 
 export {
   HIBERNATE_DELAY_MS,
+  installChronosStudio,
   installHibernateGuard,
   installMyLocationBeacon,
   installOlivBrandMotion,
@@ -1556,6 +1558,22 @@ export function installCrestQuickMenu(
       keepAwakeBadge,
     );
 
+    const chronosBadge = doc.createElement('span');
+    chronosBadge.id = 'oliv-menu-chronos-badge';
+    chronosBadge.className = 'oliv-menu-badge';
+    chronosBadge.setAttribute('data-active', 'true');
+    chronosBadge.textContent = '8 ENG'; // i18n-ignore: O.L.I.V. Chronos Studio badge
+    // i18n-ignore: O.L.I.V. Chronos & Ophis Studio launcher
+    addItem(
+      'oliv-menu-chronos-studio',
+      'Chronos & Ophis Studio',
+      async () => {
+        close();
+        await targetWindow.olivChronosStudio?.open?.();
+      },
+      chronosBadge,
+    );
+
     const pinsBadge = doc.createElement('span');
     pinsBadge.id = 'oliv-menu-pins-badge';
     pinsBadge.className = 'oliv-menu-badge';
@@ -1847,6 +1865,7 @@ export function bootOliv(targetWindow = globalThis) {
     vault,
     hibernateGuard,
   });
+  const chronosStudio = installChronosStudio(targetWindow, { vault });
   const crestQuickMenu = installCrestQuickMenu(targetWindow, {
     vault,
     hibernateGuard,
@@ -1897,10 +1916,12 @@ export function bootOliv(targetWindow = globalThis) {
     vault,
     hibernateGuard,
     myLocation,
+    chronosStudio,
     crestQuickMenu,
     disconnect() {
       observer?.disconnect();
       crestQuickMenu?.disconnect();
+      chronosStudio?.disconnect();
       myLocation?.disconnect();
       watchdog?.disconnect();
       mobileUx?.disconnect();

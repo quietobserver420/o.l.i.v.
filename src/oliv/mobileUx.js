@@ -633,7 +633,35 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
     margin-left: 0 !important;
   }
 
-  /* Occlude ALL background HUD chrome, STORIES/[▶] buttons, 4-tab bar, right-edge buttons, search, timeline, and credits while Chat, Data Library, or Power Up modal is open */
+  /* Occlude ALL background HUD chrome, STORIES/[▶] buttons, 4-tab bar, right-edge buttons, search, timeline, and credits while Chat, Data Library, Power Up, or Chronos Studio modal is open */
+  body.oliv-mobile.oliv-mobile-chronos-open :is(
+    #gev-omnibar,
+    #gev-omnibar .omnibar-results,
+    #oliv-mobile-search-backdrop,
+    #oliv-mobile-hud-triggers,
+    #gev-stories,
+    #hStories,
+    #hPop,
+    #view-switcher,
+    #corner-actions,
+    #top-center-actions,
+    #title-bar,
+    #intel-hud,
+    #global-loading-status,
+    #traffic-sync-chip,
+    #cctv-sync-chip,
+    #mobile-tab-bar,
+    #mobile-sheet-backdrop,
+    #left-panel-stack,
+    #right-context-rail,
+    #world-timeline,
+    #oliv-mobile-timeline-pill,
+    #oliv-gps-dock,
+    #gev-credits,
+    #cesium-credits,
+    #oliv-mobile-attribution-btn,
+    #oliv-mobile-attribution-popover
+  ),
   body.oliv-mobile:is(.oliv-mobile-chat-open, .oliv-mobile-library-open, .oliv-mobile-keysetup-open) :is(
     #gev-omnibar,
     #gev-omnibar .omnibar-results,
@@ -878,6 +906,9 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
   }
 
   /* ── 5. 4-Tab Drawer Isolation (Layers | Context | Tools | Visual) ── */
+  #oliv-tools-chronos-launcher {
+    display: none !important;
+  }
   body.mobile-shell[data-mobile-sheet='layers']:not([data-oliv-tools-tab='true']) #left-panel-stack > #data-panel {
     display: flex !important;
     flex-direction: column !important;
@@ -894,6 +925,24 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
 
   body.mobile-shell[data-mobile-sheet='layers'][data-oliv-tools-tab='true'] #left-panel-stack > #data-panel {
     display: none !important;
+  }
+  body.mobile-shell[data-mobile-sheet='layers'][data-oliv-tools-tab='true'] #left-panel-stack > #oliv-tools-chronos-launcher {
+    display: flex !important;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    width: 100%;
+    margin: 8px 0 6px;
+    padding: 11px 12px;
+    border-radius: 10px;
+    border: 1px solid rgba(212, 175, 55, 0.48);
+    background: linear-gradient(135deg, rgba(10, 18, 32, 0.96), rgba(0, 229, 255, 0.14));
+    color: #f8fafc;
+    font: 700 12px/1.2 var(--font-mono, ui-monospace, monospace);
+    letter-spacing: 0.05em;
+    cursor: pointer;
+    box-sizing: border-box;
+    text-align: left;
   }
   body.mobile-shell[data-mobile-sheet='layers'][data-oliv-tools-tab='true'] #left-panel-stack > #utilities-panel,
   body.mobile-shell[data-mobile-sheet='layers'][data-oliv-tools-tab='true'] #left-panel-stack > #scene-panel {
@@ -1992,7 +2041,41 @@ export function installOlivMobileUx(targetWindow = globalThis) {
   };
 
   // ── 4-Tab Bottom Navigation (Layers | Context | Tools | Visual) ──
+  const ensureToolsChronosLauncher = () => {
+    const stack = doc.getElementById('left-panel-stack');
+    if (!stack || doc.getElementById('oliv-tools-chronos-launcher')) return;
+    const btn = doc.createElement('button');
+    btn.id = 'oliv-tools-chronos-launcher';
+    btn.type = 'button';
+    btn.setAttribute('aria-label', 'Open Chronos & Ophis Studio'); // i18n-ignore: O.L.I.V. mobile UX
+    const titleSpan = doc.createElement('span');
+    titleSpan.textContent = 'Chronos & Ophis Studio'; // i18n-ignore: O.L.I.V. mobile UX
+    const badgeSpan = doc.createElement('span');
+    badgeSpan.style.color = '#d4af37';
+    badgeSpan.textContent = '8 ENG · OPEN'; // i18n-ignore: O.L.I.V. mobile UX
+    btn.append(titleSpan, badgeSpan);
+    btn.addEventListener('click', (event) => {
+      event.preventDefault();
+      event.stopPropagation();
+      setToolsTabActive(false);
+      const layersBtn = doc.querySelector(
+        '#mobile-tab-bar [data-mobile-sheet="layers"]',
+      );
+      if (doc.body?.getAttribute('data-mobile-sheet') === 'layers') {
+        layersBtn?.click?.();
+      }
+      void targetWindow.olivChronosStudio?.open?.();
+    });
+    const utilities = doc.getElementById('utilities-panel');
+    if (utilities && utilities.parentNode === stack) {
+      stack.insertBefore(btn, utilities);
+    } else {
+      stack.prepend(btn);
+    }
+  };
+
   const expandFirstToolsPanel = () => {
+    ensureToolsChronosLauncher();
     const utilities = doc.getElementById('utilities-panel');
     const scene = doc.getElementById('scene-panel');
     const utilCollapsed = utilities?.classList?.contains('collapsed');
@@ -2007,6 +2090,7 @@ export function installOlivMobileUx(targetWindow = globalThis) {
   const setToolsTabActive = (active) => {
     if (!doc.body) return;
     if (active) {
+      ensureToolsChronosLauncher();
       setAttrIfChanged(doc.body, 'data-oliv-tools-tab', 'true');
     } else {
       removeAttrIfPresent(doc.body, 'data-oliv-tools-tab');

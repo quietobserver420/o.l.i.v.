@@ -1,0 +1,1600 @@
+{
+  "schemaVersion": "oliv.stage24.sealed_production_manifest.v1",
+  "sealedAt": "2026-12-15T11:32:06.184Z",
+  "supersedesManifest": "stage23_production_manifest.json",
+  "zeroTouchIsolation": {
+    "editedDirectoriesOnly": [
+      "server/oliv/ophis/",
+      "server/oliv/backtest/"
+    ],
+    "untouchedLiveFiles": [
+      "src/oliv/boot.js",
+      "server/oliv/cloudrunServer.mjs",
+      "server/oliv/ophis/vendor/"
+    ],
+    "mlbDisposition": "PERMANENTLY_LOCKED_NECROPOLIS"
+  },
+  "canonicalProductionEngineCount": 8,
+  "canonicalProductionEngines": [
+    {
+      "engineId": "ENG_01_AFLW_CONSENSUS_HAWKES_ML",
+      "rank": 1,
+      "name": "AFL & AFLW Three-Engine Consensus × Dual-Hawkes Moneyline",
+      "domain": "SPORTS_OUTCOME_ML",
+      "sport": "AFL_AFLW",
+      "market": "MONEYLINE",
+      "priorityTier": "TIER_1_APEX",
+      "productionBadge": "VERIFIED_CORE_OUTCOME_AND_ROI",
+      "vortexToleranceMode": "V12_LEGACY_IEEE754",
+      "exclusivityGroup": "AFLW_MATCH_ML_SINGLE_SHOT",
+      "tierHierarchy": [
+        {
+          "priority": 1,
+          "tier": "TIER_1_APEX",
+          "protocolId": "G1_AFL_TRIPLE_F8_R61A_HK",
+          "label": "AFL/W: TRIPLE/CORE+CONFIRM + F8 Ghost Filter + Rule 61A + Δλ_Hawkes",
+          "holdoutN": 345,
+          "winPct": 76.52,
+          "edgePct": 5.68,
+          "flatRoiPct": 4.47,
+          "recent2526EdgePct": 7.41,
+          "pValue": 0.0067,
+          "fdrQTrack": 0.0268,
+          "qGlobalM121": 0.05067
+        },
+        {
+          "priority": 2,
+          "tier": "TIER_2_BASE",
+          "protocolId": "G1_AFL_TRIPLE_R61A_HK",
+          "label": "AFL/W: ★ TRIPLE_AGREE + Rule 61A/62 + Δλ_Hawkes (fallback when F8 inactive)",
+          "holdoutN": 443,
+          "winPct": 75.4,
+          "edgePct": 4.45,
+          "flatRoiPct": 1.85,
+          "recent2526EdgePct": 5.46,
+          "pValue": 0.01457,
+          "fdrQTrack": 0.02851,
+          "qGlobalM121": 0.09298
+        },
+        {
+          "priority": 3,
+          "tier": "TIER_2_BASE",
+          "protocolId": "G1_AFL_ALIGNED_R61A_HK",
+          "label": "AFL/W: TRIPLE + CORE+CONFIRM (ECHO=Draw) + Rule 61A/62 + Δλ_Hawkes (fallback)",
+          "holdoutN": 468,
+          "winPct": 75,
+          "edgePct": 4.03,
+          "flatRoiPct": 1.28,
+          "recent2526EdgePct": 4.65,
+          "pValue": 0.02138,
+          "fdrQTrack": 0.02851,
+          "qGlobalM121": 0.12319
+        }
+      ],
+      "stakeCapPolicy": {
+        "maxSignalsPerMatch": 1,
+        "prevents3xStacking": true,
+        "kellyFraction": 0.25,
+        "maxStakeUnitsPerMatch": 3,
+        "tier2BaseMaxUnits": 1.5,
+        "opposingSmallMsrfLiveWireMultiplier": 0.5,
+        "opposingSmallMsrfThreshold": 45,
+        "opposingSmallMsrfIsHardVeto": false
+      }
+    },
+    {
+      "engineId": "ENG_02_NRL_HCAP_STRAIN_ELO_OPEN_CLV",
+      "rank": 2,
+      "name": "NRL Handicap Opening CLV — Short-Rest (<6d) Strain + Elo Edge",
+      "domain": "SPORTS_OPENING_CLV",
+      "sport": "NRL",
+      "market": "HANDICAP_OPEN",
+      "priorityTier": "TIER_1_APEX",
+      "productionBadge": "VERIFIED_CORE_OUTCOME_AND_ROI",
+      "exclusivityGroup": "NRL_MATCH_HANDICAP_SINGLE_SHOT",
+      "protocolId": "G2_NRL_HCAP_STRAIN_ELO",
+      "holdoutMetrics": {
+        "holdoutN": 57,
+        "meanClvProbPct": 4.08,
+        "meanExcessClvProbPct": 3.75,
+        "meanFairEvPct": 3.1,
+        "openFlatRoiPct": 10.39,
+        "beatClosePct": 67.86,
+        "recent2526N": 14,
+        "recent2526ExcessClvPct": 2.15,
+        "pValue": 0.0044,
+        "wilcoxonP": 0.00463,
+        "fdrQTrack": 0.00587,
+        "qGlobalM121": 0.03803
+      },
+      "stakeCapPolicy": {
+        "maxSignalsPerMatch": 1,
+        "takesPrecedenceOver": [
+          "ENG_03_NRL_HCAP_ALIGNED_HAWKES_OPEN_CLV"
+        ],
+        "kellyFraction": 0.25,
+        "maxStakeUnitsPerMatch": 3,
+        "crossMarketMatchCapUnits": 3,
+        "preOpenBufferDays": 18,
+        "overroundGuard": [
+          0.99,
+          1.25
+        ]
+      }
+    },
+    {
+      "engineId": "ENG_03_NRL_HCAP_ALIGNED_HAWKES_OPEN_CLV",
+      "rank": 3,
+      "name": "NRL Handicap Opening CLV — Consensus Aligned + Dual-Hawkes",
+      "domain": "SPORTS_OPENING_CLV",
+      "sport": "NRL",
+      "market": "HANDICAP_OPEN",
+      "priorityTier": "TIER_2_BASE",
+      "productionBadge": "VERIFIED_CORE_OPENING_CLV",
+      "exclusivityGroup": "NRL_MATCH_HANDICAP_SINGLE_SHOT",
+      "protocolId": "G2_NRL_HCAP_ALIGNED_HK",
+      "holdoutMetrics": {
+        "holdoutN": 122,
+        "meanClvProbPct": 3.35,
+        "meanExcessClvProbPct": 2.7,
+        "meanFairEvPct": 1.75,
+        "openFlatRoiPct": -1.76,
+        "beatClosePct": 64.35,
+        "recent2526N": 34,
+        "recent2526ExcessClvPct": -0.16,
+        "pValue": 0.00081,
+        "wilcoxonP": 0.0003,
+        "fdrQTrack": 0.00324,
+        "qGlobalM121": 0.01089
+      },
+      "stakeCapPolicy": {
+        "maxSignalsPerMatch": 1,
+        "suppressedWhenActive": [
+          "ENG_02_NRL_HCAP_STRAIN_ELO_OPEN_CLV"
+        ],
+        "kellyFraction": 0.15,
+        "maxStakeUnitsPerMatch": 1.5,
+        "crossMarketMatchCapUnits": 3,
+        "preOpenBufferDays": 18,
+        "overroundGuard": [
+          0.99,
+          1.25
+        ],
+        "note": "Opening CLV signal only (+3.35% CLV, Q_global=0.01089); realized flat OpenROI negative (-1.76%) and 25-26 excess CLV flat (-0.16%), capped at TIER_2_BASE sizing."
+      }
+    },
+    {
+      "engineId": "ENG_04_NRL_ML_STRAIN_ELO_OPEN_CLV",
+      "rank": 4,
+      "name": "NRL Moneyline Opening CLV — Cleaned Short-Rest Strain + Elo Edge",
+      "domain": "SPORTS_OPENING_CLV",
+      "sport": "NRL",
+      "market": "MONEYLINE_OPEN",
+      "priorityTier": "TIER_1_APEX",
+      "productionBadge": "VERIFIED_CORE_OUTCOME_AND_ROI",
+      "exclusivityGroup": "NRL_MATCH_ML_SINGLE_SHOT",
+      "protocolId": "G2_NRL_ML_STRAIN_ELO",
+      "supersedesProtocolIds": [
+        "S22_SPORTS_OPENING_TO_CLOSING_CLV_NRL_Open_Close_Hawkes_Shor"
+      ],
+      "holdoutMetrics": {
+        "holdoutN": 58,
+        "meanClvProbPct": 3.42,
+        "meanExcessClvProbPct": 3.26,
+        "meanFairEvPct": 2.65,
+        "openFlatRoiPct": 5.69,
+        "beatClosePct": 63.16,
+        "recent2526N": 15,
+        "recent2526ExcessClvPct": 1.55,
+        "pValue": 0.0044,
+        "wilcoxonP": 0.00543,
+        "fdrQTrack": 0.00587,
+        "qGlobalM121": 0.03803
+      },
+      "stakeCapPolicy": {
+        "maxSignalsPerMatch": 1,
+        "kellyFraction": 0.25,
+        "maxStakeUnitsPerMatch": 3,
+        "crossMarketMatchCapUnits": 3,
+        "crossMarketSharedWith": [
+          "ENG_02_NRL_HCAP_STRAIN_ELO_OPEN_CLV"
+        ],
+        "preOpenBufferDays": 18,
+        "overroundGuard": [
+          0.99,
+          1.25
+        ]
+      }
+    },
+    {
+      "engineId": "ENG_05_AFL_TOTALS_MARVEL_INDOOR_OVER",
+      "rank": 5,
+      "name": "AFL Totals Opening CLV — Marvel Indoor Roof + Positive Scoring Pace OVER",
+      "domain": "SPORTS_TOTALS_CLV",
+      "sport": "AFL",
+      "market": "TOTALS_OVER_OPEN",
+      "priorityTier": "TIER_1_APEX",
+      "productionBadge": "VERIFIED_CORE_OPENING_CLV",
+      "exclusivityGroup": "AFL_MATCH_TOTALS_DISJOINT_SIDE",
+      "protocolId": "G3_AFL_INDOOR_PACE_OVER",
+      "holdoutMetrics": {
+        "holdoutN": 44,
+        "pushes": 0,
+        "winPct": 56.82,
+        "edgePct": 6.79,
+        "flatRoiPct": 7.57,
+        "meanTotClvProbPct": 3.01,
+        "meanExcessTotClvPct": 2.76,
+        "binaryPValue": 0.22689,
+        "clvPValue": 0.00071,
+        "fdrQTrack": 0.00284,
+        "qGlobalM121": 0.01089,
+        "dataCoverageNote": "Verified on 2022–2023 Holdout (aussportsbetting.com direct URL returns Cloudflare 403; GitHub mirror terminates 2023-09-30). Requires live AFL Totals feed re-verification for 2025–2026."
+      },
+      "stakeCapPolicy": {
+        "maxSignalsPerMatch": 1,
+        "structurallyDisjointFrom": [
+          "ENG_06_AFL_TOTALS_LOW_PACE_UNDER"
+        ],
+        "kellyFraction": 0.25,
+        "maxStakeUnitsPerMatch": 2,
+        "preOpenBufferDays": 18,
+        "overroundGuard": [
+          0.99,
+          1.25
+        ]
+      }
+    },
+    {
+      "engineId": "ENG_06_AFL_TOTALS_LOW_PACE_UNDER",
+      "rank": 6,
+      "name": "AFL Totals Opening CLV — Low Hawkes Scoring Pace (<=q30) UNDER",
+      "domain": "SPORTS_TOTALS_CLV",
+      "sport": "AFL",
+      "market": "TOTALS_UNDER_OPEN",
+      "priorityTier": "TIER_2_BASE",
+      "productionBadge": "VERIFIED_CORE_OPENING_CLV",
+      "exclusivityGroup": "AFL_MATCH_TOTALS_DISJOINT_SIDE",
+      "protocolId": "G3_AFL_LOW_PACE_UNDER",
+      "holdoutMetrics": {
+        "holdoutN": 87,
+        "pushes": 0,
+        "winPct": 56.32,
+        "edgePct": 6.29,
+        "flatRoiPct": 6.64,
+        "meanTotClvProbPct": 1.3,
+        "meanExcessTotClvPct": 1.55,
+        "binaryPValue": 0.14294,
+        "clvPValue": 0.0032,
+        "fdrQTrack": 0.0064,
+        "qGlobalM121": 0.0352,
+        "dataCoverageNote": "Verified on 2022–2023 Holdout (GitHub mirror terminates 2023-09-30); structurally disjoint from OVER (`combinedScoringPace <= q30_disc < 0`)."
+      },
+      "stakeCapPolicy": {
+        "maxSignalsPerMatch": 1,
+        "structurallyDisjointFrom": [
+          "ENG_05_AFL_TOTALS_MARVEL_INDOOR_OVER"
+        ],
+        "kellyFraction": 0.2,
+        "maxStakeUnitsPerMatch": 1.5,
+        "preOpenBufferDays": 18,
+        "overroundGuard": [
+          0.99,
+          1.25
+        ]
+      }
+    },
+    {
+      "engineId": "ENG_07_CSEP532_SEISMIC_ETAS_BDROP_LAIC",
+      "rank": 7,
+      "name": "Global CSEP-532 Crustal Stress — Aki-Utsu b(t) + Ogata ETAS + ±3.0d LAIC",
+      "domain": "GEOPHYSICAL_SEISMIC_CSEP",
+      "market": "HUD_ALERT_TIERS",
+      "priorityTier": "TIER_1_APEX",
+      "productionBadge": "VERIFIED_CORE_CSEP_PHYSICS",
+      "exclusivityGroup": "CSEP532_PER_CELL_SINGLE_HIGHEST_TIER",
+      "statelessSeedPath": "server/oliv/ophis/data/csep532_live_seed.json",
+      "statelessAdapterPath": "server/oliv/ophis/liveProductionFeed.mjs",
+      "tierHierarchy": [
+        {
+          "tier": "CRITICAL_LAIC",
+          "priorityTier": "TIER_1_APEX",
+          "protocolId": "EQ_ASEQ_LAIC_CORE",
+          "holdoutN": 321,
+          "enrichmentSpaceTime": 2.714,
+          "molchanGainRI": 4.778,
+          "declusteredGainRI": 2.942,
+          "pValue": 0.0024,
+          "fdrQTrack": 0.0024,
+          "qGlobalM121": 0.02904
+        },
+        {
+          "tier": "WARNING",
+          "priorityTier": "TIER_1_APEX",
+          "protocolIds": [
+            "EQ_BDROP_PLUS_ETAS",
+            "EQ_BDROP_PLUS_BURST"
+          ],
+          "holdoutN": 321,
+          "enrichmentSpaceTime": 2.285,
+          "molchanGainRI": 4.137,
+          "declusteredGainRI": 2.802,
+          "pValue": 0.0002,
+          "fdrQTrack": 0.00033,
+          "qGlobalM121": 0.00807
+        },
+        {
+          "tier": "WATCH",
+          "priorityTier": "TIER_2_BASE",
+          "protocolIds": [
+            "EQ_ETAS_HIGH_Q75",
+            "EQ_ETAS_BURST_Q75"
+          ],
+          "holdoutN": 321,
+          "enrichmentSpaceTime": 1.654,
+          "molchanGainRI": 1.664,
+          "declusteredGainRI": 1.18,
+          "pValue": 0.0002,
+          "fdrQTrack": 0.00033,
+          "qGlobalM121": 0.00807
+        }
+      ],
+      "csepMolchanCalibration": {
+        "frozenDiscoveryThresholds": {
+          "etasQ65": 0.266,
+          "etasQ75": 0.35,
+          "burstQ65": 0.054,
+          "burstQ75": 0.093
+        },
+        "panelSummary": {
+          "totalEarthCells": 2592,
+          "activeEligibleCells": 532,
+          "aseismicCellsExcluded": 2060,
+          "sampleTimeSlices": 1604,
+          "stepDays": 5,
+          "totalActiveCellDays": 853328
+        },
+        "fullM7": {
+          "nTargets": 321,
+          "assRI": 0.64144,
+          "mssRI": 0.28288,
+          "assActive": 0.81319,
+          "mssActive": 0.62637,
+          "tiers": {
+            "WATCH": {
+              "nTargets": 321,
+              "hits": 147,
+              "tauRI": 0.27524,
+              "tauActive": 0.09064,
+              "missRate": 0.54206,
+              "recall": 0.45794,
+              "probabilityGainRI": 1.664,
+              "probabilityGainActive": 5.053,
+              "skillExcessRI": 0.1827,
+              "exactMolchanP": 0
+            },
+            "WARNING": {
+              "nTargets": 321,
+              "hits": 24,
+              "tauRI": 0.01807,
+              "tauActive": 0.00269,
+              "missRate": 0.92523,
+              "recall": 0.07477,
+              "probabilityGainRI": 4.137,
+              "probabilityGainActive": 27.8,
+              "skillExcessRI": 0.0567,
+              "exactMolchanP": 0
+            },
+            "CRITICAL_LAIC": {
+              "nTargets": 321,
+              "hits": 11,
+              "tauRI": 0.00717,
+              "tauActive": 0.00106,
+              "missRate": 0.96573,
+              "recall": 0.03427,
+              "probabilityGainRI": 4.778,
+              "probabilityGainActive": 32.455,
+              "skillExcessRI": 0.0271,
+              "exactMolchanP": 0.00003
+            }
+          },
+          "curveSample": [
+            {
+              "tauRI": 0,
+              "tauActive": 0,
+              "missRate": 1,
+              "recall": 0,
+              "gainRI": 0
+            },
+            {
+              "tauRI": 0.144,
+              "tauActive": 0.0497,
+              "missRate": 0.5981,
+              "recall": 0.4019,
+              "gainRI": 2.791
+            },
+            {
+              "tauRI": 0.3146,
+              "tauActive": 0.0993,
+              "missRate": 0.4735,
+              "recall": 0.5265,
+              "gainRI": 1.673
+            },
+            {
+              "tauRI": 0.4441,
+              "tauActive": 0.149,
+              "missRate": 0.3863,
+              "recall": 0.6137,
+              "gainRI": 1.382
+            },
+            {
+              "tauRI": 0.5648,
+              "tauActive": 0.1986,
+              "missRate": 0.2991,
+              "recall": 0.7009,
+              "gainRI": 1.241
+            },
+            {
+              "tauRI": 0.6473,
+              "tauActive": 0.2483,
+              "missRate": 0.2648,
+              "recall": 0.7352,
+              "gainRI": 1.136
+            },
+            {
+              "tauRI": 0.7065,
+              "tauActive": 0.2979,
+              "missRate": 0.215,
+              "recall": 0.785,
+              "gainRI": 1.111
+            },
+            {
+              "tauRI": 0.7521,
+              "tauActive": 0.3476,
+              "missRate": 0.1838,
+              "recall": 0.8162,
+              "gainRI": 1.085
+            },
+            {
+              "tauRI": 0.7889,
+              "tauActive": 0.3972,
+              "missRate": 0.1713,
+              "recall": 0.8287,
+              "gainRI": 1.05
+            },
+            {
+              "tauRI": 0.82,
+              "tauActive": 0.4469,
+              "missRate": 0.1464,
+              "recall": 0.8536,
+              "gainRI": 1.041
+            },
+            {
+              "tauRI": 0.8465,
+              "tauActive": 0.4965,
+              "missRate": 0.1215,
+              "recall": 0.8785,
+              "gainRI": 1.038
+            },
+            {
+              "tauRI": 0.8684,
+              "tauActive": 0.5462,
+              "missRate": 0.1184,
+              "recall": 0.8816,
+              "gainRI": 1.015
+            },
+            {
+              "tauRI": 0.8876,
+              "tauActive": 0.5958,
+              "missRate": 0.1059,
+              "recall": 0.8941,
+              "gainRI": 1.007
+            },
+            {
+              "tauRI": 0.9035,
+              "tauActive": 0.6456,
+              "missRate": 0.0903,
+              "recall": 0.9097,
+              "gainRI": 1.007
+            },
+            {
+              "tauRI": 0.915,
+              "tauActive": 0.6952,
+              "missRate": 0.081,
+              "recall": 0.919,
+              "gainRI": 1.004
+            },
+            {
+              "tauRI": 0.9333,
+              "tauActive": 0.7476,
+              "missRate": 0.0623,
+              "recall": 0.9377,
+              "gainRI": 1.005
+            },
+            {
+              "tauRI": 0.9519,
+              "tauActive": 0.7972,
+              "missRate": 0.0436,
+              "recall": 0.9564,
+              "gainRI": 1.005
+            },
+            {
+              "tauRI": 0.9685,
+              "tauActive": 0.8469,
+              "missRate": 0.028,
+              "recall": 0.972,
+              "gainRI": 1.004
+            },
+            {
+              "tauRI": 0.9823,
+              "tauActive": 0.8967,
+              "missRate": 0.0156,
+              "recall": 0.9844,
+              "gainRI": 1.002
+            },
+            {
+              "tauRI": 0.9921,
+              "tauActive": 0.9463,
+              "missRate": 0.0093,
+              "recall": 0.9907,
+              "gainRI": 0.999
+            },
+            {
+              "tauRI": 0.9986,
+              "tauActive": 0.9974,
+              "missRate": 0,
+              "recall": 1,
+              "gainRI": 1.001
+            }
+          ]
+        },
+        "declusteredM7": {
+          "nTargets": 237,
+          "assRI": 0.54514,
+          "mssRI": 0.09028,
+          "assActive": 0.75786,
+          "mssActive": 0.51572,
+          "tiers": {
+            "WATCH": {
+              "nTargets": 237,
+              "hits": 77,
+              "tauRI": 0.27524,
+              "tauActive": 0.09064,
+              "missRate": 0.67511,
+              "recall": 0.32489,
+              "probabilityGainRI": 1.18,
+              "probabilityGainActive": 3.585,
+              "skillExcessRI": 0.04966,
+              "exactMolchanP": 0.05236
+            },
+            "WARNING": {
+              "nTargets": 237,
+              "hits": 12,
+              "tauRI": 0.01807,
+              "tauActive": 0.00269,
+              "missRate": 0.94937,
+              "recall": 0.05063,
+              "probabilityGainRI": 2.802,
+              "probabilityGainActive": 18.826,
+              "skillExcessRI": 0.03256,
+              "exactMolchanP": 0.00143
+            },
+            "CRITICAL_LAIC": {
+              "nTargets": 237,
+              "hits": 5,
+              "tauRI": 0.00717,
+              "tauActive": 0.00106,
+              "missRate": 0.9789,
+              "recall": 0.0211,
+              "probabilityGainRI": 2.942,
+              "probabilityGainActive": 19.981,
+              "skillExcessRI": 0.01393,
+              "exactMolchanP": 0.02907
+            }
+          },
+          "curveSample": [
+            {
+              "tauRI": 0,
+              "tauActive": 0,
+              "missRate": 1,
+              "recall": 0,
+              "gainRI": 0
+            },
+            {
+              "tauRI": 0.144,
+              "tauActive": 0.0497,
+              "missRate": 0.7342,
+              "recall": 0.2658,
+              "gainRI": 1.846
+            },
+            {
+              "tauRI": 0.3146,
+              "tauActive": 0.0993,
+              "missRate": 0.5992,
+              "recall": 0.4008,
+              "gainRI": 1.274
+            },
+            {
+              "tauRI": 0.4442,
+              "tauActive": 0.149,
+              "missRate": 0.5105,
+              "recall": 0.4895,
+              "gainRI": 1.102
+            },
+            {
+              "tauRI": 0.5648,
+              "tauActive": 0.1986,
+              "missRate": 0.3966,
+              "recall": 0.6034,
+              "gainRI": 1.068
+            },
+            {
+              "tauRI": 0.6473,
+              "tauActive": 0.2483,
+              "missRate": 0.3502,
+              "recall": 0.6498,
+              "gainRI": 1.004
+            },
+            {
+              "tauRI": 0.7065,
+              "tauActive": 0.2979,
+              "missRate": 0.2869,
+              "recall": 0.7131,
+              "gainRI": 1.009
+            },
+            {
+              "tauRI": 0.7521,
+              "tauActive": 0.3476,
+              "missRate": 0.2447,
+              "recall": 0.7553,
+              "gainRI": 1.004
+            },
+            {
+              "tauRI": 0.7889,
+              "tauActive": 0.3972,
+              "missRate": 0.2278,
+              "recall": 0.7722,
+              "gainRI": 0.979
+            },
+            {
+              "tauRI": 0.82,
+              "tauActive": 0.4469,
+              "missRate": 0.1941,
+              "recall": 0.8059,
+              "gainRI": 0.983
+            },
+            {
+              "tauRI": 0.8465,
+              "tauActive": 0.4965,
+              "missRate": 0.1646,
+              "recall": 0.8354,
+              "gainRI": 0.987
+            },
+            {
+              "tauRI": 0.8684,
+              "tauActive": 0.5462,
+              "missRate": 0.1603,
+              "recall": 0.8397,
+              "gainRI": 0.967
+            },
+            {
+              "tauRI": 0.8876,
+              "tauActive": 0.5958,
+              "missRate": 0.1435,
+              "recall": 0.8565,
+              "gainRI": 0.965
+            },
+            {
+              "tauRI": 0.9035,
+              "tauActive": 0.6456,
+              "missRate": 0.1224,
+              "recall": 0.8776,
+              "gainRI": 0.971
+            },
+            {
+              "tauRI": 0.915,
+              "tauActive": 0.6952,
+              "missRate": 0.1097,
+              "recall": 0.8903,
+              "gainRI": 0.973
+            },
+            {
+              "tauRI": 0.9333,
+              "tauActive": 0.7476,
+              "missRate": 0.0844,
+              "recall": 0.9156,
+              "gainRI": 0.981
+            },
+            {
+              "tauRI": 0.9519,
+              "tauActive": 0.7972,
+              "missRate": 0.0591,
+              "recall": 0.9409,
+              "gainRI": 0.988
+            },
+            {
+              "tauRI": 0.9685,
+              "tauActive": 0.8469,
+              "missRate": 0.038,
+              "recall": 0.962,
+              "gainRI": 0.993
+            },
+            {
+              "tauRI": 0.9823,
+              "tauActive": 0.8967,
+              "missRate": 0.0211,
+              "recall": 0.9789,
+              "gainRI": 0.997
+            },
+            {
+              "tauRI": 0.9921,
+              "tauActive": 0.9463,
+              "missRate": 0.0127,
+              "recall": 0.9873,
+              "gainRI": 0.995
+            },
+            {
+              "tauRI": 0.9986,
+              "tauActive": 0.9974,
+              "missRate": 0,
+              "recall": 1,
+              "gainRI": 1.001
+            }
+          ]
+        }
+      },
+      "alertCapPolicy": {
+        "singleHighestTierPerCell": true,
+        "activeCells": 532,
+        "aseismicCellsExcluded": 2060,
+        "coldStartLatencyMs": 4.933
+      }
+    },
+    {
+      "engineId": "ENG_08_GFZ_G2_BARTELS_27D_SPACE_WEATHER",
+      "rank": 8,
+      "name": "NOAA G2+ Utility GIC — 27.2753d Bartels Coronal-Hole Recurrence",
+      "domain": "SPACE_WEATHER_G2_GIC",
+      "market": "HUD_SPACE_WEATHER_ALERT",
+      "priorityTier": "TIER_1_APEX",
+      "productionBadge": "VERIFIED_CORE_CSEP_PHYSICS",
+      "exclusivityGroup": "GFZ_G2_DAILY_SINGLE_ALERT",
+      "statelessSeedPath": "server/oliv/ophis/data/csep532_live_seed.json",
+      "statelessAdapterPath": "server/oliv/ophis/liveProductionFeed.mjs",
+      "protocolId": "G4_G2_BARTELS_27D_Q80",
+      "subsumedProtocolIds": [
+        "G4_G2_STACK_BARTELS_HYDROGEN"
+      ],
+      "holdoutMetrics": {
+        "holdoutN": 138,
+        "observedRate": 0.16667,
+        "nullMeanRate": 0.1116,
+        "enrichmentRatio": 1.493,
+        "pValue": 0.0242,
+        "fdrQTrack": 0.0484,
+        "qGlobalM121": 0.1331,
+        "antiPiggybackNote": "G4_G2_STACK_BARTELS_HYDROGEN failed conditional marginal sharpening outside pure Bartels windows and was subsumed; pure 27.2753d Bartels recurrence is the sole active production trigger."
+      },
+      "alertCapPolicy": {
+        "maxAlertsPerUtcDay": 1,
+        "minRefractoryGapDays": 4,
+        "thresholdDiscoveryQ80": 1.129922
+      }
+    }
+  ],
+  "supersededAndDemotedProtocols": [
+    {
+      "stage": "STAGE_2_2",
+      "track": "SPORTS_OPENING_TO_CLOSING_CLV",
+      "id": "S22_SPORTS_OPENING_TO_CLOSING_CLV_NRL_Open_Close_Hawkes_Shor",
+      "label": "NRL Open->Close: Hawkes Short-Rest (<6d) Strain + Elo Opening Edge",
+      "holdoutN": 84,
+      "pValue": 0.0052,
+      "fdrQTrack": 0.013,
+      "qGlobalM121": 0.04195,
+      "priorVerdict": "VERIFIED_CORE",
+      "sealedStatus": "SUPERSEDED_BY_STAGE23_CLEANED",
+      "supersededByProtocolId": "G2_NRL_ML_STRAIN_ELO",
+      "supersededByEngineId": "ENG_04_NRL_ML_STRAIN_ELO_OPEN_CLV",
+      "rationale": "Stage 2.2 N=84 slice predated the [0.99, 1.25] overround guard and contained 15 corrupted 0.634-overround scraper rows; superseded by Stage 2.3 cleaned N=58 (+3.42% CLV, +5.69% OpenROI, q_track=0.0059) to prevent double-firing."
+    },
+    {
+      "stage": "STAGE_2_3",
+      "track": "GAP4_SPACE_WEATHER_G2",
+      "id": "G4_G2_STACK_BARTELS_HYDROGEN",
+      "label": "GFZ G2+ (Kp>=6/Ap>=48): Stacked 27.2753d Bartels + 105° Hydrogen (Top 20%)",
+      "holdoutN": 138,
+      "pValue": 0.0146,
+      "fdrQTrack": 0.0484,
+      "qGlobalM121": 0.09298,
+      "priorVerdict": "VERIFIED_CORE",
+      "sealedStatus": "PIGGYBACK_SUBSUMED_BY_BARTELS",
+      "supersededByProtocolId": "G4_G2_BARTELS_27D_Q80",
+      "supersededByEngineId": "ENG_08_GFZ_G2_BARTELS_27D_SPACE_WEATHER",
+      "rationale": "Failed Stage 2.4 Anti-Piggyback Conditional Marginal test strictly outside pure 27.2753d Bartels windows (exclusive Arm2&&!Arm1 lift=1.303x, p=0.24195; conditional Arm2|!Arm1 lift=1.366x, p=0.19756). Demoted so ENG_08 fires pure Bartels recurrence only."
+    }
+  ],
+  "auditGateSummaries": {
+    "gate1BytecodeAndVortex": {
+      "vmParityTotalOpEvaluations": 106170,
+      "vmParityMismatches": 0,
+      "legacyVortexNeighborsPassed": "9/24",
+      "exactTenthsVortexNeighborsPassed": "24/24",
+      "aflHoldoutComparison": {
+        "gameDiffs": {
+          "holdoutGames": 1688,
+          "scoreDiffs": 77,
+          "triplePickDiffs": 3,
+          "f8PickDiffs": 3
+        },
+        "protocols": [
+          {
+            "id": "G1_AFL_TRIPLE_F8_R61A_HK",
+            "label": "AFL/W: TRIPLE/CORE+CONFIRM + F8 Ghost Filter + Rule 61A + Δλ_Hawkes",
+            "legacy": {
+              "n": 346,
+              "winPct": 76.59,
+              "edgePct": 5.72,
+              "flatMlRoiPct": 4.51,
+              "exactVigFreeP": 0.00628,
+              "fdrQ": 0.02218,
+              "recent2526EdgePct": 7.48
+            },
+            "exactTenths": {
+              "n": 345,
+              "winPct": 76.52,
+              "edgePct": 5.68,
+              "flatMlRoiPct": 4.47,
+              "exactVigFreeP": 0.0067,
+              "fdrQ": 0.02335,
+              "recent2526EdgePct": 7.41
+            },
+            "deltaEdgePct": -0.04,
+            "deltaRoiPct": -0.04
+          },
+          {
+            "id": "G1_AFL_ALIGNED_R61A_HK",
+            "label": "AFL/W: TRIPLE + CORE+CONFIRM (ECHO=Draw) + Rule 61A/62 + Δλ_Hawkes",
+            "legacy": {
+              "n": 468,
+              "winPct": 75.21,
+              "edgePct": 4.23,
+              "flatMlRoiPct": 1.56,
+              "exactVigFreeP": 0.01665,
+              "fdrQ": 0.0222,
+              "recent2526EdgePct": 4.72
+            },
+            "exactTenths": {
+              "n": 467,
+              "winPct": 75.16,
+              "edgePct": 4.19,
+              "flatMlRoiPct": 1.52,
+              "exactVigFreeP": 0.01751,
+              "fdrQ": 0.02335,
+              "recent2526EdgePct": 4.65
+            },
+            "deltaEdgePct": -0.04,
+            "deltaRoiPct": -0.04
+          },
+          {
+            "id": "G1_AFL_TRIPLE_R61A_HK",
+            "label": "AFL/W: ★ TRIPLE_AGREE + Rule 61A/62 + Δλ_Hawkes",
+            "legacy": {
+              "n": 443,
+              "winPct": 75.62,
+              "edgePct": 4.65,
+              "flatMlRoiPct": 2.14,
+              "exactVigFreeP": 0.01109,
+              "fdrQ": 0.02218,
+              "recent2526EdgePct": 5.54
+            },
+            "exactTenths": {
+              "n": 442,
+              "winPct": 75.57,
+              "edgePct": 4.62,
+              "flatMlRoiPct": 2.11,
+              "exactVigFreeP": 0.01171,
+              "fdrQ": 0.02335,
+              "recent2526EdgePct": 5.46
+            },
+            "deltaEdgePct": -0.03,
+            "deltaRoiPct": -0.03
+          },
+          {
+            "id": "G1_AFL_HERITAGE_TRIPLE_HK",
+            "label": "AFL/W: ★ TRIPLE_AGREE + Indoor/Pre-2000 Heritage + Δλ_Hawkes",
+            "legacy": {
+              "n": 383,
+              "winPct": 74.93,
+              "edgePct": 3.65,
+              "flatMlRoiPct": 0.58,
+              "exactVigFreeP": 0.0493,
+              "fdrQ": 0.0493,
+              "recent2526EdgePct": 3.17
+            },
+            "exactTenths": {
+              "n": 382,
+              "winPct": 74.87,
+              "edgePct": 3.61,
+              "flatMlRoiPct": 0.53,
+              "exactVigFreeP": 0.05167,
+              "fdrQ": 0.05167,
+              "recent2526EdgePct": 3.07
+            },
+            "deltaEdgePct": -0.04,
+            "deltaRoiPct": -0.05
+          }
+        ]
+      },
+      "nflHoldoutComparison": {
+        "gameDiffs": {
+          "holdoutGames": 1347,
+          "scoreDiffs": 23,
+          "triplePickDiffs": 0,
+          "f8PickDiffs": 0
+        },
+        "protocols": [
+          {
+            "id": "G1_NFL_TRIPLE_DOGS_HK",
+            "label": "NFL: ★ TRIPLE_AGREE Contrarian Underdogs + Δλ_Hawkes",
+            "legacy": {
+              "n": 58,
+              "winPct": 41.38,
+              "edgePct": 1.92,
+              "flatMlRoiPct": 2.29,
+              "exactVigFreeP": 0.43087,
+              "fdrQ": 0.43087,
+              "recent2526EdgePct": 3.13
+            },
+            "exactTenths": {
+              "n": 58,
+              "winPct": 41.38,
+              "edgePct": 1.92,
+              "flatMlRoiPct": 2.29,
+              "exactVigFreeP": 0.43087,
+              "fdrQ": 0.43087,
+              "recent2526EdgePct": 3.13
+            },
+            "deltaEdgePct": 0,
+            "deltaRoiPct": 0
+          },
+          {
+            "id": "G1_NFL_ALIGNED_HK",
+            "label": "NFL: TRIPLE + CORE+CONFIRM (ECHO=Draw, Sun -1.5h) + Δλ_Hawkes",
+            "legacy": {
+              "n": 392,
+              "winPct": 69.64,
+              "edgePct": 3.35,
+              "flatMlRoiPct": 1.47,
+              "exactVigFreeP": 0.07736,
+              "fdrQ": 0.21073,
+              "recent2526EdgePct": 6
+            },
+            "exactTenths": {
+              "n": 392,
+              "winPct": 69.64,
+              "edgePct": 3.35,
+              "flatMlRoiPct": 1.47,
+              "exactVigFreeP": 0.07736,
+              "fdrQ": 0.21073,
+              "recent2526EdgePct": 6
+            },
+            "deltaEdgePct": 0,
+            "deltaRoiPct": 0
+          },
+          {
+            "id": "G1_NFL_TRIPLE_HK",
+            "label": "NFL: ★ TRIPLE_AGREE (Sun -1.5h) + Δλ_Hawkes",
+            "legacy": {
+              "n": 376,
+              "winPct": 68.88,
+              "edgePct": 2.59,
+              "flatMlRoiPct": 0.17,
+              "exactVigFreeP": 0.14432,
+              "fdrQ": 0.21073,
+              "recent2526EdgePct": 4.37
+            },
+            "exactTenths": {
+              "n": 376,
+              "winPct": 68.88,
+              "edgePct": 2.59,
+              "flatMlRoiPct": 0.17,
+              "exactVigFreeP": 0.14432,
+              "fdrQ": 0.21073,
+              "recent2526EdgePct": 4.37
+            },
+            "deltaEdgePct": 0,
+            "deltaRoiPct": 0
+          },
+          {
+            "id": "G1_NFL_ALIGNED_ELO_HK",
+            "label": "NFL: TRIPLE/CORE+CONFIRM + Rolling Elo Edge + Δλ_Hawkes",
+            "legacy": {
+              "n": 207,
+              "winPct": 65.7,
+              "edgePct": 3.47,
+              "flatMlRoiPct": 2.56,
+              "exactVigFreeP": 0.15805,
+              "fdrQ": 0.21073,
+              "recent2526EdgePct": 4.73
+            },
+            "exactTenths": {
+              "n": 207,
+              "winPct": 65.7,
+              "edgePct": 3.47,
+              "flatMlRoiPct": 2.56,
+              "exactVigFreeP": 0.15805,
+              "fdrQ": 0.21073,
+              "recent2526EdgePct": 4.73
+            },
+            "deltaEdgePct": 0,
+            "deltaRoiPct": 0
+          }
+        ]
+      },
+      "containerLayersVerified": {
+        "layers": [
+          "OBJECTIVE_EVENT",
+          "OBJECTIVE_MARKET",
+          "SUBJECTIVE_OPERATOR"
+        ],
+        "objectiveEventValid": true,
+        "objectiveMarketValid": true,
+        "subjectiveOperatorValid": true,
+        "subjectiveRejectsMissingXLast": true,
+        "subjectiveRejectionErrors": [
+          "SUBJECTIVE_OPERATOR track \"Operator Readiness Anchor\" must end with X_last=2026-12-15"
+        ]
+      },
+      "smallMsrfCautionVerified": {
+        "maxSmallMsrf": 45,
+        "firedSample": {
+          "favoredSide": "HOME",
+          "cautionActive": true,
+          "opposingSmallMsrfNumbers": [
+            21,
+            33
+          ],
+          "recommendedSizeMultiplier": 0.5,
+          "isHardVeto": false,
+          "tag": "OPPOSING_SMALL_MSRF_LIVE_WIRE_0_5X"
+        },
+        "quietSample": {
+          "favoredSide": "HOME",
+          "cautionActive": false,
+          "opposingSmallMsrfNumbers": [],
+          "recommendedSizeMultiplier": 1,
+          "isHardVeto": false,
+          "tag": null
+        },
+        "neverHardVeto": true
+      }
+    },
+    "gate2AflXlsxGap": {
+      "rootCause": "UPSTREAM_MIRROR_GENUINELY_TERMINATES_2023_09_30",
+      "aflLastRow": {
+        "rowNumber": 2,
+        "excelSerial": "45199",
+        "date": "2023-09-30",
+        "homeTeam": "Collingwood",
+        "awayTeam": "Brisbane",
+        "homeScore": "90",
+        "awayScore": "86",
+        "venue": "MCG"
+      },
+      "aflTotalDataRows": 2921,
+      "aflUnparsedDates": 0,
+      "nrlLastRow": {
+        "rowNumber": 3,
+        "excelSerial": "46299",
+        "date": "2026-10-04",
+        "homeTeam": "Sydney Roosters",
+        "awayTeam": "Newcastle Knights",
+        "homeScore": "19",
+        "awayScore": "18",
+        "venue": "Accor Stadium"
+      },
+      "nrlTotalDataRows": 3634
+    },
+    "gate3AntiPiggybackAndGlobalFdr": {
+      "mGlobal": 121,
+      "breakdown": {
+        "stage21": 40,
+        "stage22": 25,
+        "stage23": 56
+      },
+      "survivingQGlobalLt005Count": 15,
+      "survivingQGlobalLt010Count": 19,
+      "maxTrackFdrDrift": 0,
+      "gfzAntiPiggyback": {
+        "holdoutOnsets": 138,
+        "holdoutCalendarDays": 8018,
+        "frozenDiscoveryParams": {
+          "bartelsQ80": 1.129922,
+          "stackBartHydQ80": 0.55265,
+          "hydrogenQ70": 0.065934,
+          "bartelsMu": 0.62535,
+          "bartelsSd": 0.702427,
+          "hydrogenMu": 0.055177,
+          "hydrogenSd": 0.025907,
+          "hawkesMu": 1.878718,
+          "hawkesSd": 1.205784
+        },
+        "contingencyOnHoldoutOnsets": {
+          "bothArm1AndArm2": 19,
+          "exclusiveArm2OutsideArm1": 10,
+          "arm1Only": 4,
+          "neither": 105
+        },
+        "contingencyOnHoldoutDays": {
+          "arm1Days": 454,
+          "arm2Days": 737,
+          "bothDays": 357,
+          "exclusiveArm2OutsideArm1Days": 380,
+          "overlapJaccard": 0.4281,
+          "arm1ContainedInArm2Frac": 0.7863
+        },
+        "arm1PureBartels": {
+          "n": 138,
+          "observedHits": 23,
+          "observedRate": 0.16667,
+          "nullMeanRate": 0.11162,
+          "enrichmentRatio": 1.493,
+          "zScore": 2.167,
+          "pValue": 0.0242,
+          "trials": 5000,
+          "nullModel": "BARTELS_SEASON_PRESERVING_JITTER_27D"
+        },
+        "arm2StackBartelsHydrogen": {
+          "n": 138,
+          "observedHits": 29,
+          "observedRate": 0.21014,
+          "nullMeanRate": 0.14305,
+          "enrichmentRatio": 1.469,
+          "zScore": 2.378,
+          "pValue": 0.0146,
+          "trials": 5000,
+          "nullModel": "BARTELS_SEASON_PRESERVING_JITTER_27D"
+        },
+        "exclusiveOutsideBartelsTest": {
+          "n": 138,
+          "observedHits": 10,
+          "observedRate": 0.07246,
+          "nullMeanRate": 0.05559,
+          "enrichmentRatio": 1.303,
+          "zScore": 0.866,
+          "pValue": 0.24195,
+          "trials": 5000,
+          "nullModel": "BARTELS_SEASON_PRESERVING_JITTER_27D"
+        },
+        "conditionalOutsideBartelsTest": {
+          "n": 115,
+          "observedHits": 10,
+          "observedRate": 0.08696,
+          "nullMeanRate": 0.06367,
+          "enrichmentRatio": 1.366,
+          "pValue": 0.19756,
+          "trials": 5000
+        },
+        "conditionalInsideBartelsTest": {
+          "n": 23,
+          "observedHits": 19,
+          "observedRate": 0.82609,
+          "nullMeanRate": 0.8067,
+          "enrichmentRatio": 1.024,
+          "pValue": 0.53309,
+          "trials": 5000
+        },
+        "hydrogenStandaloneHoldout": {
+          "n": 138,
+          "observedHits": 48,
+          "observedRate": 0.34783,
+          "nullMeanRate": 0.31767,
+          "enrichmentRatio": 1.095,
+          "zScore": 0.767,
+          "pValue": 0.24255,
+          "trials": 5000,
+          "nullModel": "BARTELS_SEASON_PRESERVING_JITTER_27D"
+        },
+        "passesAntiPiggyback": false,
+        "forensicVerdict": "PIGGYBACK_SUBSUMED_BY_BARTELS"
+      },
+      "tableMathVerification": {
+        "poissonBinomialBrute14MaxErr": 5.551115123125783e-16,
+        "poissonBinomialVsBinomialMaxErr": 2.6569024758060777e-14,
+        "signFlip12ExactP": 0.00122,
+        "signFlip12Mc20kP": 0.0014,
+        "signFlip12AbsDiff": 0.00018,
+        "wilcoxon12WPlus": 75,
+        "wilcoxon12ExpectedWPlus": 75,
+        "wilcoxon12P": 0.00268,
+        "elasticNetBssMaxErr": 0.000004,
+        "elasticNetLlSkillMaxErr": 0.000001,
+        "binaryMarketPriorBssZero": true,
+        "multiclassMarketPriorBssZero": true,
+        "allMathChecksPassed": true
+      }
+    },
+    "gate5StatelessCloudRun": {
+      "seedPath": "server/oliv/ophis/data/csep532_live_seed.json",
+      "seedFileKb": 227.57,
+      "under350KbBudget": true,
+      "activeCells": 532,
+      "parityVsFull89kGrid": {
+        "cellsChecked": 532,
+        "tierMismatches": 0,
+        "maxEtasLogDiff": 0.00243,
+        "maxZbDiff": 0.00072,
+        "exactTierParity": true
+      },
+      "coldStartBench": {
+        "runs": 5,
+        "statelessNoCacheEnv": true,
+        "medianSeedLoadMs": 1.099,
+        "medianSeismicMs": 3.801,
+        "medianG2Ms": 0.034,
+        "medianTotalComputeMs": 4.933,
+        "maxTotalComputeMs": 9.704,
+        "under250MsBudget": true,
+        "liveG2TodayStatus": "QUIET",
+        "liveG2TodayScore": 0
+      }
+    }
+  },
+  "frozenDiscoveryDispersion": {
+    "sigmaMargin": {
+      "EURO5": {
+        "n": 0,
+        "mean": 0,
+        "sigma": 16.5
+      },
+      "NRL": {
+        "n": 1375,
+        "mean": 0.1109,
+        "sigma": 16.4367
+      },
+      "AFL": {
+        "n": 1197,
+        "mean": 1.1779,
+        "sigma": 34.2359
+      }
+    },
+    "sigmaTotals": {
+      "NFL": {
+        "n": 1889,
+        "mean": 0.1628,
+        "sigma": 13.3463
+      },
+      "EURO5": {
+        "n": 6806,
+        "mean": 0.2931,
+        "sigma": 1.6634
+      },
+      "AFL": {
+        "n": 1188,
+        "mean": -2.979,
+        "sigma": 27.057
+      },
+      "NRL": {
+        "n": 1375,
+        "mean": 0.2273,
+        "sigma": 12.2684
+      }
+    }
+  },
+  "elasticNetMasterModelsSummary": {
+    "NFL": {
+      "mode": "BINARY",
+      "verdict": "MARKET_PRIOR_DOMINANT",
+      "pureMarketWonCv": true,
+      "nonZeroCount": 0,
+      "holdoutN": 1343,
+      "brierSkillScore": 0,
+      "logLossSkill": 0
+    },
+    "AFL_AFLW": {
+      "mode": "BINARY",
+      "verdict": "QUARANTINED_NOISE",
+      "pureMarketWonCv": false,
+      "nonZeroCount": 1,
+      "holdoutN": 1670,
+      "brierSkillScore": -0.00053,
+      "logLossSkill": -0.00041
+    },
+    "EURO5": {
+      "mode": "MULTICLASS",
+      "verdict": "MARKET_PRIOR_DOMINANT",
+      "pureMarketWonCv": true,
+      "nonZeroCount": 0,
+      "holdoutN": 7787,
+      "brierSkillScore": 0,
+      "logLossSkill": 0
+    },
+    "NRL": {
+      "mode": "BINARY",
+      "verdict": "MARKET_PRIOR_DOMINANT",
+      "pureMarketWonCv": true,
+      "nonZeroCount": 0,
+      "holdoutN": 1050,
+      "brierSkillScore": 0,
+      "logLossSkill": 0
+    }
+  },
+  "globalFdrTop25HoldoutArms": [
+    {
+      "globalRank": 1,
+      "stage": "STAGE_2_2",
+      "track": "TRACK_2_SEISMIC_ETAS_LAIC",
+      "id": "EQ_BDROP_PLUS_ETAS",
+      "holdoutN": 321,
+      "pPrimary": 0.0002,
+      "qTrackReported": 0.00033,
+      "qGlobalM121": 0.00807,
+      "verdictPrior": "VERIFIED_CORE"
+    },
+    {
+      "globalRank": 2,
+      "stage": "STAGE_2_2",
+      "track": "TRACK_2_SEISMIC_ETAS_LAIC",
+      "id": "EQ_ETAS_HIGH_Q75",
+      "holdoutN": 321,
+      "pPrimary": 0.0002,
+      "qTrackReported": 0.00033,
+      "qGlobalM121": 0.00807,
+      "verdictPrior": "VERIFIED_CORE"
+    },
+    {
+      "globalRank": 3,
+      "stage": "STAGE_2_2",
+      "track": "TRACK_2_SEISMIC_ETAS_LAIC",
+      "id": "EQ_ETAS_BURST_Q75",
+      "holdoutN": 321,
+      "pPrimary": 0.0002,
+      "qTrackReported": 0.00033,
+      "qGlobalM121": 0.00807,
+      "verdictPrior": "VERIFIED_CORE"
+    },
+    {
+      "globalRank": 4,
+      "stage": "STAGE_2_2",
+      "track": "TRACK_2_SEISMIC_ETAS_LAIC",
+      "id": "EQ_BDROP_PLUS_BURST",
+      "holdoutN": 321,
+      "pPrimary": 0.0004,
+      "qTrackReported": 0.0005,
+      "qGlobalM121": 0.00968,
+      "verdictPrior": "VERIFIED_CORE"
+    },
+    {
+      "globalRank": 5,
+      "stage": "STAGE_2_3",
+      "track": "GAP3_TOTALS_EURO5",
+      "id": "G3_EURO5_LOW_PACE_UNDER",
+      "holdoutN": 2195,
+      "pPrimary": 0.0004,
+      "qTrackReported": 0.0016,
+      "qGlobalM121": 0.00968,
+      "verdictPrior": "EXPERIMENTAL_OPT_IN"
+    },
+    {
+      "globalRank": 6,
+      "stage": "STAGE_2_2",
+      "track": "TRACK_5_SPORTS_CLV",
+      "id": "CLV_POOLED_HAWKES_MOMENTUM_ELO",
+      "holdoutN": 6760,
+      "pPrimary": 0.0006,
+      "qTrackReported": 0.003,
+      "qGlobalM121": 0.01089,
+      "verdictPrior": "EXPERIMENTAL_OPT_IN"
+    },
+    {
+      "globalRank": 7,
+      "stage": "STAGE_2_3",
+      "track": "GAP3_TOTALS_AFL",
+      "id": "G3_AFL_INDOOR_PACE_OVER",
+      "holdoutN": 44,
+      "pPrimary": 0.00071,
+      "qTrackReported": 0.00284,
+      "qGlobalM121": 0.01089,
+      "verdictPrior": "VERIFIED_CORE"
+    },
+    {
+      "globalRank": 8,
+      "stage": "STAGE_2_3",
+      "track": "GAP3_TOTALS_NRL",
+      "id": "G3_NRL_HIGH_PACE_ENERGY_OVER",
+      "holdoutN": 304,
+      "pPrimary": 0.0008,
+      "qTrackReported": 0.0032,
+      "qGlobalM121": 0.01089,
+      "verdictPrior": "EXPERIMENTAL_OPT_IN"
+    },
+    {
+      "globalRank": 9,
+      "stage": "STAGE_2_3",
+      "track": "GAP2_CLV_NRL",
+      "id": "G2_NRL_HCAP_ALIGNED_HK",
+      "holdoutN": 122,
+      "pPrimary": 0.00081,
+      "qTrackReported": 0.00324,
+      "qGlobalM121": 0.01089,
+      "verdictPrior": "VERIFIED_CORE"
+    },
+    {
+      "globalRank": 10,
+      "stage": "STAGE_2_2",
+      "track": "TRACK_2_SEISMIC_ETAS_LAIC",
+      "id": "EQ_ASEQ_LAIC_CORE",
+      "holdoutN": 321,
+      "pPrimary": 0.0024,
+      "qTrackReported": 0.0024,
+      "qGlobalM121": 0.02904,
+      "verdictPrior": "VERIFIED_CORE"
+    },
+    {
+      "globalRank": 11,
+      "stage": "STAGE_2_3",
+      "track": "GAP3_TOTALS_AFL",
+      "id": "G3_AFL_LOW_PACE_UNDER",
+      "holdoutN": 87,
+      "pPrimary": 0.0032,
+      "qTrackReported": 0.0064,
+      "qGlobalM121": 0.0352,
+      "verdictPrior": "VERIFIED_CORE"
+    },
+    {
+      "globalRank": 12,
+      "stage": "STAGE_2_3",
+      "track": "GAP2_CLV_EURO5",
+      "id": "G2_EURO5_ML_HAWKES_ELO_EV2",
+      "holdoutN": 6315,
+      "pPrimary": 0.00428,
+      "qTrackReported": 0.01712,
+      "qGlobalM121": 0.03803,
+      "verdictPrior": "QUARANTINED_NOISE"
+    },
+    {
+      "globalRank": 13,
+      "stage": "STAGE_2_3",
+      "track": "GAP2_CLV_NRL",
+      "id": "G2_NRL_HCAP_STRAIN_ELO",
+      "holdoutN": 57,
+      "pPrimary": 0.0044,
+      "qTrackReported": 0.00587,
+      "qGlobalM121": 0.03803,
+      "verdictPrior": "VERIFIED_CORE"
+    },
+    {
+      "globalRank": 14,
+      "stage": "STAGE_2_3",
+      "track": "GAP2_CLV_NRL",
+      "id": "G2_NRL_ML_STRAIN_ELO",
+      "holdoutN": 58,
+      "pPrimary": 0.0044,
+      "qTrackReported": 0.00587,
+      "qGlobalM121": 0.03803,
+      "verdictPrior": "VERIFIED_CORE"
+    },
+    {
+      "globalRank": 15,
+      "stage": "STAGE_2_2",
+      "track": "TRACK_5_SPORTS_CLV",
+      "id": "CLV_NRL_STRAIN_R58",
+      "holdoutN": 84,
+      "pPrimary": 0.0052,
+      "qTrackReported": 0.013,
+      "qGlobalM121": 0.04195,
+      "verdictPrior": "VERIFIED_CORE"
+    },
+    {
+      "globalRank": 16,
+      "stage": "STAGE_2_3",
+      "track": "GAP1_AFL_AFLW",
+      "id": "G1_AFL_TRIPLE_F8_R61A_HK",
+      "holdoutN": 345,
+      "pPrimary": 0.0067,
+      "qTrackReported": 0.0268,
+      "qGlobalM121": 0.05067,
+      "verdictPrior": "VERIFIED_CORE"
+    },
+    {
+      "globalRank": 17,
+      "stage": "STAGE_2_3",
+      "track": "GAP3_TOTALS_EURO5",
+      "id": "G3_EURO5_HIGH_PACE_ENERGY_OVER",
+      "holdoutN": 942,
+      "pPrimary": 0.0082,
+      "qTrackReported": 0.0164,
+      "qGlobalM121": 0.05836,
+      "verdictPrior": "QUARANTINED_NOISE"
+    },
+    {
+      "globalRank": 18,
+      "stage": "STAGE_2_3",
+      "track": "GAP1_AFL_AFLW",
+      "id": "G1_AFL_TRIPLE_R61A_HK",
+      "holdoutN": 443,
+      "pPrimary": 0.01457,
+      "qTrackReported": 0.02851,
+      "qGlobalM121": 0.09298,
+      "verdictPrior": "VERIFIED_CORE"
+    },
+    {
+      "globalRank": 19,
+      "stage": "STAGE_2_3",
+      "track": "GAP4_SPACE_WEATHER_G2",
+      "id": "G4_G2_STACK_BARTELS_HYDROGEN",
+      "holdoutN": 138,
+      "pPrimary": 0.0146,
+      "qTrackReported": 0.0484,
+      "qGlobalM121": 0.09298,
+      "verdictPrior": "VERIFIED_CORE"
+    },
+    {
+      "globalRank": 20,
+      "stage": "STAGE_2_3",
+      "track": "GAP3_TOTALS_EURO5",
+      "id": "G3_EURO5_HIGH_PACE_ONLY_OVER",
+      "holdoutN": 2412,
+      "pPrimary": 0.02115,
+      "qTrackReported": 0.0282,
+      "qGlobalM121": 0.12319,
+      "verdictPrior": "QUARANTINED_NOISE"
+    },
+    {
+      "globalRank": 21,
+      "stage": "STAGE_2_3",
+      "track": "GAP1_AFL_AFLW",
+      "id": "G1_AFL_ALIGNED_R61A_HK",
+      "holdoutN": 468,
+      "pPrimary": 0.02138,
+      "qTrackReported": 0.02851,
+      "qGlobalM121": 0.12319,
+      "verdictPrior": "VERIFIED_CORE"
+    },
+    {
+      "globalRank": 22,
+      "stage": "STAGE_2_3",
+      "track": "GAP4_SPACE_WEATHER_G2",
+      "id": "G4_G2_BARTELS_27D_Q80",
+      "holdoutN": 138,
+      "pPrimary": 0.0242,
+      "qTrackReported": 0.0484,
+      "qGlobalM121": 0.1331,
+      "verdictPrior": "VERIFIED_CORE"
+    },
+    {
+      "globalRank": 23,
+      "stage": "STAGE_2_3",
+      "track": "GAP3_TOTALS_NRL",
+      "id": "G3_NRL_HIGH_PACE_ONLY_OVER",
+      "holdoutN": 658,
+      "pPrimary": 0.02559,
+      "qTrackReported": 0.05118,
+      "qGlobalM121": 0.13463,
+      "verdictPrior": "EXPERIMENTAL_OPT_IN"
+    },
+    {
+      "globalRank": 24,
+      "stage": "STAGE_2_1",
+      "track": "CORPUS_7_GFZ_ASEQ",
+      "id": "GFZ_STORM_MSRF_HYDROGEN_SPACING_ANGLE",
+      "holdoutN": 579,
+      "pPrimary": 0.02719,
+      "qTrackReported": 0.13595,
+      "qGlobalM121": 0.13708,
+      "verdictPrior": "EXPERIMENTAL_OPT_IN"
+    },
+    {
+      "globalRank": 25,
+      "stage": "STAGE_2_1",
+      "track": "CORPUS_4_AFL_AFLW",
+      "id": "AFL_TRIPLE_RULE61A",
+      "holdoutN": 540,
+      "pPrimary": 0.02953,
+      "qTrackReported": 0.06417,
+      "qGlobalM121": 0.14293,
+      "verdictPrior": "EXPERIMENTAL_OPT_IN"
+    }
+  ]
+}

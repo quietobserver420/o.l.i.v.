@@ -412,7 +412,7 @@ function createStaticDistHandler({
         res.setHeader('Content-Encoding', 'br');
         res.statusCode = 200;
         const stream = createBrotliCompress({
-          params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 },
+          params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 1 },
         });
         stream.pipe(res);
         stream.end(bodyBuffer);
@@ -421,7 +421,7 @@ function createStaticDistHandler({
       if (encoding === 'gzip') {
         res.setHeader('Content-Encoding', 'gzip');
         res.statusCode = 200;
-        const stream = createGzip({ level: 6 });
+        const stream = createGzip({ level: 1 });
         stream.pipe(res);
         stream.end(bodyBuffer);
         return;
@@ -460,9 +460,9 @@ function createStaticDistHandler({
       const compressor =
         encoding === 'br'
           ? createBrotliCompress({
-              params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 4 },
+              params: { [zlibConstants.BROTLI_PARAM_QUALITY]: 1 },
             })
-          : createGzip({ level: 6 });
+          : createGzip({ level: 1 });
       createReadStream(filePath).pipe(compressor).pipe(res);
       return;
     }

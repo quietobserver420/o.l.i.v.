@@ -25,6 +25,10 @@ import {
 } from '../../src/oliv/viteOlivPlugin.mjs';
 import { createCelestrakBridgeMiddleware } from './celestrakBridge.mjs';
 import {
+  createChronosChatEnrichmentMiddleware,
+  createChronosRoutesMiddleware,
+} from './chronosRoutes.mjs';
+import {
   createUpstashStaleFeedMiddleware,
   createUsgsEarthquakesMiddleware,
 } from './feedCacheHardening.mjs';
@@ -57,7 +61,8 @@ const OLIV_MANIFEST_JSON = `${JSON.stringify(OLIV_MANIFEST, null, 2)}\n`;
  * Vite plugin installing O.L.I.V. resilient proxies, hardened CelesTrak GP +
  * SATCAT + warm bridge, Upstash 72h stale-on-error keyless feed caching,
  * keyless Open Waters AIS vessels, OpenAQ viewport-priority + Upstash cache,
- * TomTom env sanitizer, Gemini HUD summary fallback, service worker, runtime
+ * TomTom env sanitizer, Gemini HUD summary fallback, Stage 3.0 Chronos & Ophis
+ * authenticated API + zero-touch Chat grounding, service worker, runtime
  * config, and capability endpoints ahead of upstream provider defaults (while
  * still running AFTER `api-response-headers` and `host-check`).
  */
@@ -107,6 +112,12 @@ export function olivServerPlugin(options = {}) {
     env,
     ...fetchOpt,
   });
+  const chronosRoutes = createChronosRoutesMiddleware({
+    env,
+    ...fetchOpt,
+    ...cacheOpt,
+  });
+  const chronosChatEnrichment = createChronosChatEnrichmentMiddleware();
   const capabilities = createOlivCapabilitiesHandler({ env });
   const runtimeConfig = createOlivRuntimeConfigHandler({ env });
   const serviceWorker = createOlivServiceWorkerMiddleware();
@@ -135,12 +146,14 @@ export function olivServerPlugin(options = {}) {
       });
     }
     server.middlewares.use(staleFeedCache);
+    server.middlewares.use('/api/oliv/chronos', chronosRoutes);
     server.middlewares.use('/api/oliv/capabilities', capabilities);
     server.middlewares.use('/api/oliv/runtime-config', runtimeConfig);
     server.middlewares.use('/api/oliv/celestrak-warm', celestrak.warmHandler);
     server.middlewares.use('/api/oliv/usgs-earthquakes', usgsEarthquakes);
     server.middlewares.use('/api/celestrak', celestrak.gpHandler);
     server.middlewares.use('/api/celestrak-satcat', celestrak.satcatHandler);
+    server.middlewares.use('/api/gemini/chat', chronosChatEnrichment);
     server.middlewares.use('/api/gemini/hud-summary', geminiHudSummary);
     server.middlewares.use('/api/openai/hud-summary', openAiHudFallback);
     server.middlewares.use('/api/vessels', vessels);

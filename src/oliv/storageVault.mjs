@@ -154,7 +154,19 @@ function openIndexedDb(idbFactory, dbName, version) {
         }
       }
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      const db = request.result;
+      if (db && typeof db === 'object') {
+        db.onversionchange = () => {
+          try {
+            db.close?.();
+          } catch {
+            /* ignore close errors */
+          }
+        };
+      }
+      resolve(db);
+    };
     request.onerror = () =>
       reject(request.error || new Error('IndexedDB open failed'));
     request.onblocked = () =>
@@ -416,6 +428,44 @@ export function createSovereignVault({
         dbPromise = null;
       }
       fallback.close();
+    },
+
+    async deleteDatabase({ timeoutMs = 2000 } = {}) {
+      await api.close();
+      for (const storeName of OLIV_VAULT_STORES) {
+        await fallback.clear(storeName);
+      }
+      if (!idbFactory || typeof idbFactory.deleteDatabase !== 'function') {
+        return { deleted: true, driver: fallback.driver };
+      }
+      return new Promise((resolve) => {
+        let settled = false;
+        const finish = (status) => {
+          if (settled) return;
+          settled = true;
+          resolve({ deleted: status !== 'error', status, driver: 'indexedDB' });
+        };
+        const timer =
+          typeof setTimeout === 'function'
+            ? setTimeout(() => finish('timeout'), timeoutMs)
+            : null;
+        const done = (status) => {
+          if (timer !== null && typeof clearTimeout === 'function') {
+            clearTimeout(timer);
+          }
+          finish(status);
+        };
+        try {
+          const req = idbFactory.deleteDatabase(dbName);
+          req.onsuccess = () => done('success');
+          req.onerror = () => done('error');
+          req.onblocked = () => {
+            void api.close().catch(() => {});
+          };
+        } catch {
+          done('error');
+        }
+      });
     },
   };
 

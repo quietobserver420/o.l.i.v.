@@ -28,6 +28,7 @@ import {
   buildOlivCapabilities,
   sanitizeGeminiApiKey,
 } from './runtimeKeyBridge.mjs';
+import { evaluateRegime2GeophysicsSpace } from './ophis/situationMathRouter.mjs';
 import { sanitizeEnvSecret } from './upstashCache.mjs';
 
 const HUD_SUMMARY_TIMEOUT_MS = 10_000;
@@ -67,6 +68,21 @@ function sendJson(res, statusCode, payload) {
   res.setHeader('Content-Type', 'application/json; charset=utf-8');
   res.setHeader('Cache-Control', 'no-store');
   res.end(JSON.stringify(payload));
+}
+
+async function buildChronosHudGroundingSnippet() {
+  try {
+    const radar = await evaluateRegime2GeophysicsSpace({
+      fetchLive: false,
+      topAlertLimit: 3,
+    });
+    const c = radar.seismic?.counts;
+    const g2 = radar.spaceWeatherG2?.today;
+    if (!c || !g2) return '';
+    return `\n[CHRONOS_TELEMETRY] CSEP-532 CRIT=${c.CRITICAL_LAIC} WARN=${c.WARNING} WATCH=${c.WATCH}; G2_BARTELS=${g2.status}`;
+  } catch {
+    return '';
+  }
 }
 
 /**
@@ -122,6 +138,7 @@ export function createGeminiHudSummaryHandler({
     try {
       const body = await readRequestBody(req, 64 * 1024);
       const context = JSON.parse(body || '{}');
+      const chronosSuffix = await buildChronosHudGroundingSnippet();
       const deadline = AbortSignal.timeout(timeoutMs);
       const endpoint = `https://generativelanguage.googleapis.com/v1beta/models/${model}:generateContent`;
       const response = await fetchImpl(endpoint, {
@@ -139,7 +156,7 @@ export function createGeminiHudSummaryHandler({
           contents: [
             {
               role: 'user',
-              parts: [{ text: hudSummaryInput(context) }],
+              parts: [{ text: `${hudSummaryInput(context)}${chronosSuffix}` }],
             },
           ],
           generationConfig: {
