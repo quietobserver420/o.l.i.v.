@@ -23,6 +23,7 @@ import {
   MILLIS_PER_DAY,
   OPERATION_PROFILES,
   SCORING_SYSTEMS,
+  VORTEX_TOLERANCE_MODES,
   evaluateV12LunarAndEclipseWindow,
   runOphisProjection,
   toUtcDayNumber,
@@ -137,23 +138,40 @@ function scoreTrackStage23(
   dates,
   targetDay,
   profile = OPERATION_PROFILES.ORIGINAL_CORE_14_NO_HEP,
+  vortexToleranceMode = VORTEX_TOLERANCE_MODES.V12_LEGACY_IEEE754,
 ) {
   if (dates.length < 2) {
-    return { score: 0, f8Score: 0, msrfHits: 0, hasApex: false };
+    return {
+      score: 0,
+      f8Score: 0,
+      msrfHits: 0,
+      hasApex: false,
+      smallMsrfNumbers: [],
+    };
   }
   const res = runOphisProjection({
     dates,
     profile,
     scoringSystem: SCORING_SYSTEMS.GTE_V8,
     targetDayNumbers: new Set([targetDay]),
+    vortexToleranceMode,
   });
   const z = res.processed[0] || null;
-  if (!z) return { score: 0, f8Score: 0, msrfHits: 0, hasApex: false };
+  if (!z) {
+    return {
+      score: 0,
+      f8Score: 0,
+      msrfHits: 0,
+      hasApex: false,
+      smallMsrfNumbers: [],
+    };
+  }
   return {
     score: z.score,
     f8Score: z.msrfHits > 0 ? z.score : 0,
     msrfHits: z.msrfHits,
     hasApex: Boolean(z.hasTierVIIApex),
+    smallMsrfNumbers: z.smallMsrfNumbers || [],
   };
 }
 
@@ -169,6 +187,7 @@ function computeUnifiedThreeEngine({
   awayLosses,
   targetDay,
   profile = OPERATION_PROFILES.ORIGINAL_CORE_14_NO_HEP,
+  vortexToleranceMode = VORTEX_TOLERANCE_MODES.V12_LEGACY_IEEE754,
   homeBonus = 0,
   awayBonus = 0,
   netMultiplier = 1.0,
@@ -180,10 +199,10 @@ function computeUnifiedThreeEngine({
   const aW = sliceLastN(awayWins, targetDay, 12);
   const aL = sliceLastN(awayLosses, targetDay, 12);
 
-  const sHW = scoreTrackStage23(hW, targetDay, profile);
-  const sHL = scoreTrackStage23(hL, targetDay, profile);
-  const sAW = scoreTrackStage23(aW, targetDay, profile);
-  const sAL = scoreTrackStage23(aL, targetDay, profile);
+  const sHW = scoreTrackStage23(hW, targetDay, profile, vortexToleranceMode);
+  const sHL = scoreTrackStage23(hL, targetDay, profile, vortexToleranceMode);
+  const sAW = scoreTrackStage23(aW, targetDay, profile, vortexToleranceMode);
+  const sAL = scoreTrackStage23(aL, targetDay, profile, vortexToleranceMode);
 
   const rawCore = evaluateDualTrackMatrix({
     homeVPlus: sHW.score,
@@ -561,6 +580,43 @@ export function loadSoccerTotalsMap() {
  * Totals (`Total Score Open/Close` & `Total Score Over/Under Open/Close`) fields
  * enforcing Strict Non-Imputation on every pair!
  */
+function parseAusXlsxDateSafe(raw) {
+  if (raw === null || raw === undefined) return null;
+  const serial = excelSerialToIsoDate(raw);
+  if (serial) return serial;
+  const s = String(raw).trim();
+  if (!s) return null;
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(s);
+  if (iso) {
+    return `${iso[1]}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`;
+  }
+  const dmy = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s);
+  if (dmy) {
+    return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+  }
+  const monMap = {
+    jan: '01',
+    feb: '02',
+    mar: '03',
+    apr: '04',
+    may: '05',
+    jun: '06',
+    jul: '07',
+    aug: '08',
+    sep: '09',
+    oct: '10',
+    nov: '11',
+    dec: '12',
+  };
+  const dMonY = /^(\d{1,2})[-\s]([A-Za-z]{3})[-\s](\d{2,4})$/.exec(s);
+  if (dMonY && monMap[dMonY[2].toLowerCase()]) {
+    const yr =
+      dMonY[3].length === 2 ? `20${dMonY[3]}` : dMonY[3].padStart(4, '0');
+    return `${yr}-${monMap[dMonY[2].toLowerCase()]}-${dMonY[1].padStart(2, '0')}`;
+  }
+  return null;
+}
+
 export function loadAusXlsxFullMarkets(league) {
   const rel = league === 'AFL' ? 'afl/afl.xlsx' : 'nrl/nrl.xlsx';
   const p22 = path.join(STAGE22_CACHE_DIR, rel);
@@ -569,26 +625,39 @@ export function loadAusXlsxFullMarkets(league) {
   if (!filePath) return { league, games: [] };
 
   const wb = readXlsxFile(filePath);
-  const sheetName = wb.sheets.Data ? 'Data' : Object.keys(wb.sheets)[0];
-  const rows = wb.sheets[sheetName] || [];
-
-  let headerRowNumber = null;
-  let col = null;
-  for (let i = 0; i < Math.min(5, rows.length); i += 1) {
-    const m = {};
-    for (const [k, cell] of Object.entries(rows[i].cells)) {
-      const lbl = String(cell?.value ?? '')
-        .trim()
-        .toLowerCase();
-      if (lbl) m[lbl] = k;
+  const findHeader = (sheetRows) => {
+    for (let i = 0; i < Math.min(10, sheetRows.length); i += 1) {
+      const m = {};
+      for (const [k, cell] of Object.entries(sheetRows[i].cells)) {
+        const lbl = String(cell?.value ?? '')
+          .trim()
+          .toLowerCase();
+        if (lbl) m[lbl] = k;
+      }
+      if (m.date && m['home team'] && m['away team']) {
+        return { headerRowNumber: sheetRows[i].rowNumber, col: m };
+      }
     }
-    if (m.date && m['home team'] && m['away team']) {
-      headerRowNumber = rows[i].rowNumber;
-      col = m;
-      break;
+    return null;
+  };
+
+  let sheetName = wb.sheets.Data ? 'Data' : Object.keys(wb.sheets)[0];
+  let rows = wb.sheets[sheetName] || [];
+  let hdr = findHeader(rows);
+  if (!hdr) {
+    for (const candidate of wb.sheetNames || Object.keys(wb.sheets)) {
+      const candRows = wb.sheets[candidate] || [];
+      const found = findHeader(candRows);
+      if (found) {
+        sheetName = candidate;
+        rows = candRows;
+        hdr = found;
+        break;
+      }
     }
   }
-  if (!col) return { league, games: [] };
+  if (!hdr) return { league, games: [] };
+  const { headerRowNumber, col } = hdr;
 
   const gv = (cells, name) => (col[name] ? cells[col[name]]?.value : undefined);
   const getOdds = (cells, name) => {
@@ -628,7 +697,7 @@ export function loadAusXlsxFullMarkets(league) {
   for (const row of rows) {
     if (row.rowNumber <= headerRowNumber) continue;
     const c = row.cells;
-    const date = excelSerialToIsoDate(gv(c, 'date'));
+    const date = parseAusXlsxDateSafe(gv(c, 'date'));
     if (!date) continue;
     const year = Number.parseInt(date.slice(0, 4), 10);
     if (year < 2013) continue;
@@ -862,17 +931,22 @@ export function loadAusXlsxFullMarkets(league) {
  * ============================================================================ */
 
 export function extractStage23WeeklySportsRows({
-  nflCorpus,
-  aflCorpus,
-  soccerCorpus,
-  nrlCorpus,
+  nflCorpus = null,
+  aflCorpus = null,
+  soccerCorpus = null,
+  nrlCorpus = null,
+  vortexToleranceMode = VORTEX_TOLERANCE_MODES.V12_LEGACY_IEEE754,
 }) {
-  const nflMeta = loadNflverseTotalsWeatherMap();
-  const soccerTotals = loadSoccerTotalsMap();
+  const nflMeta = nflCorpus
+    ? loadNflverseTotalsWeatherMap()
+    : { map: new Map(), totalRows: 0, domeImputed: 0, defaultJuiceCount: 0 };
+  const soccerTotals = soccerCorpus
+    ? loadSoccerTotalsMap()
+    : { map: new Map(), binaryCount: 0, pairedClvCount: 0 };
 
   // --- 1. NFL (2015–2026) ---
   const nflRows = [];
-  {
+  if (nflCorpus) {
     const wins = new Map();
     const losses = new Map();
     const elo = new RollingEloTracker({
@@ -919,6 +993,7 @@ export function extractStage23WeeklySportsRows({
           awayWins: aW,
           awayLosses: aL,
           targetDay,
+          vortexToleranceMode,
         });
         const isIndoor = meta ? meta.isIndoor : Boolean(g.venue.indoor);
         const isHeritage = !g.venue.post2000;
@@ -1036,7 +1111,7 @@ export function extractStage23WeeklySportsRows({
 
   // --- 2. AFL + AFLW (2016–2026) ---
   let aflRows = [];
-  {
+  if (aflCorpus) {
     const wins = new Map();
     const losses = new Map();
     const eloAfl = new RollingEloTracker({
@@ -1085,6 +1160,7 @@ export function extractStage23WeeklySportsRows({
           awayWins: aW,
           awayLosses: aL,
           targetDay,
+          vortexToleranceMode,
           netMultiplier: g.venue.post2000 ? 0.55 : 1.0,
         });
         const isIndoorOrHeritage = Boolean(g.venue.indoor || !g.venue.post2000);
@@ -1191,7 +1267,7 @@ export function extractStage23WeeklySportsRows({
 
   // --- 3. EURO-5 SOCCER (2018–2026) ---
   const soccerRows = [];
-  {
+  if (soccerCorpus) {
     const wins = new Map();
     const losses = new Map();
     const leagueDraws = new Map();
@@ -1238,6 +1314,7 @@ export function extractStage23WeeklySportsRows({
           awayWins: aW,
           awayLosses: aL,
           targetDay,
+          vortexToleranceMode,
         });
         const fourLeg = evaluateFourLegModel({
           targetDate: targetDay,
@@ -1360,7 +1437,7 @@ export function extractStage23WeeklySportsRows({
 
   // --- 4. NRL (2015–2026) ---
   const nrlRows = [];
-  {
+  if (nrlCorpus) {
     const wins = new Map();
     const losses = new Map();
     const elo = new RollingEloTracker({
@@ -1399,6 +1476,7 @@ export function extractStage23WeeklySportsRows({
           awayWins: aW,
           awayLosses: aL,
           targetDay,
+          vortexToleranceMode,
           homeBonus: homeRestPen,
           awayBonus: awayRestPen,
           netMultiplier: g.isPost1900Marshland ? 0.65 : 1.0,

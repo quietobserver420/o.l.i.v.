@@ -490,8 +490,45 @@ export async function loadSoccerOpenCloseCorpus({
  * 3. AFL & NRL PAIRED OPENING vs CLOSING ODDS (`afl.xlsx` & `nrl.xlsx`)
  * ============================================================================ */
 
+function parseAusXlsxDate(raw) {
+  if (raw === null || raw === undefined) return null;
+  const serial = excelSerialToIsoDate(raw);
+  if (serial) return serial;
+  const s = String(raw).trim();
+  if (!s) return null;
+  const iso = /^(\d{4})-(\d{1,2})-(\d{1,2})/.exec(s);
+  if (iso) {
+    return `${iso[1]}-${iso[2].padStart(2, '0')}-${iso[3].padStart(2, '0')}`;
+  }
+  const dmy = /^(\d{1,2})\/(\d{1,2})\/(\d{4})$/.exec(s);
+  if (dmy) {
+    return `${dmy[3]}-${dmy[2].padStart(2, '0')}-${dmy[1].padStart(2, '0')}`;
+  }
+  const monMap = {
+    jan: '01',
+    feb: '02',
+    mar: '03',
+    apr: '04',
+    may: '05',
+    jun: '06',
+    jul: '07',
+    aug: '08',
+    sep: '09',
+    oct: '10',
+    nov: '11',
+    dec: '12',
+  };
+  const dMonY = /^(\d{1,2})[-\s]([A-Za-z]{3})[-\s](\d{2,4})$/.exec(s);
+  if (dMonY && monMap[dMonY[2].toLowerCase()]) {
+    const yr =
+      dMonY[3].length === 2 ? `20${dMonY[3]}` : dMonY[3].padStart(4, '0');
+    return `${yr}-${monMap[dMonY[2].toLowerCase()]}-${dMonY[1].padStart(2, '0')}`;
+  }
+  return null;
+}
+
 function findHeaderRowAndCols(rows) {
-  for (let i = 0; i < Math.min(5, rows.length); i += 1) {
+  for (let i = 0; i < Math.min(10, rows.length); i += 1) {
     const entries = Object.entries(rows[i].cells);
     const colByHeader = {};
     for (const [col, cell] of entries) {
@@ -509,6 +546,15 @@ function findHeaderRowAndCols(rows) {
     }
   }
   return null;
+}
+
+function selectAusDataSheet(wb) {
+  if (wb.sheets.Data) return 'Data';
+  for (const name of wb.sheetNames || Object.keys(wb.sheets)) {
+    const rows = wb.sheets[name] || [];
+    if (findHeaderRowAndCols(rows)) return name;
+  }
+  return Object.keys(wb.sheets)[0];
 }
 
 function isOptusBurswoodVenue(venue) {
@@ -546,7 +592,7 @@ export async function loadAflOpenCloseCorpus({ allowLiveFetch = true } = {}) {
   const games = [];
   if (res.path && fs.existsSync(res.path)) {
     const wb = readXlsxFile(res.path);
-    const sheetName = wb.sheets.Data ? 'Data' : Object.keys(wb.sheets)[0];
+    const sheetName = selectAusDataSheet(wb);
     const rows = wb.sheets[sheetName] || [];
     const hdr = findHeaderRowAndCols(rows);
     if (hdr) {
@@ -563,7 +609,7 @@ export async function loadAflOpenCloseCorpus({ allowLiveFetch = true } = {}) {
       for (const row of rows) {
         if (row.rowNumber <= headerRowNumber) continue;
         const c = row.cells;
-        const date = excelSerialToIsoDate(getVal(c, 'date'));
+        const date = parseAusXlsxDate(getVal(c, 'date'));
         if (!date) continue;
         const year = Number.parseInt(date.slice(0, 4), 10);
         if (year < 2013) continue;

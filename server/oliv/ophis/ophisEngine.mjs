@@ -52,12 +52,38 @@ export const PROTOCOL_PRIME = Object.freeze({
   SUBJECTIVE: 'SUBJECTIVE',
 });
 
+export const VORTEX_TOLERANCE_MODES = Object.freeze({
+  V12_LEGACY_IEEE754: 'V12_LEGACY_IEEE754',
+  EXACT_INTEGER_TENTHS: 'EXACT_INTEGER_TENTHS',
+});
+
+export const OPH_CONTAINER_LAYERS = Object.freeze({
+  OBJECTIVE_EVENT: 'OBJECTIVE_EVENT',
+  OBJECTIVE_MARKET: 'OBJECTIVE_MARKET',
+  SUBJECTIVE_OPERATOR: 'SUBJECTIVE_OPERATOR',
+});
+
+export const SMALL_MSRF_LIVE_WIRE_MAX = 45;
+
 export const DIURNAL_CUTOFF_MODES = Object.freeze({
   CIVIL_MIDNIGHT: 'CIVIL_MIDNIGHT',
   MINUS_3H: 'MINUS_3H',
   MINUS_1_5H: 'MINUS_1_5H',
   TRUE_SUNSET: 'TRUE_SUNSET',
 });
+
+/**
+ * Exact genuine v12 `roundNumberToPrecision` (`ophis_utils.js:999`):
+ * `Math.round((value + Number.EPSILON) * 10^precision) / 10^precision`.
+ *
+ * @param {number} value
+ * @param {number} precision
+ * @returns {number}
+ */
+export function roundNumberToPrecision(value, precision) {
+  const factor = 10 ** precision;
+  return Math.round((value + Number.EPSILON) * factor) / factor;
+}
 
 export const STANDARD_6_EVENT_NAMES = Object.freeze([
   'All Wins',
@@ -220,9 +246,28 @@ export function ophFlip(value) {
 }
 
 /**
- * Genuine v12 MSRF lookup (`getMsrfMatch`) wrapper.
+ * Genuine v12 MSRF lookup (`getMsrfMatch`) wrapper supporting dual Vortex
+ * tolerance modes without mutating `vendor/` files:
+ *   - `V12_LEGACY_IEEE754` (default): exact genuine `ophis_utils.js:309`
+ *     `Math.abs(v - r) <= 0.1` (`9/24` ±0.1 neighbors pass; `15/24` fail due to
+ *     IEEE-754 binary float drift such as `|21.7 - 21.8| = 0.10000000000000142`).
+ *   - `EXACT_INTEGER_TENTHS`: exact integer-tenths arithmetic
+ *     `Math.abs(Math.round(v * 10) - Math.round(r * 10)) <= 1`, recovering all
+ *     `24/24` true `±0.1` Vortex boundaries.
+ *
+ * @param {number} axialRotationCount
+ * @param {{ vortexToleranceMode?: string }} [options]
  */
-export function matchV12Msrf(axialRotationCount) {
+export function matchV12Msrf(
+  axialRotationCount,
+  { vortexToleranceMode = VORTEX_TOLERANCE_MODES.V12_LEGACY_IEEE754 } = {},
+) {
+  if (vortexToleranceMode === VORTEX_TOLERANCE_MODES.EXACT_INTEGER_TENTHS) {
+    return getFastMsrfMatch(
+      axialRotationCount,
+      VORTEX_TOLERANCE_MODES.EXACT_INTEGER_TENTHS,
+    );
+  }
   const m = getOphisV12Context().getMsrfMatch(axialRotationCount);
   if (!m) return null;
   return {
@@ -230,6 +275,113 @@ export function matchV12Msrf(axialRotationCount) {
     points: m.points,
     category: m.readable_name,
     multiplier: m.readable_name === 'Normal' ? 1.5 : 2.0,
+  };
+}
+
+/**
+ * Audit all 24 `±0.1` neighbors of the 12 genuine Ophis v12 Vortex numbers,
+ * contrasting `V12_LEGACY_IEEE754` (`Math.abs(v - r) <= 0.1`) against
+ * `EXACT_INTEGER_TENTHS` (`Math.abs(Math.round(v * 10) - Math.round(r * 10)) <= 1`).
+ */
+export function auditVortexIeee754Neighbors() {
+  const ctx = getOphisV12Context();
+  const vortexNumbers = [...ctx.MSRF_FILTER__VORTEX];
+  const rows = [];
+  let legacyMatched = 0;
+  let legacyFailed = 0;
+  let exactMatched = 0;
+
+  for (const v of vortexNumbers) {
+    for (const delta of [-0.1, 0.1]) {
+      const neighbor = Math.round((v + delta) * 10) / 10;
+      const absDiff = Math.abs(v - neighbor);
+      const legacyRes = matchV12Msrf(neighbor, {
+        vortexToleranceMode: VORTEX_TOLERANCE_MODES.V12_LEGACY_IEEE754,
+      });
+      const exactRes = matchV12Msrf(neighbor, {
+        vortexToleranceMode: VORTEX_TOLERANCE_MODES.EXACT_INTEGER_TENTHS,
+      });
+      const legacyIsVortex = Boolean(
+        legacyRes &&
+        legacyRes.category === 'Vortex' &&
+        legacyRes.msrfNumber === v,
+      );
+      const exactIsVortex = Boolean(
+        exactRes && exactRes.category === 'Vortex' && exactRes.msrfNumber === v,
+      );
+      if (legacyIsVortex) legacyMatched += 1;
+      else legacyFailed += 1;
+      if (exactIsVortex) exactMatched += 1;
+
+      rows.push({
+        vortex: v,
+        delta,
+        neighbor,
+        absDiff,
+        legacyIsVortex,
+        exactIsVortex,
+        legacyOutcome: legacyRes
+          ? `${legacyRes.category}:${legacyRes.msrfNumber}`
+          : null,
+        exactOutcome: exactRes
+          ? `${exactRes.category}:${exactRes.msrfNumber}`
+          : null,
+      });
+    }
+  }
+
+  return {
+    vortexCount: vortexNumbers.length,
+    totalNeighbors: rows.length,
+    legacyMatched,
+    legacyFailed,
+    exactMatched,
+    exactFailed: rows.length - exactMatched,
+    rows,
+  };
+}
+
+/**
+ * Evaluate the Revised Field Guide non-veto **Opposing Small-MSRF (`<= 45`)
+ * Live-Wire Caution Tag**:
+ *   - Advisory `0.5x` sizing flag whenever the opposing side carries any active
+ *     small MSRF number (`<= 45`, e.g., `12, 21, 21.7, 24, 32.6, 36, 40, 42, 43.5`).
+ *   - Strictly NON-VETO: NEVER flips or blocks `favoredSide`.
+ *
+ * @param {{
+ *   favoredSide: 'HOME' | 'AWAY' | 'NEUTRAL',
+ *   homeMsrfNumbers?: number[],
+ *   awayMsrfNumbers?: number[],
+ *   maxSmallMsrf?: number,
+ * }} params
+ */
+export function evaluateOpposingSmallMsrfCaution({
+  favoredSide = 'NEUTRAL',
+  homeMsrfNumbers = [],
+  awayMsrfNumbers = [],
+  maxSmallMsrf = SMALL_MSRF_LIVE_WIRE_MAX,
+} = {}) {
+  const opposingRaw =
+    favoredSide === 'HOME'
+      ? awayMsrfNumbers
+      : favoredSide === 'AWAY'
+        ? homeMsrfNumbers
+        : [];
+  const opposingSmallMsrfNumbers = [
+    ...new Set(
+      (opposingRaw || []).filter(
+        (n) => Number.isFinite(n) && n > 0 && n <= maxSmallMsrf,
+      ),
+    ),
+  ].sort((a, b) => a - b);
+  const cautionActive = opposingSmallMsrfNumbers.length > 0;
+  return {
+    favoredSide,
+    cautionActive,
+    opposingSmallMsrfNumbers,
+    recommendedSizeMultiplier: cautionActive ? 0.5 : 1.0,
+    isHardVeto: false,
+    tag: cautionActive ? 'OPPOSING_SMALL_MSRF_LIVE_WIRE_0_5X' : null,
   };
 }
 
@@ -302,32 +454,58 @@ export function isoToOphisDate(isoDate) {
 }
 
 /**
- * Build fast-lookup MSRF structures synchronized identically with genuine v12.
+ * Build fast-lookup MSRF structures synchronized bit-exact with genuine v12
+ * `ophis_utils.js:148-219` (`getMsrfMatch` + `areEqualWithinTolerance`), plus
+ * optional `EXACT_INTEGER_TENTHS` Vortex mode recovering all `24/24` ±0.1 boundaries.
  */
 function buildFastMsrfLookup() {
   const ctx = getOphisV12Context();
   const normalSet = new Set(ctx.MSRF_FILTER__NORMAL);
   const importantSet = new Set(ctx.MSRF_FILTER__IMPORTANT);
   const vortexList = [...ctx.MSRF_FILTER__VORTEX];
+  const vortexTenths = vortexList.map((v) => Math.round(v * 10));
   const vortexTol = ctx.VORTEX_FILTER_MATCH_TOLERANCE;
 
-  return function fastGetMsrfMatch(rotationCountZ) {
-    for (let i = 0; i < vortexList.length; i += 1) {
-      const v = vortexList[i];
-      if (rotationCountZ >= v - vortexTol && rotationCountZ <= v + vortexTol) {
-        return {
-          msrfNumber: v,
-          points: 2,
-          category: 'Vortex',
-          multiplier: 2.0,
-        };
+  return function fastGetMsrfMatch(
+    rotationCountZ,
+    vortexToleranceMode = VORTEX_TOLERANCE_MODES.V12_LEGACY_IEEE754,
+  ) {
+    const axialRotationCount = roundNumberToPrecision(rotationCountZ, 1);
+
+    if (vortexToleranceMode === VORTEX_TOLERANCE_MODES.EXACT_INTEGER_TENTHS) {
+      const rTenths = Math.round(axialRotationCount * 10);
+      for (let i = 0; i < vortexList.length; i += 1) {
+        if (Math.abs(vortexTenths[i] - rTenths) <= 1) {
+          return {
+            msrfNumber: vortexList[i],
+            points: 2,
+            category: 'Vortex',
+            multiplier: 2.0,
+          };
+        }
+      }
+    } else {
+      // Exact genuine v12 `areEqualWithinTolerance(ithFilterNumber, axialRotationCount, 0.1)`
+      for (let i = 0; i < vortexList.length; i += 1) {
+        const v = vortexList[i];
+        if (Math.abs(v - axialRotationCount) <= vortexTol) {
+          return {
+            msrfNumber: v,
+            points: 2,
+            category: 'Vortex',
+            multiplier: 2.0,
+          };
+        }
       }
     }
-    const asStr = `${rotationCountZ}`;
+
+    // Jason's exact `.endsWith(".5") -> null` midpoint veto (`ophis_utils.js:203`)
+    const asStr = `${axialRotationCount}`;
     if (asStr.endsWith('.5')) {
       return null;
     }
-    const rounded = Math.round(rotationCountZ);
+
+    const rounded = Math.round(axialRotationCount);
     if (importantSet.has(rounded)) {
       return {
         msrfNumber: rounded,
@@ -350,11 +528,14 @@ function buildFastMsrfLookup() {
 
 let fastMsrfMatcher = null;
 
-function getFastMsrfMatch(rotationCountZ) {
+function getFastMsrfMatch(
+  rotationCountZ,
+  vortexToleranceMode = VORTEX_TOLERANCE_MODES.V12_LEGACY_IEEE754,
+) {
   if (!fastMsrfMatcher) {
     fastMsrfMatcher = buildFastMsrfLookup();
   }
-  return fastMsrfMatcher(rotationCountZ);
+  return fastMsrfMatcher(rotationCountZ, vortexToleranceMode);
 }
 
 /**
@@ -379,11 +560,11 @@ function fastOphFlip(value) {
  *         (`Important/Vortex = 2.0x`, `Normal = 1.5x`) is consumed as the multiplier.
  *       * All remaining MSRF matches add their base point weight (`Normal = 1.0`,
  *         `Important/Vortex = 2.0`) to `opSubscore` BEFORE multiplying.
- *       * `TotalScore = round((opSubscore + sum(remainingMsrfPoints)) * maxMultiplier, 2)`.
+ *       * `TotalScore = roundNumberToPrecision((opSubscore + sum(remainingMsrfPoints)) * maxMultiplier, 2)`.
  *   - Under `SCORING_SYSTEM__LTE_V7`:
  *       * Additive MSRF points ONLY (`multiplier = 1.0`, NO multiplier consumed).
  *       * Every MSRF match adds its base point weight (`Normal = 1.0`, `Important/Vortex = 2.0`).
- *       * `TotalScore = round(opSubscore + sum(allMsrfPoints), 2)`.
+ *       * `TotalScore = roundNumberToPrecision(opSubscore + sum(allMsrfPoints), 2)`.
  *
  * @param {number} opSubscore
  * @param {Array<{ msrfNumber: number, points: number, category: string, multiplier: number }>} msrfMatches
@@ -401,7 +582,7 @@ export function computeV12TotalScore(
       msrfSubscore += msrfMatches[i].points;
     }
     const baseScorePreMultiply = opSubscore + msrfSubscore;
-    const totalScore = Math.round(baseScorePreMultiply * 100) / 100;
+    const totalScore = roundNumberToPrecision(baseScorePreMultiply, 2);
     return {
       totalScore,
       baseScorePreMultiply,
@@ -430,8 +611,10 @@ export function computeV12TotalScore(
   }
 
   const baseScorePreMultiply = opSubscore + msrfSubscore;
-  const totalScore =
-    Math.round(baseScorePreMultiply * maxMultiplier * 100) / 100;
+  const totalScore = roundNumberToPrecision(
+    baseScorePreMultiply * maxMultiplier,
+    2,
+  );
   return {
     totalScore,
     baseScorePreMultiply,
@@ -891,14 +1074,19 @@ export function runGenuineOphisV12({
     const tierVIIApexNumbers = msrfNumbers.filter((n) =>
       TIER_VII_ALPHA_10D_SET.has(n),
     );
+    const smallMsrfNumbers = msrfNumbers.filter(
+      (n) => n <= SMALL_MSRF_LIVE_WIRE_MAX,
+    );
     const betaSuppressed =
       enforceMinBetaMatches &&
       alphaHits === 0 &&
       msrfNumbers.length === 0 &&
       betaHits < minBetaRequired;
 
+    const dayNumber = Math.floor(Number(key) / MILLIS_PER_DAY);
     zDates[isoDate] = {
       date: isoDate,
+      dayNumber,
       utcMillis: Number(key),
       opHits: z.operation_hit_count,
       alphaHits,
@@ -912,6 +1100,8 @@ export function runGenuineOphisV12({
       scoringSystem: vmScoringSystem,
       hasTierVIIApex: tierVIIApexNumbers.length > 0,
       tierVIIApexNumbers,
+      hasSmallMsrfLiveWire: smallMsrfNumbers.length > 0,
+      smallMsrfNumbers,
       msrfNumbers,
       msrfMatches: Array.from(z.msrf_match_structs, (m) => ({
         msrfNumber: m.msrf_number,
@@ -944,6 +1134,7 @@ export function runGenuineOphisV12({
     status: res.errors.length > 0 ? 'ERROR' : 'OK',
     profile,
     scoringSystem: vmScoringSystem,
+    vortexToleranceMode: VORTEX_TOLERANCE_MODES.V12_LEGACY_IEEE754,
     addZValueToPriorSunset: Boolean(addZValueToPriorSunset),
     protocolPrime,
     xDateCount: effectiveDates.length,
@@ -994,16 +1185,23 @@ export function applyProtocolPrimeDates(
 }
 
 /**
- * High-speed deterministic DAYS-scope projection engine verified bit-exact
- * against genuine Ophis v12 `runOphisOnEvent` (millisecond projection without
- * intermediate rounding, UTC calendar-day bucketing, exact `rotZ = round(z, 1)`
- * MSRF matching, exact highest-tier-consumed-as-multiplier + remaining-added
- * multi-hit scoring, F1-F8 filters, optional `minYDays` 2019 SOP filter, and
- * optional single-target fast-path `targetDayNumber` for walk-forward sweeps).
+ * High-speed deterministic DAYS-scope projection engine verified 100% bit-exact
+ * against genuine Ophis v12 `runOphisOnEvent`:
+ *   1. Raw millisecond projection BEFORE rounding (`anchorMs + zVal * MILLIS_PER_DAY`).
+ *   2. Exact genuine v12 2-decimal time rounding (`DECIMAL_PRECISION__TIME = 2`)
+ *      followed by 1-decimal axial rotation rounding (`DECIMAL_PRECISION__AXIAL_ROTATIONS = 1`)
+ *      using `roundNumberToPrecision(v, p) = Math.round((v + Number.EPSILON) * 10^p) / 10^p`.
+ *   3. Vortex `±0.1` priority before integer MSRF (with dual `V12_LEGACY_IEEE754`
+ *      default parity vs `EXACT_INTEGER_TENTHS` opt-in mode).
+ *   4. Jason's `.endsWith(".5") -> null` midpoint veto (`ophis_utils.js:203`).
+ *   5. Exact highest-tier-consumed-as-multiplier + remaining-added multi-hit scoring.
  *
  * @param {{
  *   dates: Array<string | number>,
  *   profile?: string,
+ *   scoringSystem?: string,
+ *   vortexToleranceMode?: string,
+ *   enforceMinBetaMatches?: boolean,
  *   minYDays?: number,
  *   filters?: {
  *     f1BeforeLastX?: boolean,
@@ -1025,6 +1223,7 @@ export function runOphisProjection({
   dates = [],
   profile = OPERATION_PROFILES.V12_DEFAULT_16,
   scoringSystem = SCORING_SYSTEMS.GTE_V8,
+  vortexToleranceMode = VORTEX_TOLERANCE_MODES.V12_LEGACY_IEEE754,
   enforceMinBetaMatches = false,
   minYDays = 1,
   filters = {},
@@ -1043,6 +1242,7 @@ export function runOphisProjection({
       status: 'INSUFFICIENT_HISTORY',
       profile,
       scoringSystem,
+      vortexToleranceMode,
       protocolPrime,
       xDateCount: effectiveIso.length,
       zDates: {},
@@ -1083,7 +1283,8 @@ export function runOphisProjection({
         if (!Number.isFinite(zVal) || zVal <= 0) continue;
         if (zVal > maxRotZ) zVal = maxRotZ;
 
-        // Genuine v12 millisecond projection without intermediate rounding
+        // Genuine v12 raw millisecond projection BEFORE time/rotation rounding
+        // (`ophis_model__operations.js:295`)
         const anchorMs = op.anchor === 'X2' ? x2Ms : x1Ms;
         const zDateMs = anchorMs + zVal * MILLIS_PER_DAY;
         const zDay = Math.floor(zDateMs / MILLIS_PER_DAY);
@@ -1092,7 +1293,11 @@ export function runOphisProjection({
           continue;
         }
 
-        const rotZ = Math.round(zVal * 10) / 10;
+        // Exact genuine v12 2-decimal time rounding -> 1-decimal rotation rounding
+        // (`ophis_model__operations.js:296` & `:366`)
+        const zValTimePrecision = roundNumberToPrecision(zVal, 2);
+        const rotZ = roundNumberToPrecision(zValTimePrecision, 1);
+
         let bucket = buckets.get(zDay);
         if (!bucket) {
           bucket = {
@@ -1110,7 +1315,7 @@ export function runOphisProjection({
         else bucket.betaHits += 1;
         bucket.opScore += op.weight;
 
-        const m = getFastMsrfMatch(rotZ);
+        const m = getFastMsrfMatch(rotZ, vortexToleranceMode);
         if (m) {
           bucket.msrfMatches.push({
             ...m,
@@ -1145,6 +1350,9 @@ export function runOphisProjection({
     const tierVIIApexNumbers = msrfNumbers.filter((n) =>
       TIER_VII_ALPHA_10D_SET.has(n),
     );
+    const smallMsrfNumbers = msrfNumbers.filter(
+      (n) => n <= SMALL_MSRF_LIVE_WIRE_MAX,
+    );
     const betaSuppressed =
       enforceMinBetaMatches &&
       bucket.alphaHits === 0 &&
@@ -1161,7 +1369,7 @@ export function runOphisProjection({
       betaSuppressed,
       msrfHits: bucket.msrfMatches.length,
       hitCount: bucket.opHits + bucket.msrfMatches.length,
-      opScore: Math.round(bucket.opScore * 100) / 100,
+      opScore: roundNumberToPrecision(bucket.opScore, 2),
       msrfSubscore: scored.msrfSubscore,
       baseScorePreMultiply: scored.baseScorePreMultiply,
       multiplier: scored.multiplier,
@@ -1169,6 +1377,8 @@ export function runOphisProjection({
       scoringSystem,
       hasTierVIIApex: tierVIIApexNumbers.length > 0,
       tierVIIApexNumbers,
+      hasSmallMsrfLiveWire: smallMsrfNumbers.length > 0,
+      smallMsrfNumbers,
       msrfNumbers,
       msrfMatches: bucket.msrfMatches,
     };
@@ -1219,6 +1429,7 @@ export function runOphisProjection({
     status: 'OK',
     profile,
     scoringSystem,
+    vortexToleranceMode,
     protocolPrime,
     xDateCount: effectiveIso.length,
     zDates,
@@ -1379,9 +1590,76 @@ export function normalizeVenueDiurnalDate({
 }
 
 /**
- * Parse a standard Ophis `.oph` JSON container (including 6-event team containers:
- * `All Wins`, `All Loses`, `All Home Wins`, `All Home Loses`, `All Away Wins`,
- * `All Away Loses`).
+ * Validate Revised Field Guide 3-Layer `.oph` container metadata invariants:
+ *   - `OBJECTIVE_EVENT`: Protocol Prime `OBJECTIVE` (forbids injected operator evaluation timestamp).
+ *   - `OBJECTIVE_MARKET`: Protocol Prime `OBJECTIVE` (market/odds/price pivots; forbids operator execution timestamp).
+ *   - `SUBJECTIVE_OPERATOR`: Personal readiness layer (`PROTOCOL_PRIME.SUBJECTIVE`) where
+ *     `X_last = evaluation timestamp` (`x_last_evaluation_timestamp`) is MANDATORY on every track.
+ *
+ * @param {object} parsedContainer
+ * @returns {{ valid: boolean, layer: string, protocolPrime: string, evaluationTimestamp: string | null, errors: string[] }}
+ */
+export function validateOphContainerLayer(parsedContainer) {
+  const meta = parsedContainer?.layerMetadata || null;
+  const layer = meta?.layer || OPH_CONTAINER_LAYERS.OBJECTIVE_EVENT;
+  const validLayers = new Set(Object.values(OPH_CONTAINER_LAYERS));
+  const errors = [];
+
+  if (!validLayers.has(layer)) {
+    errors.push(`Unsupported .oph container layer: ${String(layer)}`);
+  }
+
+  const expectedPrime =
+    layer === OPH_CONTAINER_LAYERS.SUBJECTIVE_OPERATOR
+      ? PROTOCOL_PRIME.SUBJECTIVE
+      : PROTOCOL_PRIME.OBJECTIVE;
+  const declaredPrime = meta?.protocolPrime || expectedPrime;
+  if (declaredPrime !== expectedPrime) {
+    errors.push(
+      `Layer ${layer} requires protocolPrime=${expectedPrime}, received ${declaredPrime}`,
+    );
+  }
+
+  const evalTs = meta?.evaluationTimestamp ?? null;
+  if (layer === OPH_CONTAINER_LAYERS.SUBJECTIVE_OPERATOR) {
+    if (!evalTs) {
+      errors.push(
+        'SUBJECTIVE_OPERATOR layer requires mandatory X_last = evaluationTimestamp',
+      );
+    } else {
+      const evalDayIso = fromUtcDayNumber(toUtcDayNumber(evalTs));
+      for (const ev of Object.values(parsedContainer?.events || {})) {
+        const dates = ev.dates || [];
+        if (dates.length === 0 || dates[dates.length - 1] !== evalDayIso) {
+          errors.push(
+            `SUBJECTIVE_OPERATOR track "${ev.name}" must end with X_last=${evalDayIso}`,
+          );
+        }
+      }
+    }
+  } else if (
+    evalTs !== null &&
+    evalTs !== undefined &&
+    meta?.injectEvaluationAsXLast
+  ) {
+    errors.push(
+      `${layer} layer forbids injecting operator evaluationTimestamp as X_last`,
+    );
+  }
+
+  return {
+    valid: errors.length === 0,
+    layer,
+    protocolPrime: expectedPrime,
+    evaluationTimestamp: evalTs,
+    errors,
+  };
+}
+
+/**
+ * Parse a standard Ophis `.oph` JSON container (including 6-event team containers
+ * and Revised Field Guide 3-Layer `.oph` metadata: `OBJECTIVE_EVENT`,
+ * `OBJECTIVE_MARKET`, `SUBJECTIVE_OPERATOR`).
  *
  * @param {string | object} rawOph
  * @returns {{
@@ -1389,6 +1667,15 @@ export function normalizeVenueDiurnalDate({
  *   events: Record<string, { name: string, scope: string, lat: number, lon: number, dates: string[], rawEvent: object }>,
  *   eventNames: string[],
  *   isStandardSixEventTeam: boolean,
+ *   layerMetadata: {
+ *     layer: string,
+ *     protocolPrime: string,
+ *     evaluationTimestamp: string | null,
+ *     xLastEnforced: boolean,
+ *     operatorId: string | null,
+ *     schemaVersion: string,
+ *   },
+ *   layerValidation: ReturnType<typeof validateOphContainerLayer>,
  * }}
  */
 export function parseOphContainer(rawOph) {
@@ -1418,18 +1705,163 @@ export function parseOphContainer(rawOph) {
     Object.prototype.hasOwnProperty.call(events, reqName),
   );
 
-  return {
+  const rawMeta = parsed?.oliv_layer_metadata || null;
+  const layer = rawMeta?.layer || OPH_CONTAINER_LAYERS.OBJECTIVE_EVENT;
+  const protocolPrime =
+    rawMeta?.protocol_prime ||
+    (layer === OPH_CONTAINER_LAYERS.SUBJECTIVE_OPERATOR
+      ? PROTOCOL_PRIME.SUBJECTIVE
+      : PROTOCOL_PRIME.OBJECTIVE);
+  const evaluationTimestamp =
+    rawMeta?.x_last_evaluation_timestamp ??
+    rawMeta?.evaluation_timestamp ??
+    null;
+
+  const layerMetadata = {
+    layer,
+    protocolPrime,
+    evaluationTimestamp,
+    xLastEnforced: layer === OPH_CONTAINER_LAYERS.SUBJECTIVE_OPERATOR,
+    operatorId: rawMeta?.operator_id ?? null,
+    schemaVersion: String(rawMeta?.schema_version || 'oliv.oph.layer.v1'),
+  };
+
+  const out = {
     appVersion: String(parsed?.app_version || '12.0'),
     events,
     eventNames,
     isStandardSixEventTeam,
+    layerMetadata,
+  };
+  out.layerValidation = validateOphContainerLayer(out);
+  return out;
+}
+
+/**
+ * Build a genuine v12-compatible `.oph` JSON container stamped with Revised
+ * Field Guide **3-Layer `.oph` Container Metadata**:
+ *   - `OBJECTIVE_EVENT` (physical/fixture event chronology; strict `OBJECTIVE`)
+ *   - `OBJECTIVE_MARKET` (market/odds/price pivots; strict `OBJECTIVE`)
+ *   - `SUBJECTIVE_OPERATOR` (personal operator readiness layer; MANDATES
+ *     `evaluationTimestamp` appended as `X_last` on every track!)
+ *
+ * @param {{
+ *   layer: 'OBJECTIVE_EVENT' | 'OBJECTIVE_MARKET' | 'SUBJECTIVE_OPERATOR',
+ *   tracks: Array<{ name: string, dates: Array<string | number>, notes?: string, lat?: number, lon?: number }>,
+ *   evaluationTimestamp?: string | Date | number | null,
+ *   operatorId?: string | null,
+ *   lat?: number,
+ *   lon?: number,
+ * }} params
+ */
+export function buildLayeredOphContainer({
+  layer = OPH_CONTAINER_LAYERS.OBJECTIVE_EVENT,
+  tracks = [],
+  evaluationTimestamp = null,
+  operatorId = null,
+  lat = 0,
+  lon = 0,
+} = {}) {
+  const validLayers = new Set(Object.values(OPH_CONTAINER_LAYERS));
+  if (!validLayers.has(layer)) {
+    throw new Error(`Invalid .oph container layer: ${String(layer)}`);
+  }
+
+  const isSubjective = layer === OPH_CONTAINER_LAYERS.SUBJECTIVE_OPERATOR;
+  const protocolPrime = isSubjective
+    ? PROTOCOL_PRIME.SUBJECTIVE
+    : PROTOCOL_PRIME.OBJECTIVE;
+
+  let evalDateIso = null;
+  let evalTimestampIso = null;
+  if (isSubjective) {
+    if (evaluationTimestamp === null || evaluationTimestamp === undefined) {
+      throw new Error(
+        'SUBJECTIVE_OPERATOR .oph container requires mandatory evaluationTimestamp (X_last)',
+      );
+    }
+    if (evaluationTimestamp instanceof Date) {
+      evalTimestampIso = evaluationTimestamp.toISOString();
+      evalDateIso = fromUtcDayNumber(toUtcDayNumber(evaluationTimestamp));
+    } else if (typeof evaluationTimestamp === 'number') {
+      evalDateIso = fromUtcDayNumber(evaluationTimestamp);
+      evalTimestampIso = `${evalDateIso}T00:00:00.000Z`;
+    } else {
+      const str = String(evaluationTimestamp).trim();
+      evalDateIso = fromUtcDayNumber(toUtcDayNumber(str));
+      evalTimestampIso = str.includes('T')
+        ? str
+        : `${evalDateIso}T00:00:00.000Z`;
+    }
+  } else if (
+    evaluationTimestamp !== null &&
+    evaluationTimestamp !== undefined
+  ) {
+    throw new Error(
+      `Protocol Prime Violation: ${layer} container forbids injecting operator evaluationTimestamp as X_last`,
+    );
+  }
+
+  const ctx = getOphisV12Context();
+  const isoEvents = tracks.map((tr) => {
+    const cleanDays = [
+      ...new Set((tr.dates || []).map((d) => toUtcDayNumber(d))),
+    ];
+    if (isSubjective && evalDateIso) {
+      const evalDay = toUtcDayNumber(evalDateIso);
+      const filtered = cleanDays.filter((d) => d <= evalDay);
+      if (!filtered.includes(evalDay)) filtered.push(evalDay);
+      filtered.sort((a, b) => a - b);
+      return {
+        name: tr.name,
+        notes: tr.notes || `${layer} — ${tr.name}`,
+        scope: ctx.EVENT_SCOPE__DAYS,
+        lat: tr.lat ?? lat,
+        long: tr.lon ?? lon,
+        scoring_system: ctx.SCORING_SYSTEM__GTE_V8,
+        operations: ctx.cloneDefaultOperationsForAppVersionGte10(),
+        x_dates: filtered.map((d) =>
+          ctx.newXDate(isoToOphisDate(fromUtcDayNumber(d)), '00:00'),
+        ),
+        z_date_sort_type: ctx.Z_DATE_SORT_TYPE__SCORE,
+      };
+    }
+
+    cleanDays.sort((a, b) => a - b);
+    return {
+      name: tr.name,
+      notes: tr.notes || `${layer} — ${tr.name}`,
+      scope: ctx.EVENT_SCOPE__DAYS,
+      lat: tr.lat ?? lat,
+      long: tr.lon ?? lon,
+      scoring_system: ctx.SCORING_SYSTEM__GTE_V8,
+      operations: ctx.cloneDefaultOperationsForAppVersionGte10(),
+      x_dates: cleanDays.map((d) =>
+        ctx.newXDate(isoToOphisDate(fromUtcDayNumber(d)), '00:00'),
+      ),
+      z_date_sort_type: ctx.Z_DATE_SORT_TYPE__SCORE,
+    };
+  });
+
+  return {
+    app_version: ctx.APP_VERSION,
+    oliv_layer_metadata: {
+      schema_version: 'oliv.oph.layer.v1',
+      layer,
+      protocol_prime: protocolPrime,
+      x_last_mandatory: isSubjective,
+      x_last_evaluation_date: evalDateIso,
+      x_last_evaluation_timestamp: evalTimestampIso,
+      operator_id: operatorId,
+    },
+    iso_events: isoEvents,
   };
 }
 
 /**
  * Build a genuine v12-compatible 6-event team `.oph` JSON container from team
  * match history (`All Wins`, `All Loses`, `All Home Wins`, `All Home Loses`,
- * `All Away Wins`, `All Away Loses`).
+ * `All Away Wins`, `All Away Loses`) stamped with `OBJECTIVE_EVENT` layer metadata.
  *
  * @param {string} teamName
  * @param {{
@@ -1441,35 +1873,51 @@ export function parseOphContainer(rawOph) {
  *   awayLosses?: string[],
  *   lat?: number,
  *   lon?: number,
+ *   layer?: 'OBJECTIVE_EVENT' | 'OBJECTIVE_MARKET',
  * }} buckets
  */
 export function buildTeamOphContainer(teamName, buckets = {}) {
-  const ctx = getOphisV12Context();
-  const makeEvent = (name, dates) => ({
-    name,
-    notes: `${teamName} — ${name}`,
-    scope: ctx.EVENT_SCOPE__DAYS,
+  const layer =
+    buckets.layer === OPH_CONTAINER_LAYERS.OBJECTIVE_MARKET
+      ? OPH_CONTAINER_LAYERS.OBJECTIVE_MARKET
+      : OPH_CONTAINER_LAYERS.OBJECTIVE_EVENT;
+  return buildLayeredOphContainer({
+    layer,
     lat: buckets.lat ?? 0,
-    long: buckets.lon ?? 0,
-    scoring_system: ctx.SCORING_SYSTEM__GTE_V8,
-    operations: ctx.cloneDefaultOperationsForAppVersionGte10(),
-    x_dates: [...new Set(dates || [])]
-      .sort()
-      .map((d) => ctx.newXDate(isoToOphisDate(d), '00:00')),
-    z_date_sort_type: ctx.Z_DATE_SORT_TYPE__SCORE,
-  });
-
-  return {
-    app_version: ctx.APP_VERSION,
-    iso_events: [
-      makeEvent('All Wins', buckets.allWins),
-      makeEvent('All Loses', buckets.allLosses),
-      makeEvent('All Home Wins', buckets.homeWins),
-      makeEvent('All Home Loses', buckets.homeLosses),
-      makeEvent('All Away Wins', buckets.awayWins),
-      makeEvent('All Away Loses', buckets.awayLosses),
+    lon: buckets.lon ?? 0,
+    tracks: [
+      {
+        name: 'All Wins',
+        notes: `${teamName} — All Wins`,
+        dates: buckets.allWins || [],
+      },
+      {
+        name: 'All Loses',
+        notes: `${teamName} — All Loses`,
+        dates: buckets.allLosses || [],
+      },
+      {
+        name: 'All Home Wins',
+        notes: `${teamName} — All Home Wins`,
+        dates: buckets.homeWins || [],
+      },
+      {
+        name: 'All Home Loses',
+        notes: `${teamName} — All Home Loses`,
+        dates: buckets.homeLosses || [],
+      },
+      {
+        name: 'All Away Wins',
+        notes: `${teamName} — All Away Wins`,
+        dates: buckets.awayWins || [],
+      },
+      {
+        name: 'All Away Loses',
+        notes: `${teamName} — All Away Loses`,
+        dates: buckets.awayLosses || [],
+      },
     ],
-  };
+  });
 }
 
 /**

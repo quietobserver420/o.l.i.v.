@@ -5,6 +5,8 @@
  */
 import {
   OPERATION_PROFILES,
+  VORTEX_TOLERANCE_MODES,
+  evaluateOpposingSmallMsrfCaution,
   runOphisProjection,
   toUtcDayNumber,
 } from './ophisEngine.mjs';
@@ -237,6 +239,8 @@ export function evaluateDualTrackMatrix({
   homeHasTierVIIApex = false,
   awayHasTierVIIApex = false,
   tierVIIApexOverride = false,
+  homeMsrfNumbers = [],
+  awayMsrfNumbers = [],
 }) {
   const homeSignal = Math.round((homeVPlus + awayVMinus) * 100) / 100;
   const awaySignal = Math.round((awayVPlus + homeVMinus) * 100) / 100;
@@ -276,6 +280,13 @@ export function evaluateDualTrackMatrix({
   const homeInverseConvergence = homeVPlus > 0 && awayVMinus > 0;
   const awayInverseConvergence = awayVPlus > 0 && homeVMinus > 0;
 
+  // Non-veto Opposing Small-MSRF (<= 45) Live-Wire Caution Tag (advisory 0.5x sizing only)
+  const smallMsrfCaution = evaluateOpposingSmallMsrfCaution({
+    favoredSide,
+    homeMsrfNumbers,
+    awayMsrfNumbers,
+  });
+
   return {
     homeSignal,
     awaySignal,
@@ -290,6 +301,10 @@ export function evaluateDualTrackMatrix({
     homeHasTierVIIApex: Boolean(homeHasTierVIIApex),
     awayHasTierVIIApex: Boolean(awayHasTierVIIApex),
     tierVIIApexOverrideApplied,
+    opposingSmallMsrfCaution: smallMsrfCaution.cautionActive,
+    opposingSmallMsrfNumbers: smallMsrfCaution.opposingSmallMsrfNumbers,
+    recommendedSizeMultiplier: smallMsrfCaution.recommendedSizeMultiplier,
+    cautionAdvisoryTag: smallMsrfCaution.tag,
   };
 }
 
@@ -554,6 +569,7 @@ export function evaluateSixEventVenueSplit({
   maxAgeDays = 1095,
   profile = OPERATION_PROFILES.V12_DEFAULT_16,
   scoringSystem = 'SCORING_SYSTEM__GTE_V8',
+  vortexToleranceMode = VORTEX_TOLERANCE_MODES.V12_LEGACY_IEEE754,
   enforceMinBetaMatches = false,
   f8MsrfRequired = false,
   tierVIIApexOverride = false,
@@ -578,6 +594,7 @@ export function evaluateSixEventVenueSplit({
       return {
         score: 0,
         hasTierVIIApex: false,
+        msrfNumbers: [],
         xCount: dates.length,
         hit: null,
       };
@@ -586,6 +603,7 @@ export function evaluateSixEventVenueSplit({
       dates,
       profile,
       scoringSystem,
+      vortexToleranceMode,
       enforceMinBetaMatches,
       filters: { f8MsrfRequired },
       targetDayNumbers: targetSet,
@@ -594,6 +612,7 @@ export function evaluateSixEventVenueSplit({
     return {
       score: hit?.score ?? 0,
       hasTierVIIApex: Boolean(hit?.hasTierVIIApex),
+      msrfNumbers: hit?.msrfNumbers ?? [],
       xCount: dates.length,
       hit,
     };
@@ -611,6 +630,8 @@ export function evaluateSixEventVenueSplit({
       awayVMinus: rAL.score,
       homeHasTierVIIApex: rHW.hasTierVIIApex || rAL.hasTierVIIApex,
       awayHasTierVIIApex: rAW.hasTierVIIApex || rHL.hasTierVIIApex,
+      homeMsrfNumbers: [...rHW.msrfNumbers, ...rAL.msrfNumbers],
+      awayMsrfNumbers: [...rAW.msrfNumbers, ...rHL.msrfNumbers],
       tierVIIApexOverride,
     });
     return { matrix, tracks: { rHW, rHL, rAW, rAL } };
@@ -666,6 +687,18 @@ export function evaluateSixEventVenueSplit({
       pooled.matrix.homeHasTierVIIApex || venueSplit.matrix.homeHasTierVIIApex,
     awayHasTierVIIApex:
       pooled.matrix.awayHasTierVIIApex || venueSplit.matrix.awayHasTierVIIApex,
+    homeMsrfNumbers: [
+      ...pooled.tracks.rHW.msrfNumbers,
+      ...pooled.tracks.rAL.msrfNumbers,
+      ...venueSplit.tracks.rHW.msrfNumbers,
+      ...venueSplit.tracks.rAL.msrfNumbers,
+    ],
+    awayMsrfNumbers: [
+      ...pooled.tracks.rAW.msrfNumbers,
+      ...pooled.tracks.rHL.msrfNumbers,
+      ...venueSplit.tracks.rAW.msrfNumbers,
+      ...venueSplit.tracks.rHL.msrfNumbers,
+    ],
     tierVIIApexOverride,
   });
 
