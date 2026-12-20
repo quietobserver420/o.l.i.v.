@@ -1280,7 +1280,7 @@ export function createOpenWatersVesselsMiddleware({
     );
   }
 
-  return async (req, res, next) => {
+  const middleware = async (req, res, next) => {
     const currentEnv = env() || {};
     // Allow explicit opt-in back to legacy AISStream only when requested + keyed.
     if (
@@ -1352,4 +1352,13 @@ export function createOpenWatersVesselsMiddleware({
     res.end(req.method === 'HEAD' ? undefined : encoded.body);
     return undefined;
   };
+
+  middleware.getRollingTrack = (mmsi) => {
+    const key = String(mmsi || '')
+      .replace(/\D/g, '')
+      .trim();
+    const list = key ? trackStore.get(key) : null;
+    return Array.isArray(list) ? [...list] : [];
+  };
+  return middleware;
 }

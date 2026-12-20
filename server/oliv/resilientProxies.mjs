@@ -355,6 +355,7 @@ export function createResilientFlightsMiddleware({
   adsbLolMinIntervalMs = ADSB_LOL_MIN_INTERVAL_MS,
   adsbLolCooldownMs = ADSB_LOL_COOLDOWN_MS,
   upstashCache = null,
+  onFlightStates = null,
   sleep = (ms) =>
     new Promise((resolve) => {
       const t = setTimeout(resolve, ms);
@@ -579,6 +580,13 @@ export function createResilientFlightsMiddleware({
       const merged = mergeAndDeduplicateFlightStates(
         cellResults.map((c) => c.normalized),
       );
+      if (typeof onFlightStates === 'function') {
+        try {
+          onFlightStates(merged.states, merged.time, providers[0] || 'adsb');
+        } catch {
+          /* non-fatal rolling observation hook */
+        }
+      }
       const body = JSON.stringify(merged);
       const record = {
         providers,
@@ -637,6 +645,17 @@ export function createResilientFlightsMiddleware({
       );
       if (!cell) {
         throw new Error('All regional ADS-B providers unavailable');
+      }
+      if (typeof onFlightStates === 'function') {
+        try {
+          onFlightStates(
+            cell.normalized?.states || [],
+            cell.normalized?.time,
+            cell.provider,
+          );
+        } catch {
+          /* non-fatal rolling observation hook */
+        }
       }
       const providers = [cell.provider];
       const body = JSON.stringify(cell.normalized);

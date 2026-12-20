@@ -918,31 +918,35 @@ test('mobileUx.js manages mobile chat occlusion, keyboard enterkeyhint, place En
     false,
   );
 
-  // Native Cesium viewer entity/label declutter above 4,500 km while keeping selected entity visible
+  // Orbital entity/label declutter above 4,500 km routed strictly through __olivRenderBridge while keeping selected entity visible
   const e1 = { id: 'sat-1', label: { show: true } };
   const e2 = { id: 'sat-2', label: { show: true } };
-  const fakeViewer = {
-    camera: {
-      positionCartographic: { height: 7_500_000 },
-      changed: { addEventListener: () => () => {} },
+  let mockCamHeight = 7_500_000;
+  const savedShows = new WeakMap();
+  win.__olivRenderBridge = {
+    isReady: () => true,
+    getCameraView: () => ({ lat: -34.9, lon: 138.6, height: mockCamHeight }),
+    syncMobileOrbitalDeclutter(declutter) {
+      for (const e of [e1, e2]) {
+        const isProtected = e === e2;
+        if (declutter && !isProtected) {
+          if (!savedShows.has(e.label)) savedShows.set(e.label, e.label.show);
+          e.label.show = false;
+        } else if (savedShows.has(e.label)) {
+          e.label.show = savedShows.get(e.label);
+          savedShows.delete(e.label);
+        }
+      }
+      return true;
     },
-    selectedEntity: e2,
-    trackedEntity: null,
-    selectedEntityChanged: { addEventListener: () => () => {} },
-    trackedEntityChanged: { addEventListener: () => () => {} },
-    entities: { values: [e1, e2] },
-    dataSources: { length: 0 },
-    scene: { primitives: { length: 0 }, requestRender() {} },
-    isDestroyed: () => false,
   };
-  win.__OLIV_ON_CESIUM_VIEWER__(fakeViewer);
+  win.__OLIV_ON_CESIUM_VIEWER__();
   assert.equal(e1.label.show, false, 'unselected label hidden above 4,500 km');
   assert.equal(e2.label.show, true, 'selected label remains visible above 4,500 km');
 
   // Zooming below 4,500 km restores original label visibility
-  fakeViewer.camera.positionCartographic.height = 1_200_000;
+  mockCamHeight = 1_200_000;
   ux.sync();
-  win.__OLIV_ON_CESIUM_VIEWER__(fakeViewer); // idempotent; trigger altitude sync via resize
   win.dispatchEvent(new win.Event('resize'));
   assert.equal(e1.label.show, true, 'label restored below 4,500 km');
 

@@ -15,6 +15,7 @@ import fs from 'node:fs';
 import { performance } from 'node:perf_hooks';
 import { fileURLToPath } from 'node:url';
 
+import { resolveCsepTectonicRegion } from './csepTectonicRegions.mjs';
 import {
   DEFAULT_ETAS_KERNELS,
   haversineDistanceKm,
@@ -395,19 +396,30 @@ export function evaluateStatelessSeismicAlerts({
       0.55 * zEtas + 0.3 * zBurst + 0.45 * bStress + tidalBoost;
 
     if (tier !== 'NOMINAL' || includeAllCells) {
+      const bShortRounded = Number.isFinite(bShort)
+        ? Math.round(bShort * 1000) / 1000
+        : null;
+      const bLongRounded = Number.isFinite(bLong)
+        ? Math.round(bLong * 1000) / 1000
+        : null;
+      const etasLogRounded = Math.round(etasLog * 10000) / 10000;
+      const etasIntensityRounded = Math.round(etasIntensity * 10000) / 10000;
+      const regionName = resolveCsepTectonicRegion(lat, lon);
       const rec = {
         cellKey,
+        regionName,
         lat,
         lon,
         tier,
         discBoxCount,
         hazardScore: Math.round(hazardScore * 10000) / 10000,
-        etasLog: Math.round(etasLog * 10000) / 10000,
+        etasIntensity: etasIntensityRounded,
+        etasScore: etasLogRounded,
+        etasLog: etasLogRounded,
         etasBurstRatio: Math.round(etasBurstRatio * 10000) / 10000,
-        bShort: Number.isFinite(bShort)
-          ? Math.round(bShort * 1000) / 1000
-          : null,
-        bLong: Number.isFinite(bLong) ? Math.round(bLong * 1000) / 1000 : null,
+        bValue: bShortRounded ?? bLongRounded,
+        bShort: bShortRounded,
+        bLong: bLongRounded,
         deltaB: Math.round(deltaB * 1000) / 1000,
         zB: Math.round(zB * 1000) / 1000,
         isBValueDrop,
@@ -435,6 +447,7 @@ export function evaluateStatelessSeismicAlerts({
     deltaEventsApplied: validDelta.length,
     tidal3d,
     counts,
+    activeCellKeys: alerts.map((a) => a.cellKey),
     topAlerts: alerts.slice(0, topAlertLimit),
     allCells: includeAllCells ? allEvaluated : undefined,
     computeMs,

@@ -33,23 +33,29 @@ const STUDIO_CSS = `
   align-items: center;
   justify-content: center;
   padding: max(12px, env(safe-area-inset-top, 0px)) 12px max(12px, env(safe-area-inset-bottom, 0px));
-  background: rgba(3, 7, 14, 0.78);
+  background: rgba(3, 7, 14, 0.84);
   backdrop-filter: blur(10px);
   -webkit-backdrop-filter: blur(10px);
   box-sizing: border-box;
   font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
   color: #e2e8f0;
 }
+#${ROOT_ID} *,
+#${ROOT_ID} *::before,
+#${ROOT_ID} *::after {
+  box-sizing: border-box;
+}
 #${ROOT_ID} .ocs-dialog {
   width: min(1040px, 100%);
-  height: min(820px, 100%);
+  max-width: 100%;
+  height: min(840px, 100%);
   max-height: 100%;
   display: flex;
   flex-direction: column;
   border-radius: 14px;
   border: 1px solid rgba(0, 229, 255, 0.34);
-  background: linear-gradient(180deg, rgba(8, 13, 24, 0.98), rgba(5, 9, 17, 0.99));
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.76), 0 0 0 1px rgba(212, 175, 55, 0.14) inset;
+  background: #060b14;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(212, 175, 55, 0.14) inset;
   overflow: hidden;
 }
 @media (max-width: 767px) {
@@ -58,6 +64,7 @@ const STUDIO_CSS = `
   }
   #${ROOT_ID} .ocs-dialog {
     width: 100vw;
+    max-width: 100vw;
     height: 100dvh;
     max-height: 100dvh;
     border-radius: 0;
@@ -66,14 +73,23 @@ const STUDIO_CSS = `
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
 }
+#${ROOT_ID} .ocs-sticky-top {
+  position: sticky;
+  top: 0;
+  z-index: 30;
+  background: #060b14;
+  border-bottom: 1px solid rgba(0, 229, 255, 0.28);
+  box-shadow: 0 6px 18px rgba(3, 7, 14, 0.92);
+  flex: 0 0 auto;
+}
 #${ROOT_ID} .ocs-header {
   display: flex;
   align-items: center;
   justify-content: space-between;
-  gap: 10px;
+  gap: 8px;
   padding: 12px 16px;
-  border-bottom: 1px solid rgba(0, 229, 255, 0.2);
-  background: rgba(6, 11, 20, 0.95);
+  border-bottom: 1px solid rgba(0, 229, 255, 0.16);
+  background: #060b14;
   flex: 0 0 auto;
 }
 #${ROOT_ID} .ocs-title-wrap {
@@ -81,30 +97,38 @@ const STUDIO_CSS = `
   flex-direction: column;
   gap: 2px;
   min-width: 0;
+  flex: 1 1 auto;
 }
 #${ROOT_ID} .ocs-kicker {
-  font: 700 10px/1.2 var(--font-mono, ui-monospace, monospace);
-  letter-spacing: 0.14em;
+  font: 700 10px/1.25 var(--font-mono, ui-monospace, monospace);
+  letter-spacing: 0.1em;
   color: #d4af37;
   text-transform: uppercase;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 #${ROOT_ID} .ocs-title {
   margin: 0;
   font: 700 15px/1.25 var(--font-sans, system-ui, sans-serif);
   letter-spacing: 0.04em;
   color: #f8fafc;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 #${ROOT_ID} .ocs-header-actions {
   display: flex;
   align-items: center;
-  gap: 8px;
+  gap: 6px;
+  flex: 0 0 auto;
+  min-width: 0;
 }
 #${ROOT_ID} .ocs-close-btn {
   width: 34px;
   height: 34px;
+  flex: 0 0 34px;
   border-radius: 8px;
-  border: 1px solid rgba(148, 163, 184, 0.32);
-  background: rgba(15, 23, 42, 0.85);
+  border: 1px solid rgba(148, 163, 184, 0.36);
+  background: #0f172a;
   color: #e2e8f0;
   font: 700 16px/1 var(--font-mono, ui-monospace, monospace);
   cursor: pointer;
@@ -117,10 +141,14 @@ const STUDIO_CSS = `
   display: flex;
   gap: 4px;
   padding: 8px 12px 0;
-  border-bottom: 1px solid rgba(0, 229, 255, 0.16);
-  background: rgba(7, 12, 22, 0.92);
+  background: #070d18;
   overflow-x: auto;
+  overflow-y: hidden;
+  scrollbar-width: none;
   flex: 0 0 auto;
+}
+#${ROOT_ID} .ocs-tabs::-webkit-scrollbar {
+  display: none;
 }
 #${ROOT_ID} .ocs-tab {
   appearance: none;
@@ -128,25 +156,33 @@ const STUDIO_CSS = `
   border-bottom: 2px solid transparent;
   background: transparent;
   color: #94a3b8;
-  padding: 8px 12px;
+  padding: 8px 11px;
   border-radius: 8px 8px 0 0;
   font: 600 11.5px/1.2 var(--font-mono, ui-monospace, monospace);
-  letter-spacing: 0.04em;
+  letter-spacing: 0.03em;
   white-space: nowrap;
+  flex: 0 0 auto;
   cursor: pointer;
 }
 #${ROOT_ID} .ocs-tab[aria-selected='true'] {
   color: #00e5ff;
-  background: rgba(0, 229, 255, 0.08);
-  border-color: rgba(0, 229, 255, 0.22);
+  background: #0c1728;
+  border-color: rgba(0, 229, 255, 0.24);
   border-bottom-color: #00e5ff;
 }
 #${ROOT_ID} .ocs-body {
   flex: 1 1 auto;
   min-height: 0;
+  min-width: 0;
   overflow-y: auto;
-  padding: 14px 16px 20px;
+  overflow-x: hidden;
+  padding: 14px 16px 24px;
+  background: #050912;
   -webkit-overflow-scrolling: touch;
+}
+#${ROOT_ID} .ocs-panel {
+  min-width: 0;
+  max-width: 100%;
 }
 #${ROOT_ID} .ocs-panel[hidden] {
   display: none !important;
@@ -155,49 +191,76 @@ const STUDIO_CSS = `
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(260px, 1fr));
   gap: 12px;
+  min-width: 0;
+  max-width: 100%;
 }
 #${ROOT_ID} .ocs-card {
-  border: 1px solid rgba(148, 163, 184, 0.2);
+  border: 1px solid rgba(148, 163, 184, 0.22);
   border-radius: 10px;
-  background: rgba(11, 18, 32, 0.85);
+  background: #0b1220;
   padding: 12px;
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 #${ROOT_ID} .ocs-card h3 {
   margin: 0;
-  font: 700 12px/1.25 var(--font-mono, ui-monospace, monospace);
-  letter-spacing: 0.08em;
+  font: 700 12px/1.3 var(--font-mono, ui-monospace, monospace);
+  letter-spacing: 0.06em;
   text-transform: uppercase;
   color: #d4af37;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+#${ROOT_ID} .ocs-helper {
+  margin: -2px 0 2px;
+  font: 400 11.5px/1.42 var(--font-sans, system-ui, -apple-system, sans-serif);
+  color: #94a3b8;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 #${ROOT_ID} .ocs-row {
   display: flex;
   flex-wrap: wrap;
   gap: 8px;
   align-items: center;
+  min-width: 0;
+  max-width: 100%;
+}
+#${ROOT_ID} .ocs-row > * {
+  min-width: 0;
+  max-width: 100%;
 }
 #${ROOT_ID} .ocs-field {
   display: flex;
   flex-direction: column;
   gap: 4px;
-  flex: 1 1 130px;
-  min-width: 110px;
+  flex: 1 1 150px;
+  min-width: 0;
+  max-width: 100%;
 }
 #${ROOT_ID} .ocs-field label {
-  font: 600 10.5px/1.2 var(--font-mono, ui-monospace, monospace);
+  font: 600 10.5px/1.25 var(--font-mono, ui-monospace, monospace);
   color: #94a3b8;
   letter-spacing: 0.04em;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 #${ROOT_ID} input,
 #${ROOT_ID} select,
 #${ROOT_ID} textarea {
   width: 100%;
-  box-sizing: border-box;
+  max-width: 100%;
+  min-width: 0;
   border-radius: 7px;
   border: 1px solid rgba(148, 163, 184, 0.3);
-  background: rgba(5, 9, 17, 0.94);
+  background: #050911;
   color: #f8fafc;
   padding: 7px 9px;
   font: 500 13px/1.3 var(--font-mono, ui-monospace, monospace);
@@ -212,10 +275,15 @@ const STUDIO_CSS = `
   border: 1px solid rgba(0, 229, 255, 0.42);
   background: rgba(0, 229, 255, 0.14);
   color: #e0faff;
-  padding: 7px 12px;
-  font: 600 11.5px/1.2 var(--font-mono, ui-monospace, monospace);
-  letter-spacing: 0.04em;
+  padding: 7px 11px;
+  font: 600 11.5px/1.25 var(--font-mono, ui-monospace, monospace);
+  letter-spacing: 0.03em;
   cursor: pointer;
+  white-space: normal;
+  text-align: center;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+  max-width: 100%;
 }
 #${ROOT_ID} .ocs-btn:hover {
   background: rgba(0, 229, 255, 0.24);
@@ -227,7 +295,7 @@ const STUDIO_CSS = `
 }
 #${ROOT_ID} .ocs-btn-ghost {
   border-color: rgba(148, 163, 184, 0.32);
-  background: rgba(15, 23, 42, 0.65);
+  background: rgba(15, 23, 42, 0.72);
   color: #cbd5e1;
 }
 #${ROOT_ID} .ocs-btn-danger {
@@ -241,10 +309,14 @@ const STUDIO_CSS = `
   padding: 2px 7px;
   border-radius: 999px;
   font: 700 10px/1.3 var(--font-mono, ui-monospace, monospace);
-  letter-spacing: 0.05em;
+  letter-spacing: 0.04em;
   border: 1px solid rgba(148, 163, 184, 0.35);
-  background: rgba(30, 41, 59, 0.7);
+  background: rgba(30, 41, 59, 0.8);
   color: #e2e8f0;
+  max-width: 100%;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 #${ROOT_ID} .ocs-badge-core {
   border-color: rgba(16, 185, 129, 0.55);
@@ -270,21 +342,73 @@ const STUDIO_CSS = `
   display: flex;
   flex-direction: column;
   gap: 8px;
+  min-width: 0;
+  max-width: 100%;
 }
 #${ROOT_ID} .ocs-item {
   border: 1px solid rgba(148, 163, 184, 0.18);
   border-radius: 8px;
-  background: rgba(6, 11, 20, 0.78);
+  background: #070d18;
   padding: 9px 10px;
   display: flex;
   flex-direction: column;
   gap: 5px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+#${ROOT_ID} .ocs-item strong {
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 #${ROOT_ID} .ocs-mono {
   font-family: var(--font-mono, ui-monospace, monospace);
   font-size: 11.5px;
+  line-height: 1.4;
   color: #cbd5e1;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
   word-break: break-word;
+}
+#${ROOT_ID} .ocs-cofactor {
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+  font-size: 11.5px;
+  line-height: 1.4;
+  color: #93c5fd;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+#${ROOT_ID} .ocs-lb-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
+  gap: 7px;
+  min-width: 0;
+  max-width: 100%;
+}
+#${ROOT_ID} .ocs-lb-card {
+  border: 1px solid rgba(0, 229, 255, 0.18);
+  border-radius: 8px;
+  background: #060b14;
+  padding: 8px 9px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  word-break: break-word;
+}
+#${ROOT_ID} .ocs-grade-input {
+  width: 105px !important;
+  flex: 0 1 115px;
+  padding: 5px 7px !important;
+  font-size: 11.5px !important;
 }
 #${ROOT_ID} .ocs-meter {
   height: 8px;
@@ -305,12 +429,45 @@ const STUDIO_CSS = `
   display: inline-flex;
   align-items: center;
   gap: 6px;
-  font: 600 11.5px/1.2 var(--font-mono, ui-monospace, monospace);
+  font: 600 11.5px/1.25 var(--font-mono, ui-monospace, monospace);
   color: #cbd5e1;
   cursor: pointer;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 #${ROOT_ID} .ocs-check input {
   width: auto;
+  flex: 0 0 auto;
+}
+@media (max-width: 540px) {
+  #${ROOT_ID} .ocs-header {
+    padding: 10px 12px;
+    gap: 6px;
+  }
+  #${ROOT_ID} .ocs-kicker {
+    font-size: 9px;
+    letter-spacing: 0.06em;
+  }
+  #${ROOT_ID} .ocs-title {
+    font-size: 14px;
+  }
+  #${ROOT_ID} .ocs-body {
+    padding: 12px 10px 24px;
+  }
+  #${ROOT_ID} .ocs-grid,
+  #${ROOT_ID} .ocs-lb-grid {
+    grid-template-columns: 1fr;
+  }
+  #${ROOT_ID} .ocs-field {
+    flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+  }
+  #${ROOT_ID} .ocs-grade-input {
+    width: 100% !important;
+    flex: 1 1 100%;
+  }
 }
 `;
 
@@ -395,6 +552,181 @@ export function computeClientVilleEProcess(
   };
 }
 
+function tomorrowUtcDateStr(nowMs = Date.now()) {
+  return new Date(nowMs + 86_400_000).toISOString().slice(0, 10);
+}
+
+function deriveFutureWindowIso(
+  dateOrIso,
+  fallbackHours = 24,
+  nowMs = Date.now(),
+) {
+  const raw = String(dateOrIso || '').trim();
+  let parsedMs = NaN;
+  if (/^\d{4}-\d{2}-\d{2}$/.test(raw)) {
+    parsedMs = Date.parse(`${raw}T12:00:00Z`);
+  } else if (raw) {
+    parsedMs = Date.parse(raw);
+  }
+  const minValidMs = nowMs + 60_000;
+  if (Number.isFinite(parsedMs) && parsedMs > minValidMs) {
+    return new Date(parsedMs).toISOString();
+  }
+  return new Date(nowMs + fallbackHours * 3_600_000).toISOString();
+}
+
+export const CANONICAL_LEADERBOARD_ENGINES = Object.freeze([
+  { id: 'ENG_01_AFLW_CONSENSUS_HAWKES_ML', shortCode: 'ENG_01' },
+  { id: 'ENG_02_NRL_HCAP_STRAIN_ELO_OPEN_CLV', shortCode: 'ENG_02' },
+  { id: 'ENG_03_NRL_HCAP_ALIGNED_HAWKES_OPEN_CLV', shortCode: 'ENG_03' },
+  { id: 'ENG_04_NRL_ML_STRAIN_ELO_OPEN_CLV', shortCode: 'ENG_04' },
+  { id: 'ENG_05_AFL_TOTALS_MARVEL_INDOOR_OVER', shortCode: 'ENG_05' },
+  { id: 'ENG_06_AFL_TOTALS_LOW_PACE_UNDER', shortCode: 'ENG_06' },
+  { id: 'ENG_07_CSEP532_SEISMIC_ETAS_BDROP_LAIC', shortCode: 'ENG_07' },
+  { id: 'ENG_08_GFZ_G2_BARTELS_27D_SPACE_WEATHER', shortCode: 'ENG_08' },
+  { id: 'EXPERIMENTAL_OPT_IN', shortCode: 'EXP/.OPH' },
+]);
+
+const CANONICAL_ENGINE_ID_SET = new Set(
+  CANONICAL_LEADERBOARD_ENGINES.map((entry) => entry.id),
+);
+
+function normalizeLeaderboardBucket(engineId) {
+  const id = String(engineId || '').trim();
+  if (CANONICAL_ENGINE_ID_SET.has(id)) return id;
+  return 'EXPERIMENTAL_OPT_IN';
+}
+
+export function normalizeTelemetrySnapshot(rec = {}) {
+  const snap =
+    rec?.telemetrySnapshot && typeof rec.telemetrySnapshot === 'object'
+      ? rec.telemetrySnapshot
+      : {};
+  const finiteOrNull = (val) => {
+    if (val === null || val === undefined || val === '') return null;
+    const n = Number(val);
+    return Number.isFinite(n) ? n : null;
+  };
+  const openOdds = finiteOrNull(snap.openOdds);
+  const closeOdds = finiteOrNull(snap.closeOdds);
+  const openLine = finiteOrNull(snap.openLine);
+  const closeLine = finiteOrNull(snap.closeLine);
+  const lineAdjustedClv =
+    finiteOrNull(snap.lineAdjustedClv) ?? finiteOrNull(rec.clvPct);
+  return {
+    bValue: finiteOrNull(snap.bValue),
+    etasScore: finiteOrNull(snap.etasScore),
+    infraCounts:
+      snap.infraCounts && typeof snap.infraCounts === 'object'
+        ? {
+            cables: Number(snap.infraCounts.cables) || 0,
+            dams: Number(snap.infraCounts.dams) || 0,
+            datacenters: Number(snap.infraCounts.datacenters) || 0,
+            military: Number(snap.infraCounts.military) || 0,
+          }
+        : null,
+    hawkesMomentum: finiteOrNull(snap.hawkesMomentum),
+    hawkesStrain: finiteOrNull(snap.hawkesStrain),
+    ophisScore: finiteOrNull(snap.ophisScore),
+    hurst126d: finiteOrNull(snap.hurst126d),
+    openOdds,
+    closeOdds,
+    openLine,
+    closeLine,
+    lineAdjustedClv,
+    bakerMcHaleStake: finiteOrNull(snap.bakerMcHaleStake),
+    conformalBand80: Array.isArray(snap.conformalBand80)
+      ? [...snap.conformalBand80]
+      : null,
+    conformalBand90: Array.isArray(snap.conformalBand90)
+      ? [...snap.conformalBand90]
+      : null,
+    sha256: rec?.sha256 || null,
+    createdAt: rec?.createdAt || null,
+    targetWindowStart: rec?.targetWindowStart || null,
+    outcome: rec?.outcome || 'PENDING',
+  };
+}
+
+/**
+ * Compute per-engine diagnostic roll-up across ENG_01..ENG_08 + EXPERIMENTAL_OPT_IN/.oph.
+ */
+export function computeMultiEngineLeaderboard(records = []) {
+  const buckets = new Map();
+  for (const def of CANONICAL_LEADERBOARD_ENGINES) {
+    buckets.set(def.id, []);
+  }
+  for (const rec of Array.isArray(records) ? records : []) {
+    if (!rec) continue;
+    const key = normalizeLeaderboardBucket(rec.engineId);
+    buckets.get(key).push(rec);
+  }
+  return CANONICAL_LEADERBOARD_ENGINES.map((def) => {
+    const list = buckets.get(def.id) || [];
+    const ville = computeClientVilleEProcess(list);
+    const clvVals = [];
+    let totalStake = 0;
+    let totalProfit = 0;
+    for (const rec of list) {
+      const snap = normalizeTelemetrySnapshot(rec);
+      if (snap.lineAdjustedClv !== null) {
+        clvVals.push(snap.lineAdjustedClv);
+      }
+      const outcome = String(rec.outcome || 'PENDING').toUpperCase();
+      if (
+        outcome === 'HIT' ||
+        outcome === 'WIN' ||
+        outcome === 'MISS' ||
+        outcome === 'LOSS'
+      ) {
+        const stake =
+          snap.bakerMcHaleStake !== null && snap.bakerMcHaleStake > 0
+            ? snap.bakerMcHaleStake
+            : 1.0;
+        const odds =
+          snap.openOdds !== null && snap.openOdds > 1.01
+            ? snap.openOdds
+            : 1 / clampProb(Number(rec.pMkt ?? 0.5));
+        totalStake += stake;
+        if (outcome === 'HIT' || outcome === 'WIN') {
+          totalProfit += stake * (odds - 1);
+        } else {
+          totalProfit -= stake;
+        }
+      }
+    }
+    const gradedN = ville.gradedCount;
+    const hitPct =
+      gradedN > 0 ? Math.round((ville.wins / gradedN) * 1000) / 10 : null;
+    const meanClvPct =
+      clvVals.length > 0
+        ? Math.round(
+            (clvVals.reduce((acc, v) => acc + v, 0) / clvVals.length) * 100,
+          ) / 100
+        : null;
+    const roiPct =
+      totalStake > 0
+        ? Math.round((totalProfit / totalStake) * 1000) / 10
+        : null;
+    return {
+      engineId: def.id,
+      shortCode: def.shortCode,
+      totalN: list.length,
+      gradedN,
+      pendingN: ville.pending,
+      wins: ville.wins,
+      losses: ville.losses,
+      pushes: ville.pushes,
+      hitPct,
+      meanClvPct,
+      roiPct,
+      villeM: ville.mValue,
+      logM: ville.logM,
+      regimeBadge: ville.status,
+    };
+  });
+}
+
 /**
  * Deterministic SHA-256 hex digest using WebCrypto (`globalThis.crypto.subtle`).
  */
@@ -442,20 +774,28 @@ function el(doc, tag, props = {}, children = []) {
 
 function badgeClass(badgeText) {
   const s = String(badgeText || '').toUpperCase();
-  if (s.includes('VERIFIED_CORE') || s.includes('OUTCOME_AND_ROI')) {
+  if (
+    s.includes('VERIFIED_CORE') ||
+    s.includes('OUTCOME_AND_ROI') ||
+    s.includes('ANYTIME_VALID_PROMOTED') ||
+    s === 'HIT'
+  ) {
     return 'ocs-badge ocs-badge-core';
   }
   if (
     s.includes('EXPERIMENTAL') ||
     s.includes('WARNING') ||
-    s.includes('OPENING_CLV')
+    s.includes('OPENING_CLV') ||
+    s.includes('DORMANT') ||
+    s.includes('DATA_GUARD')
   ) {
     return 'ocs-badge ocs-badge-exp';
   }
   if (
     s.includes('QUARANTINED') ||
     s.includes('CRITICAL') ||
-    s.includes('DECAY')
+    s.includes('DECAY') ||
+    s === 'MISS'
   ) {
     return 'ocs-badge ocs-badge-warn';
   }
@@ -572,7 +912,7 @@ export function installChronosStudio(
     const statusBadge = el(doc, 'span', {
       id: 'oliv-chronos-status-badge',
       className: 'ocs-badge ocs-badge-cyan',
-      textContent: 'STAGE 3.0 · SEALED 8 ENGINES',
+      textContent: 'STAGE 3.0.1 · 8 ENGINES',
     });
 
     const header = el(doc, 'header', { className: 'ocs-header' }, [
@@ -594,10 +934,10 @@ export function installChronosStudio(
     ]);
 
     const tabDefs = [
-      { id: 'ophis', label: '1 · .oph Vault & Z-Inversion' },
-      { id: 'sports', label: '2 · 181-Club Sports & CLV' },
-      { id: 'radar', label: '3 · CSEP-532 / G2+ & Hurst DCA' },
-      { id: 'scriptorium', label: '4 · Scriptorium / Necropolis' },
+      { id: 'ophis', label: '1 · .oph Vault & Z-Inversion' }, // i18n-ignore: O.L.I.V. Chronos Studio tab
+      { id: 'sports', label: '2 · 181-Club Sports & CLV' }, // i18n-ignore: O.L.I.V. Chronos Studio tab
+      { id: 'radar', label: '3 · CSEP-532 / G2+ & Hurst DCA' }, // i18n-ignore: O.L.I.V. Chronos Studio tab
+      { id: 'scriptorium', label: '4 · Scriptorium & Dormant Vault' }, // i18n-ignore: O.L.I.V. Chronos Studio tab
     ];
 
     const tabButtons = {};
@@ -634,9 +974,15 @@ export function installChronosStudio(
       body.appendChild(panel);
     }
 
+    const stickyTop = el(
+      doc,
+      'div',
+      { id: 'oliv-chronos-sticky-top', className: 'ocs-sticky-top' },
+      [header, tabsBar],
+    );
+
     const dialog = el(doc, 'div', { className: 'ocs-dialog' }, [
-      header,
-      tabsBar,
+      stickyTop,
       body,
     ]);
     root.appendChild(dialog);
@@ -817,6 +1163,29 @@ export function installChronosStudio(
         return;
       }
       if (res.mode === 'Z_INVERSION') {
+        const lockZInvBtn = el(doc, 'button', {
+          id: 'oliv-oph-lock-zinv',
+          type: 'button',
+          className: 'ocs-btn ocs-btn-gold',
+          dataset: { lockScriptorium: 'ophis-zinv' },
+          textContent: 'Lock to Scriptorium (SHA-256)',
+        });
+        lockZInvBtn.addEventListener('click', async () => {
+          const targetWindowStart = deriveFutureWindowIso(res.targetDate, 24);
+          await registerForecast({
+            engineId: 'EXPERIMENTAL_OPT_IN',
+            targetLabel: `Ophis Z-Inversion: Z=${res.targetDate} (X2=${res.anchorX2}, ${res.solutionCount} pairs)`,
+            targetWindowStart,
+            pMkt: 0.5,
+            deltaEta: 0.2,
+            killCriterion: `Z-Inversion ${res.targetDate} · ${res.solutionCount} solved X1 pairs · Ville M_t <= 0.05 quarantine`,
+            telemetrySnapshot: {
+              ophisScore: Number(res.solutionCount) || 0,
+              hurst126d: macroData?.macroDca?.hurst126?.h ?? null,
+            },
+          });
+          switchTab('scriptorium');
+        });
         outputBox.appendChild(
           el(doc, 'div', { className: 'ocs-item' }, [
             el(doc, 'div', { className: 'ocs-row' }, [
@@ -828,11 +1197,12 @@ export function installChronosStudio(
                 className: badgeClass(res.epistemicBadge),
                 textContent: res.epistemicBadge,
               }),
-              el(doc, 'span', {
-                className: 'ocs-mono',
-                textContent: `Target Z=${res.targetDate} · Anchor X2=${res.anchorX2} · ${res.solutionCount} solved X1 pairs (${res.latencyMs}ms)`,
-              }),
+              lockZInvBtn,
             ]),
+            el(doc, 'div', {
+              className: 'ocs-mono',
+              textContent: `Target Z=${res.targetDate} · Anchor X2=${res.anchorX2} · ${res.solutionCount} solved X1 pairs (${res.latencyMs}ms)`,
+            }),
           ]),
         );
         for (const sol of (res.solutions || []).slice(0, 10)) {
@@ -861,6 +1231,31 @@ export function installChronosStudio(
       }
 
       const caution = res.smallMsrfCaution;
+      const topHit = res.topHits?.[0] || null;
+      const lockFwdBtn = el(doc, 'button', {
+        id: 'oliv-oph-lock-forward',
+        type: 'button',
+        className: 'ocs-btn ocs-btn-gold',
+        dataset: { lockScriptorium: 'ophis-forward' },
+        textContent: 'Lock to Scriptorium (SHA-256)',
+      });
+      lockFwdBtn.addEventListener('click', async () => {
+        const targetWindowStart = deriveFutureWindowIso(topHit?.date, 24);
+        await registerForecast({
+          engineId: 'EXPERIMENTAL_OPT_IN',
+          targetLabel: `.oph ${res.name || nameInput.value.trim() || 'Projection'} -> ${topHit?.date || targetWindowStart.slice(0, 10)} (Score ${topHit?.score ?? 0})`,
+          targetWindowStart,
+          pMkt: 0.5,
+          deltaEta: 0.2,
+          killCriterion: `Layer ${res.layer} · ${res.vortexToleranceMode} · Ville M_t <= 0.05 quarantine`,
+          telemetrySnapshot: {
+            ophisScore: Number(topHit?.score ?? 0),
+            hurst126d: macroData?.macroDca?.hurst126?.h ?? null,
+          },
+        });
+        switchTab('scriptorium');
+      });
+
       outputBox.appendChild(
         el(doc, 'div', { className: 'ocs-item' }, [
           el(doc, 'div', { className: 'ocs-row' }, [
@@ -880,6 +1275,7 @@ export function installChronosStudio(
                 ? `SMALL-MSRF <=45 LIVE-WIRE 0.5x [${caution.opposingSmallMsrfNumbers.join(',')}]`
                 : 'SMALL-MSRF CLEAR (1.0x)',
             }),
+            lockFwdBtn,
           ]),
           el(doc, 'div', {
             className: 'ocs-mono',
@@ -1020,7 +1416,14 @@ export function installChronosStudio(
     panel.appendChild(
       el(doc, 'div', { className: 'ocs-grid' }, [
         el(doc, 'div', { className: 'ocs-card' }, [
-          el(doc, 'h3', { textContent: '3-Layer .oph Container Workbench' }),
+          el(doc, 'h3', {
+            textContent: '3-Layer .oph Container Workbench (Forward Ophis v12)',
+          }),
+          el(doc, 'p', {
+            className: 'ocs-helper',
+            textContent:
+              'Project forward dates across three isolated .oph layers (Event, Market, or Subjective Operator). Exact Integer Tenths Vortex mode guarantees 24/24 deterministic parity.',
+          }),
           el(doc, 'div', { className: 'ocs-row' }, [
             el(doc, 'div', { className: 'ocs-field' }, [
               el(doc, 'label', {
@@ -1077,7 +1480,14 @@ export function installChronosStudio(
           ]),
         ]),
         el(doc, 'div', { className: 'ocs-card' }, [
-          el(doc, 'h3', { textContent: 'Backward Z-Inversion Solver' }),
+          el(doc, 'h3', {
+            textContent: 'Backward Z-Inversion Solver (Reverse Date Finder)',
+          }),
+          el(doc, 'p', {
+            className: 'ocs-helper',
+            textContent:
+              'Solve backward from a target Z-date and anchor X2 to discover exact predecessor X1 dates and matching 631-MSRF interval families.',
+          }),
           el(doc, 'div', { className: 'ocs-row' }, [
             el(doc, 'div', { className: 'ocs-field' }, [
               el(doc, 'label', {
@@ -1145,7 +1555,7 @@ export function installChronosStudio(
     const matchDateInput = el(doc, 'input', {
       id: 'oliv-sports-date',
       type: 'text',
-      value: '2026-04-18',
+      value: tomorrowUtcDateStr(),
       enterkeyhint: 'go',
     });
     const homeOddsInput = el(doc, 'input', {
@@ -1173,14 +1583,14 @@ export function installChronosStudio(
       id: 'oliv-sports-close-home',
       type: 'number',
       step: '0.01',
-      placeholder: 'Optional Close Home',
+      placeholder: 'Optional Close Home', // i18n-ignore: O.L.I.V. Chronos Studio input
       enterkeyhint: 'go',
     });
     const closeAwayOddsInput = el(doc, 'input', {
       id: 'oliv-sports-close-away',
       type: 'number',
       step: '0.01',
-      placeholder: 'Optional Close Away',
+      placeholder: 'Optional Close Away', // i18n-ignore: O.L.I.V. Chronos Studio input
       enterkeyhint: 'go',
     });
 
@@ -1255,6 +1665,7 @@ export function installChronosStudio(
         result: 'WIN',
         location: 'HOME',
       });
+      // i18n-ignore: O.L.I.V. Chronos Studio dynamic win counter
       appendHomeWinBtn.textContent = `+1 Home Win (${appendedHomeResults.length})`;
     });
     appendAwayWinBtn.addEventListener('click', () => {
@@ -1263,6 +1674,7 @@ export function installChronosStudio(
         result: 'WIN',
         location: 'AWAY',
       });
+      // i18n-ignore: O.L.I.V. Chronos Studio dynamic win counter
       appendAwayWinBtn.textContent = `+1 Away Win (${appendedAwayResults.length})`;
     });
 
@@ -1316,20 +1728,65 @@ export function installChronosStudio(
       }
 
       const logBtn = el(doc, 'button', {
+        id: 'oliv-sports-lock-scriptorium',
         type: 'button',
         className: 'ocs-btn ocs-btn-gold',
-        textContent: 'Pre-Register to Scriptorium (SHA-256)',
+        dataset: { lockScriptorium: 'sports' },
+        textContent: 'Lock to Scriptorium (SHA-256)',
       });
       logBtn.addEventListener('click', async () => {
         const top = res.signals?.[0];
-        const futureIso = new Date(Date.now() + 86_400_000).toISOString();
+        const openHome = Number(homeOddsInput.value) || null;
+        const openAway = Number(awayOddsInput.value) || null;
+        const isAwaySide = String(top?.side || '')
+          .toUpperCase()
+          .includes('AWAY');
+        const openOdds =
+          Number(top?.decimalOdds) || (isAwaySide ? openAway : openHome);
+        const closeOdds = isAwaySide
+          ? Number(closeAwayOddsInput.value) || null
+          : Number(closeHomeOddsInput.value) || null;
+        const openLine = Number(totalLineInput.value) || null;
+        const impliedFromOpen =
+          openOdds && openOdds > 1.01 ? clampProb(1 / openOdds) : 0.5;
+        const pMkt =
+          top?.pMkt ??
+          (isAwaySide ? res.marketProbs?.pAway : res.marketProbs?.pHome) ??
+          impliedFromOpen;
+        const targetWindowStart = deriveFutureWindowIso(
+          matchDateInput.value.trim(),
+          24,
+        );
+        const lineAdjustedClv = isAwaySide
+          ? (res.clv?.moneylineAway?.clvProbPct ?? null)
+          : (res.clv?.moneylineHome?.clvProbPct ?? null);
         await registerForecast({
           engineId: top?.engineId || 'ENG_01_AFLW_CONSENSUS_HAWKES_ML',
           targetLabel: `${res.league}: ${res.home?.name} vs ${res.away?.name} (${top ? `${top.market} ${top.side}` : 'WATCH'})`,
-          targetWindowStart: futureIso,
-          pMkt: top?.pMkt ?? res.marketProbs?.pHome ?? 0.5,
+          targetWindowStart,
+          pMkt,
           deltaEta: top?.deltaEta ?? 0.25,
           killCriterion: `Overround ${res.overround} · Baker-McHale ${top?.recommendedStakeUnits ?? 0}u · Conformal80 [${res.conformal?.marginHome?.band80?.join(', ')}]`,
+          telemetrySnapshot: {
+            openOdds,
+            closeOdds,
+            openLine,
+            closeLine: null,
+            lineAdjustedClv,
+            bakerMcHaleStake:
+              top?.recommendedStakeUnits ?? res.totalRecommendedUnits ?? 0,
+            conformalBand80: res.conformal?.marginHome?.band80 || null,
+            conformalBand90: res.conformal?.marginHome?.band90 || null,
+            hawkesMomentum:
+              res.hawkes?.deltaMomentum ?? res.hawkes?.homeMomentum ?? null,
+            hawkesStrain:
+              res.hawkes?.deltaStrain ?? res.hawkes?.awayStrain ?? null,
+            ophisScore:
+              res.ophisDualTrack?.deltaScore ??
+              res.ophisDualTrack?.homeScore ??
+              null,
+            hurst126d: macroData?.macroDca?.hurst126?.h ?? null,
+          },
         });
         switchTab('scriptorium');
       });
@@ -1409,9 +1866,10 @@ export function installChronosStudio(
 
     aflAutofillBtn.addEventListener('click', async () => {
       try {
+        const yearNow = new Date().getUTCFullYear();
         const res = await fetchChronosJson(
           targetWindow,
-          '/api/oliv/chronos/afl-fixtures?year=2026&round=6',
+          `/api/oliv/chronos/afl-fixtures?year=${yearNow}&round=6`,
         );
         fixturesList.replaceChildren();
         for (const fx of (res.fixtures || []).slice(0, 6)) {
@@ -1445,7 +1903,12 @@ export function installChronosStudio(
       el(doc, 'div', { className: 'ocs-card' }, [
         el(doc, 'h3', {
           textContent:
-            'Pre-Hydrated 181-Club Sports, Totals & 4-Way CLV Desk (MLB Locked PASS)',
+            'Pre-Hydrated 181-Club Sports, Totals & 4-Way CLV Desk (MLB Dormant)',
+        }),
+        el(doc, 'p', {
+          className: 'ocs-helper',
+          textContent:
+            'Scan pre-hydrated Elo, Hawkes strain, and Ophis dual-track signals with Shrunk Baker-McHale Kelly staking (<=3.0u cap), Split Conformal 80%/90% bands, and 4-way CLV tracking.',
         }),
         el(doc, 'div', { className: 'ocs-row' }, [
           el(doc, 'div', { className: 'ocs-field' }, [
@@ -1472,7 +1935,7 @@ export function installChronosStudio(
           el(doc, 'div', { className: 'ocs-field' }, [
             el(doc, 'label', {
               htmlFor: 'oliv-sports-date',
-              textContent: 'Match Date',
+              textContent: 'Match Date (UTC)',
             }),
             matchDateInput,
           ]),
@@ -1541,7 +2004,14 @@ export function installChronosStudio(
       return false;
     }
     const bridge = getRenderBridge();
-    const cellsToDraw = radarData?.seismic?.topAlerts?.slice(0, 20) || [cell];
+    const rawCells = radarData?.seismic?.topAlerts?.slice(0, 20) || [cell];
+    const cellsToDraw = rawCells.map((c) => ({
+      ...c,
+      regionName: c.regionName || '',
+      label: c.regionName
+        ? `${c.regionName} · #${c.cellKey}`
+        : `${c.tier || 'WATCH'} #${c.cellKey}`,
+    }));
     const arcs = cell.antipode
       ? [
           {
@@ -1551,7 +2021,7 @@ export function installChronosStudio(
             toLat: cell.antipode.lat,
             toLon: cell.antipode.lon,
             color: '#D4AF37',
-            label: `Antipode ${cell.cellKey}`,
+            label: `Antipode ${cell.regionName || cell.cellKey}`, // i18n-ignore: O.L.I.V. Chronos Studio overlay
           },
         ]
       : [];
@@ -1567,6 +2037,7 @@ export function installChronosStudio(
       }) ?? false;
     targetWindow.__OLIV_LAST_CHRONOS_FLIGHT__ = {
       cellKey: cell.cellKey,
+      regionName: cell.regionName || null,
       lat: cell.lat,
       lon: cell.lon,
       tier: cell.tier,
@@ -1631,8 +2102,35 @@ export function installChronosStudio(
       if (!data?.ok) return;
       const c = data.seismic?.counts || {};
       const g2 = data.spaceWeatherG2?.today || {};
-      const infraTot =
-        data.seismic?.infrastructureSummary?.activeAlertCellsInfra || {};
+      const infraSummary = data.seismic?.infrastructureSummary || {};
+      const infraTot = infraSummary.activeAlertCellsInfra || {};
+      const infraZoneLabel = infraSummary.zoneLabel || 'Cell + Coastal Zone';
+
+      const lockG2Btn = el(doc, 'button', {
+        id: 'oliv-radar-lock-g2',
+        type: 'button',
+        className: 'ocs-btn ocs-btn-gold',
+        dataset: { lockScriptorium: 'eng08-g2' },
+        textContent: 'Lock G2+ Alert to Scriptorium (SHA-256)',
+      });
+      lockG2Btn.addEventListener('click', async () => {
+        const targetWindowStart = deriveFutureWindowIso(null, 24);
+        const g2Score = Number(g2.bartelsScore ?? 0);
+        await registerForecast({
+          engineId: 'ENG_08_GFZ_G2_BARTELS_27D_SPACE_WEATHER',
+          targetLabel: `ENG_08 G2+ Geomagnetic Watch (${g2.status || 'QUIET'} · Bartels ${g2Score.toFixed(2)})`,
+          targetWindowStart,
+          pMkt: g2.status === 'G2_PLUS_ALERT' ? 0.25 : 0.12,
+          deltaEta: 0.4,
+          killCriterion: `NOAA/GFZ G2+ (Kp >= 6) within 24h window · Bartels q80=${g2.thresholdQ80 ?? 1.13}`,
+          telemetrySnapshot: {
+            ophisScore: g2Score,
+            hurst126d: macroData?.macroDca?.hurst126?.h ?? null,
+          },
+        });
+        switchTab('scriptorium');
+      });
+
       radarSummary.appendChild(
         el(doc, 'div', { className: 'ocs-item' }, [
           el(doc, 'div', { className: 'ocs-row' }, [
@@ -1652,6 +2150,7 @@ export function installChronosStudio(
               className: 'ocs-badge ocs-badge-cyan',
               textContent: `WATCH ${c.WATCH ?? 0}`,
             }),
+            lockG2Btn,
           ]),
           el(doc, 'div', {
             className: 'ocs-mono',
@@ -1659,12 +2158,26 @@ export function installChronosStudio(
           }),
           el(doc, 'div', {
             className: 'ocs-mono',
-            textContent: `Critical Infra inside Active Cells: ${infraTot.cables ?? 0} submarine cables · ${infraTot.dams ?? 0} dams · ${infraTot.datacenters ?? 0} data centers · ${infraTot.military ?? 0} military sites`,
+            textContent: `Critical Infra inside Active Cells (${infraZoneLabel}): ${infraTot.cables ?? 0} submarine cables · ${infraTot.dams ?? 0} dams · ${infraTot.datacenters ?? 0} data centers · ${infraTot.military ?? 0} military sites`,
           }),
         ]),
       );
 
       for (const cell of (data.seismic?.topAlerts || []).slice(0, 10)) {
+        const bValNum = Number(cell.bValue ?? cell.bShort);
+        const etasValNum = Number(
+          cell.etasScore ?? cell.etasIntensity ?? cell.etasLog,
+        );
+        const bDisplay = Number.isFinite(bValNum)
+          ? bValNum.toFixed(3)
+          : '0.000';
+        const etasDisplay = Number.isFinite(etasValNum)
+          ? etasValNum.toFixed(3)
+          : '0.000';
+        const regionLabel = cell.regionName || 'Active Tectonic Arc';
+        const inf = cell.infra || {};
+        const cellZoneLabel = inf.zoneLabel || infraZoneLabel;
+
         const flyBtn = el(doc, 'button', {
           type: 'button',
           className: 'ocs-btn ocs-btn-gold',
@@ -1672,22 +2185,58 @@ export function installChronosStudio(
           textContent: 'Fly to Stress Cell',
         });
         flyBtn.addEventListener('click', () => flyToStressCell(cell));
-        const inf = cell.infra || {};
+
+        const lockCellBtn = el(doc, 'button', {
+          type: 'button',
+          className: 'ocs-btn',
+          dataset: { lockCell: cell.cellKey, lockScriptorium: 'eng07-cell' },
+          textContent: 'Lock to Scriptorium (SHA-256)',
+        });
+        lockCellBtn.addEventListener('click', async () => {
+          const targetWindowStart = deriveFutureWindowIso(null, 72);
+          await registerForecast({
+            engineId: 'ENG_07_CSEP532_SEISMIC_ETAS_BDROP_LAIC',
+            targetLabel: `${regionLabel} · Cell #${cell.cellKey} (${cell.tier})`,
+            targetWindowStart,
+            pMkt:
+              cell.tier === 'CRITICAL_LAIC'
+                ? 0.18
+                : cell.tier === 'WARNING'
+                  ? 0.12
+                  : 0.08,
+            deltaEta: 0.45,
+            killCriterion: `M>=5.5 inside 5°x5° Cell #${cell.cellKey} (${regionLabel}) within 72h · b(t)=${bDisplay}, ETAS=${etasDisplay}`,
+            telemetrySnapshot: {
+              bValue: Number.isFinite(bValNum) ? bValNum : null,
+              etasScore: Number.isFinite(etasValNum) ? etasValNum : null,
+              infraCounts: {
+                cables: Number(inf.cables) || 0,
+                dams: Number(inf.dams) || 0,
+                datacenters: Number(inf.datacenters) || 0,
+                military: Number(inf.military) || 0,
+              },
+              hurst126d: macroData?.macroDca?.hurst126?.h ?? null,
+            },
+          });
+          switchTab('scriptorium');
+        });
+
         stressCellsList.appendChild(
           el(doc, 'div', { className: 'ocs-item' }, [
             el(doc, 'div', { className: 'ocs-row' }, [
               el(doc, 'strong', {
-                textContent: `${cell.cellKey} (${cell.lat}°, ${cell.lon}°)`,
+                textContent: `${regionLabel} · Cell #${cell.cellKey} (${cell.lat}°, ${cell.lon}°)`,
               }),
               el(doc, 'span', {
                 className: badgeClass(cell.tier),
                 textContent: cell.tier,
               }),
               flyBtn,
+              lockCellBtn,
             ]),
             el(doc, 'div', {
               className: 'ocs-mono',
-              textContent: `b(t)=${cell.bValue ?? 'n/a'} · ETAS=${cell.etasIntensity ?? 'n/a'} · Infra: cables=${inf.cables ?? 0}, dams=${inf.dams ?? 0}, DC=${inf.datacenters ?? 0}, mil=${inf.military ?? 0}`,
+              textContent: `b(t)=${bDisplay} · ETAS=${etasDisplay} · Infra (${cellZoneLabel}): cables=${inf.cables ?? 0}, dams=${inf.dams ?? 0}, DC=${inf.datacenters ?? 0}, mil=${inf.military ?? 0}`,
             }),
           ]),
         );
@@ -1723,7 +2272,7 @@ export function installChronosStudio(
           ]),
           el(doc, 'div', {
             className: 'ocs-mono',
-            textContent: `H(126d)=${dca.hurst126?.h} · H(252d)=${dca.hurst252?.h} · Bounds [0.5x–2.0x] · Gann/ZigZag Sniping Permanently Blocked`,
+            textContent: `H(126d)=${dca.hurst126?.h} · H(252d)=${dca.hurst252?.h} · Bounds [0.5x–2.0x] · Gann/ZigZag Standalone Dormant`,
           }),
           el(doc, 'div', {
             className: 'ocs-mono',
@@ -1786,6 +2335,11 @@ export function installChronosStudio(
           textContent:
             'ENG_07 CSEP-532 Seismic, ENG_08 G2+ GIC & Critical Infrastructure Fusion',
         }),
+        el(doc, 'p', {
+          className: 'ocs-helper',
+          textContent:
+            'Tracks 532 active tectonic cells using CSEP-532 Reference-Intensity ETAS gain and Gutenberg-Richter b(t) drops, fused with 27.2753d Bartels G2+ alerts and Cell + Coastal Zone infrastructure.',
+        }),
         el(doc, 'div', { className: 'ocs-row' }, [
           refreshLiveBtn,
           clearOverlaysBtn,
@@ -1799,6 +2353,11 @@ export function installChronosStudio(
         el(doc, 'h3', {
           textContent:
             '8-Vector Isometric Chronicon & Rolling Hurst 0.5x–2.0x Weekly Tranche DCA',
+        }),
+        el(doc, 'p', {
+          className: 'ocs-helper',
+          textContent:
+            'Scales weekly accumulation across [0.5x–2.0x] using rolling Hurst memory; values inside the [0.45, 0.55] Random-Walk Veto hold flat at 1.0x.',
         }),
         el(doc, 'div', { className: 'ocs-row' }, [
           el(doc, 'div', { className: 'ocs-field' }, [
@@ -1825,7 +2384,7 @@ export function installChronosStudio(
     refs.loadMacro = loadMacro;
   };
 
-  /* ── TAB 4: SCRIPTORIUM / NECROPOLIS WEBCRYPTO SHA-256 FORWARD LEDGER ── */
+  /* ── TAB 4: SCRIPTORIUM & DORMANT HYPOTHESIS VAULT (WEBCRYPTO SHA-256) ── */
   const registerForecast = async ({
     engineId,
     targetLabel,
@@ -1833,6 +2392,7 @@ export function installChronosStudio(
     pMkt = 0.5,
     deltaEta = 0.25,
     killCriterion = 'Wald M_t <= 0.05 decay quarantine',
+    telemetrySnapshot = null,
   }) => {
     const createdAt = new Date().toISOString();
     const startMs = Date.parse(targetWindowStart);
@@ -1852,33 +2412,92 @@ export function installChronosStudio(
       killCriterion: String(killCriterion || '').trim(),
     };
     const sha256 = await computeSha256Hex(corePayload);
-    const record = {
+    const baseRecord = {
       id: `scr-${Date.now()}-${sha256.slice(0, 8)}`,
       ...corePayload,
       sha256,
       outcome: 'PENDING',
-      clvPct: null,
+      clvPct:
+        telemetrySnapshot &&
+        Number.isFinite(Number(telemetrySnapshot.lineAdjustedClv))
+          ? Number(telemetrySnapshot.lineAdjustedClv)
+          : null,
       gradedAt: null,
+      telemetrySnapshot: telemetrySnapshot || {},
     };
-    scriptoriumRecords.unshift(record);
+    baseRecord.telemetrySnapshot = normalizeTelemetrySnapshot(baseRecord);
+    scriptoriumRecords.unshift(baseRecord);
     scriptoriumRecords = scriptoriumRecords.slice(0, 500);
     await persistScriptorium();
     refs.renderScriptorium?.();
-    return record;
+    return baseRecord;
   };
 
-  const gradeForecast = async (recordId, outcome, clvPct = null) => {
+  const gradeForecast = async (recordId, outcome, clvOrOpts = null) => {
     const rec = scriptoriumRecords.find((r) => r.id === recordId);
     if (!rec) return null;
     rec.outcome = String(outcome || 'PENDING').toUpperCase();
     rec.gradedAt = new Date().toISOString();
-    if (clvPct !== null && Number.isFinite(Number(clvPct))) {
-      rec.clvPct = Number(clvPct);
+    const snap = normalizeTelemetrySnapshot(rec);
+    let clvPct = null;
+    if (clvOrOpts !== null && typeof clvOrOpts === 'object') {
+      if (
+        Number.isFinite(Number(clvOrOpts.closeOdds)) &&
+        Number(clvOrOpts.closeOdds) > 1.01
+      ) {
+        snap.closeOdds = Number(clvOrOpts.closeOdds);
+      }
+      if (
+        clvOrOpts.closeLine !== undefined &&
+        clvOrOpts.closeLine !== null &&
+        clvOrOpts.closeLine !== '' &&
+        Number.isFinite(Number(clvOrOpts.closeLine))
+      ) {
+        snap.closeLine = Number(clvOrOpts.closeLine);
+      }
+      if (
+        clvOrOpts.clvPct !== undefined &&
+        clvOrOpts.clvPct !== null &&
+        Number.isFinite(Number(clvOrOpts.clvPct))
+      ) {
+        clvPct = Number(clvOrOpts.clvPct);
+      } else if (snap.closeOdds !== null) {
+        const baseOpenOdds =
+          snap.openOdds !== null && snap.openOdds > 1.01
+            ? snap.openOdds
+            : 1 / clampProb(Number(rec.pMkt ?? 0.5));
+        const probEdge = (1 / snap.closeOdds - 1 / baseOpenOdds) * 100;
+        const lineAdj =
+          snap.openLine !== null && snap.closeLine !== null
+            ? (snap.closeLine - snap.openLine) * 0.25
+            : 0;
+        clvPct = Math.round((probEdge + lineAdj) * 100) / 100;
+      }
+    } else if (clvOrOpts !== null && Number.isFinite(Number(clvOrOpts))) {
+      clvPct = Number(clvOrOpts);
     }
+    if (clvPct !== null) {
+      rec.clvPct = clvPct;
+      snap.lineAdjustedClv = clvPct;
+    }
+    snap.outcome = rec.outcome;
+    rec.telemetrySnapshot = snap;
     await persistScriptorium();
     refs.renderScriptorium?.();
     return rec;
   };
+
+  const buildScriptoriumExportPayload = () => ({
+    schemaVersion: '3.0.1',
+    schema: 'oliv.scriptorium.v301',
+    exportedAt: new Date().toISOString(),
+    ville: computeClientVilleEProcess(scriptoriumRecords),
+    engineLeaderboard: computeMultiEngineLeaderboard(scriptoriumRecords),
+    records: scriptoriumRecords.map((rec) => ({
+      ...rec,
+      telemetrySnapshot: normalizeTelemetrySnapshot(rec),
+    })),
+  });
 
   const buildTab4Scriptorium = (panel) => {
     const engInput = el(
@@ -1894,13 +2513,14 @@ export function installChronosStudio(
         'ENG_06_AFL_TOTALS_LOW_PACE_UNDER',
         'ENG_07_CSEP532_SEISMIC_ETAS_BDROP_LAIC',
         'ENG_08_GFZ_G2_BARTELS_27D_SPACE_WEATHER',
+        'EXPERIMENTAL_OPT_IN',
       ].map((id) => el(doc, 'option', { value: id, textContent: id })),
     );
 
     const labelInput = el(doc, 'input', {
       id: 'oliv-scr-label',
       type: 'text',
-      placeholder: 'Forecast description (e.g. ENG_01 Geelong ML)',
+      placeholder: 'Forecast description (e.g. ENG_01 Geelong ML)', // i18n-ignore: O.L.I.V. Chronos Studio input
       enterkeyhint: 'go',
     });
     const windowInput = el(doc, 'input', {
@@ -1948,6 +2568,10 @@ export function installChronosStudio(
       id: 'oliv-scr-ville-meter',
       className: 'ocs-item',
     });
+    const leaderboardBox = el(doc, 'div', {
+      id: 'oliv-scr-leaderboard',
+      className: 'ocs-lb-grid',
+    });
     const ledgerList = el(doc, 'div', {
       id: 'oliv-scr-ledger',
       className: 'ocs-list',
@@ -1956,7 +2580,7 @@ export function installChronosStudio(
     const necroSearchInput = el(doc, 'input', {
       id: 'oliv-necro-search',
       type: 'search',
-      placeholder: 'Filter Necropolis (e.g. MLB, Rule 54, SSB, Gann)...',
+      placeholder: 'Filter Dormant Vault (e.g. MLB, Rule 54, SSB, Gann)...', // i18n-ignore: O.L.I.V. Chronos Studio search
       enterkeyhint: 'go',
     });
     const necroList = el(doc, 'div', {
@@ -1967,27 +2591,44 @@ export function installChronosStudio(
     const renderNecropolis = () => {
       necroList.replaceChildren();
       const q = necroSearchInput.value.trim().toLowerCase();
-      const items = (manifestData?.necropolis || []).filter(
+      const rawItems =
+        manifestData?.dormantVault || manifestData?.necropolis || [];
+      const items = rawItems.filter(
         (item) =>
           !q ||
           item.id.toLowerCase().includes(q) ||
           item.domain.toLowerCase().includes(q) ||
-          item.summary.toLowerCase().includes(q),
+          item.summary.toLowerCase().includes(q) ||
+          String(item.candidateCofactor || '')
+            .toLowerCase()
+            .includes(q),
       );
       for (const item of items) {
+        const statusText = String(
+          item.status || 'DORMANT_STANDALONE · AWAITING_COFACTORS',
+        );
+        const statusBadgeCls = statusText.includes('SUBSUMED')
+          ? 'ocs-badge ocs-badge-cyan'
+          : 'ocs-badge ocs-badge-exp';
         necroList.appendChild(
           el(doc, 'div', { className: 'ocs-item' }, [
             el(doc, 'div', { className: 'ocs-row' }, [
               el(doc, 'strong', { textContent: item.id }),
               el(doc, 'span', {
-                className: 'ocs-badge ocs-badge-warn',
-                textContent: item.status,
+                className: statusBadgeCls,
+                textContent: statusText,
               }),
             ]),
             el(doc, 'div', {
               className: 'ocs-mono',
               textContent: `${item.summary} (${item.evidence})`,
             }),
+            item.candidateCofactor
+              ? el(doc, 'div', {
+                  className: 'ocs-cofactor',
+                  textContent: `Co-Factor Re-Test: ${item.candidateCofactor}`,
+                })
+              : null,
           ]),
         );
       }
@@ -2024,6 +2665,35 @@ export function installChronosStudio(
         }),
       );
 
+      // Multi-Engine Diagnostic Leaderboard (ENG_01..ENG_08 + EXPERIMENTAL_OPT_IN / .oph)
+      const lbRows = computeMultiEngineLeaderboard(scriptoriumRecords);
+      leaderboardBox.replaceChildren();
+      for (const row of lbRows) {
+        leaderboardBox.appendChild(
+          el(
+            doc,
+            'div',
+            {
+              className: 'ocs-lb-card',
+              dataset: { lbEngine: row.engineId },
+            },
+            [
+              el(doc, 'div', { className: 'ocs-row' }, [
+                el(doc, 'strong', { textContent: row.shortCode }),
+                el(doc, 'span', {
+                  className: badgeClass(row.regimeBadge),
+                  textContent: row.regimeBadge,
+                }),
+              ]),
+              el(doc, 'div', {
+                className: 'ocs-mono',
+                textContent: `Graded=${row.gradedN} · Pending=${row.pendingN} · Hit=${row.hitPct !== null ? `${row.hitPct}%` : '—'} · CLV=${row.meanClvPct !== null ? `${row.meanClvPct}%` : '—'} · ROI=${row.roiPct !== null ? `${row.roiPct}%` : '—'} · M_t=${row.villeM}`,
+              }),
+            ],
+          ),
+        );
+      }
+
       ledgerList.replaceChildren();
       if (scriptoriumRecords.length === 0) {
         ledgerList.appendChild(
@@ -2037,6 +2707,31 @@ export function installChronosStudio(
       }
 
       for (const rec of scriptoriumRecords.slice(0, 40)) {
+        const snap = normalizeTelemetrySnapshot(rec);
+        const closeOddsIn = el(doc, 'input', {
+          type: 'number',
+          step: '0.01',
+          className: 'ocs-grade-input',
+          placeholder: 'Close Odds', // i18n-ignore: O.L.I.V. Chronos Studio grading input
+          value: snap.closeOdds !== null ? String(snap.closeOdds) : '',
+          dataset: { closeOddsFor: rec.id },
+        });
+        const closeLineIn = el(doc, 'input', {
+          type: 'number',
+          step: '0.5',
+          className: 'ocs-grade-input',
+          placeholder: 'Close Line', // i18n-ignore: O.L.I.V. Chronos Studio grading input
+          value: snap.closeLine !== null ? String(snap.closeLine) : '',
+          dataset: { closeLineFor: rec.id },
+        });
+        const collectGradeOpts = () => ({
+          closeOdds: closeOddsIn.value.trim()
+            ? Number(closeOddsIn.value)
+            : null,
+          closeLine: closeLineIn.value.trim()
+            ? Number(closeLineIn.value)
+            : null,
+        });
         const hitBtn = el(doc, 'button', {
           type: 'button',
           className: 'ocs-btn',
@@ -2057,16 +2752,21 @@ export function installChronosStudio(
         });
         hitBtn.addEventListener(
           'click',
-          () => void gradeForecast(rec.id, 'HIT'),
+          () => void gradeForecast(rec.id, 'HIT', collectGradeOpts()),
         );
         missBtn.addEventListener(
           'click',
-          () => void gradeForecast(rec.id, 'MISS'),
+          () => void gradeForecast(rec.id, 'MISS', collectGradeOpts()),
         );
         pushBtn.addEventListener(
           'click',
-          () => void gradeForecast(rec.id, 'PUSH'),
+          () => void gradeForecast(rec.id, 'PUSH', collectGradeOpts()),
         );
+
+        const clvNote =
+          snap.lineAdjustedClv !== null
+            ? ` · CLV=${snap.lineAdjustedClv}%`
+            : '';
 
         ledgerList.appendChild(
           el(
@@ -2087,9 +2787,11 @@ export function installChronosStudio(
               ]),
               el(doc, 'div', {
                 className: 'ocs-mono',
-                textContent: `SHA-256: ${rec.sha256} · pMkt=${rec.pMkt} · Created ${rec.createdAt} < Window ${rec.targetWindowStart}`,
+                textContent: `SHA-256: ${rec.sha256} · pMkt=${rec.pMkt}${clvNote} · Created ${rec.createdAt} < Window ${rec.targetWindowStart}`,
               }),
               el(doc, 'div', { className: 'ocs-row' }, [
+                closeOddsIn,
+                closeLineIn,
                 hitBtn,
                 missBtn,
                 pushBtn,
@@ -2112,9 +2814,9 @@ export function installChronosStudio(
             manifestData?.engineCalibration?.[engInput.value]?.deltaEta ?? 0.25,
           killCriterion: killInput.value.trim(),
         });
-        scrStatusMsg.textContent = `Sealed SHA-256 ${rec.sha256.slice(0, 16)}… in olivVault`;
+        scrStatusMsg.textContent = `Sealed SHA-256 ${rec.sha256.slice(0, 16)}… in olivVault`; // i18n-ignore: O.L.I.V. Scriptorium status
       } catch (err) {
-        scrStatusMsg.textContent = `Blocked: ${err.message}`;
+        scrStatusMsg.textContent = `Blocked: ${err.message}`; // i18n-ignore: O.L.I.V. Scriptorium status
       }
     });
 
@@ -2131,32 +2833,24 @@ export function installChronosStudio(
             }),
           },
         );
+        // i18n-ignore: O.L.I.V. Scriptorium sync status
         scrStatusMsg.textContent = res.synced
-          ? `Synced ${res.savedCount} entries to Upstash Redis`
-          : `Local-only vault active (${res.mode})`;
+          ? `Synced ${res.savedCount} entries to Upstash Redis` // i18n-ignore: O.L.I.V. Scriptorium sync status
+          : `Local-only vault active (${res.mode})`; // i18n-ignore: O.L.I.V. Scriptorium sync status
       } catch (err) {
-        scrStatusMsg.textContent = `Sync notice: ${err.message}`;
+        scrStatusMsg.textContent = `Sync notice: ${err.message}`; // i18n-ignore: O.L.I.V. Scriptorium sync status
       }
     });
 
     exportScrBtn.addEventListener('click', () => {
-      const payload = JSON.stringify(
-        {
-          schema: 'oliv.scriptorium.v1',
-          exportedAt: new Date().toISOString(),
-          ville: computeClientVilleEProcess(scriptoriumRecords),
-          records: scriptoriumRecords,
-        },
-        null,
-        2,
-      );
+      const payload = JSON.stringify(buildScriptoriumExportPayload(), null, 2);
       if (typeof Blob !== 'undefined' && targetWindow.URL?.createObjectURL) {
         const url = targetWindow.URL.createObjectURL(
           new Blob([payload], { type: 'application/json' }),
         );
         const a = el(doc, 'a', {
           href: url,
-          download: 'oliv-scriptorium-ledger.json',
+          download: 'oliv-scriptorium-ledger-v301.json',
         });
         a.click();
         targetWindow.URL.revokeObjectURL(url);
@@ -2170,7 +2864,12 @@ export function installChronosStudio(
         el(doc, 'div', { className: 'ocs-card' }, [
           el(doc, 'h3', {
             textContent:
-              'Scriptorium — WebCrypto SHA-256 Forward Pre-Registration',
+              'Scriptorium — WebCrypto SHA-256 Forward Ledger & Leaderboard',
+          }),
+          el(doc, 'p', {
+            className: 'ocs-helper',
+            textContent:
+              'Lock predictions before event start with WebCrypto SHA-256. Ville e-Process M_t promotes proven edge at >= 20.0 and quarantines decay at <= 0.05.',
           }),
           el(doc, 'div', { className: 'ocs-field' }, [
             el(doc, 'label', {
@@ -2216,11 +2915,22 @@ export function installChronosStudio(
           ]),
           scrStatusMsg,
           villeBox,
+          el(doc, 'h3', {
+            textContent:
+              'Multi-Engine Diagnostic Leaderboard (ENG_01..ENG_08 + .oph)',
+          }),
+          leaderboardBox,
           ledgerList,
         ]),
         el(doc, 'div', { className: 'ocs-card' }, [
           el(doc, 'h3', {
-            textContent: 'Necropolis — Permanently Quarantined Protocols',
+            id: 'oliv-dormant-vault-heading',
+            textContent: 'DORMANT HYPOTHESIS VAULT — AWAITING CO-FACTORS',
+          }),
+          el(doc, 'p', {
+            className: 'ocs-helper',
+            textContent:
+              'Protocols that showed zero standalone lift remain gated from live VERIFIED_CORE alerts until Phase 3B/4 physical co-factors (telluric, barometric, H3 phase) are re-tested in backtest.',
           }),
           necroSearchInput,
           necroList,
@@ -2313,6 +3023,9 @@ export function installChronosStudio(
     flyToStressCell,
     registerForecast,
     gradeForecast,
+    buildScriptoriumExportPayload,
+    getMultiEngineLeaderboard: () =>
+      computeMultiEngineLeaderboard(scriptoriumRecords),
     getVilleSummary: () => computeClientVilleEProcess(scriptoriumRecords),
     getLastSportsScan: () => lastSportsScan,
     getScriptoriumRecords: () => [...scriptoriumRecords],

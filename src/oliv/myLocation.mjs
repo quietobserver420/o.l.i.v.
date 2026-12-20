@@ -1,43 +1,55 @@
 /**
- * Sovereign Client-Side GPS "My Location" Beacon & Field Pins Manager for
- * O.L.I.V. OMNI.
+ * Sovereign Client-Side 3-State Free-Explore GPS Beacon & Categorized Field
+ * Pins Manager for O.L.I.V. OMNI (Stage 3.0.1).
  *
  * Strict Privacy & Zero-Telemetry Law:
  *  - OFF on boot (0% GPS draw, zero geolocation queries until user taps).
  *  - Coordinates NEVER leave the browser: zero `fetch`, `sendBeacon`,
  *    `WebSocket`, Upstash Redis, or console logging of user lat/lon.
- *  - 3-State Tactical Cycle:
- *      0. `off`    — idle, zero watchers/entities (`window.olivGetUserLocation() === null`).
- *      1. `locate` — 1st tap: single high-accuracy fix (`getCurrentPosition`),
- *                    pulsing Electric Cyan (`#00E5FF`) puck + bright white inner
- *                    core + outer cyan halo + ground-clamped accuracy circle
- *                    rendered cleanly ABOVE saved yellow Field Pins, smooth fly-to
- *                    at `1500m` unless already zoomed `< 3000m`.
- *      2. `follow` — 2nd tap: continuous `watchPosition` + optional compass
- *                    heading wedge (`DeviceOrientationEvent`), exposing client-only
- *                    `window.olivGetUserLocation()` for distance readouts &
- *                    Stage 2 local astronomical sunset calculations.
- *      3. `off`    — 3rd tap or long-press (`>= 550ms`): `clearWatch()`, remove
- *                    orientation listeners, clear beacon/accuracy/heading
- *                    entities (`0%` idle GPS draw).
- *  - Coarse VPN/IP Guard: warns with non-blocking HUD toast whenever
- *    `coords.accuracy > 5000` meters.
- *  - Full Field Pins Manager:
- *      * 1-Tap `Drop Pin at My GPS` saved to local IndexedDB `window.olivVault`.
- *      * Tap-on-Map Pin Popover (`#oliv-waypoint-popover`) triggered via
- *        `oliv:waypoint-picked` from `__olivRenderBridge` with Rename,
- *        Copy Coords, and Delete Pin.
- *      * Compact `Pins (N)` pill beside `Drop Pin at My GPS` + `Field Pins
- *        Manager` drawer (`#oliv-pins-manager-drawer`) with 1-tap Fly To,
- *        Rename, Delete (`×`), and 2-tap confirm Clear All Pins.
+ *  - Deterministic 3-State Free-Explore GPS Cycle:
+ *      0. `off` (`GPS_OFF`)            — idle, zero watchers/entities (`window.olivGetUserLocation() === null`).
+ *      1. `locate` (`LIVE_FREE_EXPLORE`) — Tap 1: continuous `watchPosition` updating live dot,
+ *                    accuracy circle, and heading while leaving the 3D camera completely unlocked
+ *                    to spin, pan, and explore anywhere on Earth.
+ *      2. `follow` (`LIVE_FOLLOW_LOCK`)  — Tap 2: centres & follows live GPS movement, automatically
+ *                    dropping back to `LIVE_FREE_EXPLORE` whenever the user drags/pans the globe
+ *                    past the drag threshold (`18px`).
+ *      3. `off` (`GPS_OFF`)            — Tap 3 or long-press (`>= 550ms`): `clearWatch()`, remove
+ *                    orientation & drag listeners, clear beacon/accuracy/heading entities.
+ *  - Categorized, Hidable & Zoom-Clustered Field Pins:
+ *      * Master `Show / Hide All Pins` toggle in Field Pins drawer, Tap-on-Map popover,
+ *        and Sovereign Command menu (persisted in `olivVault` + `localStorage`).
+ *      * Categories: `SA Regional`, `Geology & Resources`, `Anomalies`, `Personal`, `General`,
+ *        with lossless migration of untagged pins to `General` (`visible: true`).
+ *      * Camera-altitude clustering via `window.__olivRenderBridge.syncVaultWaypoints`.
  *
  * Pure browser ESM with zero Node builtins, zero `server/` imports, and zero
  * direct renderer-library namespace bindings.
  */
 
+import { createOlivNode } from './domKit.mjs';
 import { showOlivHudToast } from './hibernateGuard.mjs';
 
 export const GPS_STATES = Object.freeze(['off', 'locate', 'follow']);
+export const GPS_MODES = Object.freeze({
+  off: 'GPS_OFF',
+  locate: 'LIVE_FREE_EXPLORE',
+  follow: 'LIVE_FOLLOW_LOCK',
+});
+export const GPS_DRAG_UNLOCK_THRESHOLD_PX = 18;
+export const PIN_CATEGORIES = Object.freeze([
+  'SA Regional',
+  'Geology & Resources',
+  'Anomalies',
+  'Personal',
+  'General',
+]);
+export const DEFAULT_PIN_CATEGORY = 'General';
+const PINS_VISIBLE_PREF_KEY = 'oliv_pins_visible_v1';
+const PINS_CATEGORY_VIS_PREF_KEY = 'oliv_pins_category_visibility_v1';
+const PINS_VISIBLE_LS_KEY = 'oliv.pins.visible.v1';
+const PINS_CATEGORY_LS_KEY = 'oliv.pins.categoryVisibility.v1';
+
 export const GPS_HIGH_ACCURACY_TIMEOUT_MS = 7_000;
 export const GPS_LOCATE_HIGH_ACCURACY_OPTIONS = Object.freeze({
   enableHighAccuracy: true,
@@ -207,15 +219,13 @@ function resolveColor(hex, alpha, geoBridge) {
   return { css: hex, alpha: alpha ?? 1 };
 }
 
-function readCameraAltitudeMeters(renderBridge, viewer, targetWindow) {
+function readCameraAltitudeMeters(renderBridge, targetWindow) {
   if (renderBridge?.isReady?.()) {
     const view = renderBridge.getCameraView?.();
     if (Number.isFinite(view?.height) && view.height >= 0) {
       return view.height;
     }
   }
-  const height = viewer?.camera?.positionCartographic?.height;
-  if (Number.isFinite(height) && height >= 0) return height;
   const fallback =
     targetWindow?.__OLIV_CAMERA_ALTITUDE_M__ ??
     globalThis.__OLIV_CAMERA_ALTITUDE_M__;
@@ -342,6 +352,12 @@ body:is(.cockpit-mode, .scene-playback-mode, .ui-clean-view, .recording-mode, .o
   color: var(--oliv-cyan, #00E5FF);
 }
 
+#oliv-pins-manager-btn[data-pins-hidden='true'] {
+  opacity: 0.48;
+  border-color: rgba(148, 163, 184, 0.36);
+  color: #94a3b8;
+}
+
 #oliv-drop-gps-pin-btn[hidden],
 #oliv-pins-manager-btn[hidden] {
   display: none !important;
@@ -399,7 +415,26 @@ body:is(.cockpit-mode, .scene-playback-mode, .ui-clean-view, .recording-mode, .o
 .oliv-wp-pop-meta {
   font: 500 11px/1.45 var(--font-mono, ui-monospace, monospace);
   color: #9fb2c8;
-  margin-bottom: 10px;
+  margin-bottom: 8px;
+}
+
+.oliv-wp-pop-cat-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-bottom: 8px;
+}
+
+.oliv-pin-cat-select {
+  flex: 1 1 auto;
+  min-width: 0;
+  height: 28px;
+  padding: 0 7px;
+  border-radius: 6px;
+  border: 1px solid rgba(0, 229, 255, 0.34);
+  background: rgba(14, 21, 35, 0.96);
+  color: #e2e8f0;
+  font: 600 11px/1.2 var(--font-mono, ui-monospace, monospace);
 }
 
 .oliv-wp-pop-rename-row {
@@ -502,6 +537,58 @@ body:is(.cockpit-mode, .scene-playback-mode, .ui-clean-view, .recording-mode, .o
   text-transform: uppercase;
 }
 
+.oliv-pins-toolbar {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 10px 12px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  background: rgba(255, 255, 255, 0.02);
+}
+
+.oliv-pins-toolbar-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.oliv-pins-cat-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.oliv-pin-cat-chip {
+  padding: 4px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(0, 229, 255, 0.36);
+  background: rgba(0, 229, 255, 0.12);
+  color: #d9f6ff;
+  font: 600 10px/1.2 var(--font-mono, ui-monospace, monospace);
+  cursor: pointer;
+}
+
+.oliv-pin-cat-chip[data-active='false'] {
+  opacity: 0.44;
+  border-color: rgba(148, 163, 184, 0.28);
+  background: rgba(15, 23, 42, 0.65);
+  color: #94a3b8;
+  text-decoration: line-through;
+}
+
+.oliv-pin-cat-badge {
+  display: inline-block;
+  margin-left: 6px;
+  padding: 1px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(212, 175, 55, 0.38);
+  background: rgba(212, 175, 55, 0.12);
+  color: #f3d77c;
+  font: 600 9.5px/1.3 var(--font-mono, ui-monospace, monospace);
+  vertical-align: middle;
+}
+
 .oliv-pins-list {
   flex: 1 1 auto;
   overflow-y: auto;
@@ -550,6 +637,7 @@ body:is(.cockpit-mode, .scene-playback-mode, .ui-clean-view, .recording-mode, .o
 
 .oliv-pin-row-actions {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 6px;
 }
@@ -588,6 +676,7 @@ export function installMyLocationBeacon(
   if (!targetWindow || !doc) {
     return {
       getState: () => 'off',
+      getMode: () => GPS_MODES.off,
       getUserLocation: () => null,
       tap: () => 'off',
       turnOff: () => 'off',
@@ -603,10 +692,12 @@ export function installMyLocationBeacon(
   let disposed = false;
   let state = 'off';
   let watchId = null;
-  let pausedFollowForHibernate = false;
+  let pausedStateForHibernate = null;
   let currentFix = null;
   let compassHeadingDeg = null;
   let orientationAttached = false;
+  let dragUnlockAttached = false;
+  let dragStartPoint = null;
   let lastCoarseWarnedAt = 0;
   let longPressTimer = null;
   let suppressNextClick = false;
@@ -615,7 +706,35 @@ export function installMyLocationBeacon(
   let activePopoverWaypoint = null;
   let clearAllArmedUntil = 0;
   let clearAllTimer = null;
+  let pinsVisible = true;
+  let pinsPrefsHydrated = false;
+  const categoryVisibility = Object.fromEntries(
+    PIN_CATEGORIES.map((cat) => [cat, true]),
+  );
   const waypointEntityIds = new Set();
+
+  const normalizePinCategory = (raw) =>
+    PIN_CATEGORIES.includes(raw) ? raw : DEFAULT_PIN_CATEGORY;
+
+  // Synchronously seed visibility preferences from localStorage if available
+  try {
+    const lsVis = targetWindow.localStorage?.getItem?.(PINS_VISIBLE_LS_KEY);
+    if (lsVis === 'false') pinsVisible = false;
+    else if (lsVis === 'true') pinsVisible = true;
+    const lsCats = targetWindow.localStorage?.getItem?.(PINS_CATEGORY_LS_KEY);
+    if (lsCats) {
+      const parsed = JSON.parse(lsCats);
+      if (parsed && typeof parsed === 'object') {
+        for (const cat of PIN_CATEGORIES) {
+          if (typeof parsed[cat] === 'boolean') {
+            categoryVisibility[cat] = parsed[cat];
+          }
+        }
+      }
+    }
+  } catch {
+    /* localStorage optional in sandboxed runtimes */
+  }
 
   const scheduleTimer =
     typeof targetWindow.setTimeout === 'function'
@@ -628,6 +747,61 @@ export function installMyLocationBeacon(
 
   const getGeolocation = () => targetWindow.navigator?.geolocation || null;
   const getActiveVault = () => vault || targetWindow.olivVault || null;
+
+  const persistPinVisibilityPrefs = async () => {
+    try {
+      targetWindow.localStorage?.setItem?.(
+        PINS_VISIBLE_LS_KEY,
+        String(pinsVisible),
+      );
+      targetWindow.localStorage?.setItem?.(
+        PINS_CATEGORY_LS_KEY,
+        JSON.stringify(categoryVisibility),
+      );
+    } catch {
+      /* ignore localStorage quota/privacy errors */
+    }
+    const activeVault = getActiveVault();
+    if (activeVault?.setPreference) {
+      try {
+        await activeVault.setPreference(PINS_VISIBLE_PREF_KEY, pinsVisible);
+        await activeVault.setPreference(PINS_CATEGORY_VIS_PREF_KEY, {
+          ...categoryVisibility,
+        });
+      } catch {
+        /* ignore vault pref write errors */
+      }
+    }
+  };
+
+  const hydratePinVisibilityPrefs = async () => {
+    if (pinsPrefsHydrated) return;
+    pinsPrefsHydrated = true;
+    const activeVault = getActiveVault();
+    if (!activeVault?.getPreference) return;
+    try {
+      const savedVis = await activeVault.getPreference(
+        PINS_VISIBLE_PREF_KEY,
+        null,
+      );
+      if (typeof savedVis === 'boolean') {
+        pinsVisible = savedVis;
+      }
+      const savedCats = await activeVault.getPreference(
+        PINS_CATEGORY_VIS_PREF_KEY,
+        null,
+      );
+      if (savedCats && typeof savedCats === 'object') {
+        for (const cat of PIN_CATEGORIES) {
+          if (typeof savedCats[cat] === 'boolean') {
+            categoryVisibility[cat] = savedCats[cat];
+          }
+        }
+      }
+    } catch {
+      /* retain localStorage / default visibility state */
+    }
+  };
 
   const ensureStyles = () => {
     if (!doc.head || doc.getElementById('oliv-my-location-styles')) return;
@@ -644,6 +818,8 @@ export function installMyLocationBeacon(
           new targetWindow.CustomEvent('oliv:waypoints-changed', {
             detail: {
               count: cachedWaypoints.length,
+              pinsVisible,
+              categoryVisibility: { ...categoryVisibility },
               waypoints: cachedWaypoints.map((w) => ({ ...w })),
             },
           }),
@@ -667,6 +843,7 @@ export function installMyLocationBeacon(
       speed: currentFix.speed,
       timestamp: currentFix.timestamp,
       state,
+      mode: GPS_MODES[state],
     });
   };
 
@@ -674,17 +851,7 @@ export function installMyLocationBeacon(
     const bridge = getRenderBridge();
     if (bridge?.isReady?.() && typeof bridge.setGpsBeacon === 'function') {
       bridge.setGpsBeacon({ visible: false });
-      return;
     }
-    const viewer = getViewer();
-    const entities = viewer?.entities;
-    if (!entities?.removeById) return;
-    entities.removeById(CORE_ENTITY_ID);
-    entities.removeById(BEACON_ENTITY_ID);
-    entities.removeById(PULSE_ENTITY_ID);
-    entities.removeById(ACCURACY_ENTITY_ID);
-    entities.removeById(HEADING_ENTITY_ID);
-    viewer?.scene?.requestRender?.();
   };
 
   const renderBeaconEntities = () => {
@@ -701,179 +868,78 @@ export function installMyLocationBeacon(
         lon: currentFix.lon,
         lat: currentFix.lat,
         accuracyMeters: currentFix.accuracy,
-        headingDeg: state === 'follow' ? heading : null,
+        headingDeg: Number.isFinite(heading) ? heading : null,
         visible: true,
       });
-      return;
     }
+  };
 
-    const viewer = getViewer();
-    const entities = viewer?.entities;
-    if (!entities?.add) return;
-    const geo = getGeoBridge();
-    const { lat, lon, accuracy } = currentFix;
-    const pos = geodeticToCartesian3(lon, lat, 0, geo);
-    const radiusM = Math.max(12, Number.isFinite(accuracy) ? accuracy : 25);
-
-    entities.removeById?.(CORE_ENTITY_ID);
-    entities.removeById?.(BEACON_ENTITY_ID);
-    entities.removeById?.(PULSE_ENTITY_ID);
-    entities.removeById?.(ACCURACY_ENTITY_ID);
-    entities.removeById?.(HEADING_ENTITY_ID);
-
-    // Ground-clamped Electric Cyan accuracy circle
-    entities.add({
-      id: ACCURACY_ENTITY_ID,
-      name: 'O.L.I.V. GPS Accuracy', // i18n-ignore: O.L.I.V. local GPS entity
-      position: pos,
-      ellipse: {
-        semiMajorAxis: radiusM,
-        semiMinorAxis: radiusM,
-        material: resolveColor('#00E5FF', 0.18, geo),
-        outline: true,
-        outlineColor: resolveColor('#00E5FF', 0.85, geo),
-        outlineWidth: 2,
-        ...(geo?.clampToGround !== undefined
-          ? { heightReference: geo.clampToGround }
-          : { height: 0 }),
-      },
+  const getFilteredVisibleWaypoints = (waypoints = cachedWaypoints) => {
+    const list = Array.isArray(waypoints) ? waypoints : [];
+    if (!pinsVisible) return [];
+    return list.filter((w) => {
+      if (!w || w.visible === false) return false;
+      if (!Number.isFinite(w.lat) || !Number.isFinite(w.lon)) return false;
+      const cat = normalizePinCategory(w.category);
+      return categoryVisibility[cat] !== false;
     });
-
-    // Outer cyan halo ring drawn above Field Pins
-    entities.add({
-      id: PULSE_ENTITY_ID,
-      name: 'O.L.I.V. GPS Pulse Halo', // i18n-ignore: O.L.I.V. local GPS entity
-      position: pos,
-      point: {
-        pixelSize: 28,
-        color: resolveColor('#00E5FF', 0.22, geo),
-        outlineColor: resolveColor('#00E5FF', 0.92, geo),
-        outlineWidth: 2,
-        eyeOffset: { x: 0, y: 0, z: -4 },
-        disableDepthTestDistance: Number.POSITIVE_INFINITY,
-      },
-    });
-
-    // Electric Cyan live GPS puck drawn cleanly above yellow Field Pins
-    entities.add({
-      id: BEACON_ENTITY_ID,
-      name: 'My Location (Local GPS)', // i18n-ignore: O.L.I.V. local GPS entity
-      position: pos,
-      point: {
-        pixelSize: state === 'follow' ? 16 : 15,
-        color: resolveColor('#00E5FF', 1.0, geo),
-        outlineColor: resolveColor('#FFFFFF', 0.96, geo),
-        outlineWidth: 2.5,
-        eyeOffset: { x: 0, y: 0, z: -5 },
-        disableDepthTestDistance: Number.POSITIVE_INFINITY,
-      },
-    });
-
-    // Crisp bright white inner core
-    entities.add({
-      id: CORE_ENTITY_ID,
-      name: 'My Location Core', // i18n-ignore: O.L.I.V. local GPS entity
-      position: pos,
-      point: {
-        pixelSize: 6,
-        color: resolveColor('#FFFFFF', 1.0, geo),
-        outlineColor: resolveColor('#00E5FF', 0.85, geo),
-        outlineWidth: 1,
-        eyeOffset: { x: 0, y: 0, z: -6 },
-        disableDepthTestDistance: Number.POSITIVE_INFINITY,
-      },
-    });
-
-    // Optional compass heading wedge/ray in FOLLOW state
-    if (state === 'follow' && Number.isFinite(heading)) {
-      const wedgeLen = Math.max(45, Math.min(2500, radiusM * 1.6));
-      const leftEdge = offsetGeodeticPoint(lat, lon, heading - 18, wedgeLen);
-      const tipEdge = offsetGeodeticPoint(lat, lon, heading, wedgeLen * 1.15);
-      const rightEdge = offsetGeodeticPoint(lat, lon, heading + 18, wedgeLen);
-      entities.add({
-        id: HEADING_ENTITY_ID,
-        name: 'My Heading', // i18n-ignore: O.L.I.V. local GPS entity
-        polyline: {
-          positions: [
-            pos,
-            geodeticToCartesian3(leftEdge.lon, leftEdge.lat, 2, geo),
-            geodeticToCartesian3(tipEdge.lon, tipEdge.lat, 2, geo),
-            geodeticToCartesian3(rightEdge.lon, rightEdge.lat, 2, geo),
-            pos,
-          ],
-          width: 2.5,
-          material: resolveColor('#00E5FF', 0.88, geo),
-          clampToGround: true,
-        },
-      });
-    }
-
-    viewer?.scene?.requestRender?.();
   };
 
   const renderWaypointsToScene = (waypoints) => {
-    const list = Array.isArray(waypoints) ? waypoints : [];
+    const list = getFilteredVisibleWaypoints(waypoints);
     const bridge = getRenderBridge();
     if (
       bridge?.isReady?.() &&
       typeof bridge.syncVaultWaypoints === 'function'
     ) {
-      return bridge.syncVaultWaypoints(list);
-    }
-
-    const viewer = getViewer();
-    const geo = getGeoBridge();
-    if (!viewer?.entities?.add) return list.length;
-    for (const prevId of waypointEntityIds) {
-      viewer.entities.removeById?.(prevId);
-    }
-    waypointEntityIds.clear();
-    for (const record of list) {
-      if (
-        !record ||
-        !Number.isFinite(record.lat) ||
-        !Number.isFinite(record.lon)
-      ) {
-        continue;
-      }
-      const entityId = `oliv-waypoint-${record.id}`;
-      waypointEntityIds.add(entityId);
-      viewer.entities.removeById?.(entityId);
-      viewer.entities.add({
-        id: entityId,
-        name: record.label,
-        position: geodeticToCartesian3(record.lon, record.lat, 0, geo),
-        point: {
-          pixelSize: 10,
-          color: resolveColor('#D4AF37', 1.0, geo),
-          outlineColor: resolveColor('#080C14', 1.0, geo),
-          outlineWidth: 2.5,
-          eyeOffset: { x: 0, y: 0, z: 0 },
-          disableDepthTestDistance: Number.POSITIVE_INFINITY,
-        },
+      return bridge.syncVaultWaypoints(list, {
+        visible: pinsVisible,
+        cluster: true,
       });
     }
-    viewer.scene?.requestRender?.();
-    return waypointEntityIds.size;
+    return list.length;
   };
 
   const syncSavedWaypoints = async () => {
     if (disposed) return 0;
+    await hydratePinVisibilityPrefs();
     const activeVault = getActiveVault();
     if (activeVault?.getAll) {
       try {
         const list = await activeVault.getAll('waypoints');
-        cachedWaypoints = Array.isArray(list)
-          ? list
-              .filter(
-                (w) => w && Number.isFinite(w.lat) && Number.isFinite(w.lon),
-              )
-              .sort((a, b) =>
-                String(b.createdAt || '').localeCompare(
-                  String(a.createdAt || ''),
-                ),
-              )
-          : [];
+        const migrated = [];
+        const toPersist = [];
+        for (const raw of Array.isArray(list) ? list : []) {
+          if (!raw || !Number.isFinite(raw.lat) || !Number.isFinite(raw.lon)) {
+            continue;
+          }
+          const hasValidCat = PIN_CATEGORIES.includes(raw.category);
+          const hasVisible = typeof raw.visible === 'boolean';
+          const normalized =
+            hasValidCat && hasVisible
+              ? raw
+              : {
+                  ...raw,
+                  category: hasValidCat ? raw.category : DEFAULT_PIN_CATEGORY,
+                  visible: hasVisible ? raw.visible : true,
+                };
+          if (!hasValidCat || !hasVisible) {
+            toPersist.push(normalized);
+          }
+          migrated.push(normalized);
+        }
+        if (toPersist.length > 0 && activeVault?.put) {
+          for (const rec of toPersist) {
+            try {
+              await activeVault.put('waypoints', rec);
+            } catch {
+              /* non-fatal lossless migration write */
+            }
+          }
+        }
+        cachedWaypoints = migrated.sort((a, b) =>
+          String(b.createdAt || '').localeCompare(String(a.createdAt || '')),
+        );
       } catch {
         /* retain last known list */
       }
@@ -892,7 +958,6 @@ export function installMyLocationBeacon(
   ) => {
     if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
     const bridge = getRenderBridge();
-    const viewer = getViewer();
     if (bridge?.isReady?.() && typeof bridge.flyToDegrees === 'function') {
       return bridge.flyToDegrees({
         lon,
@@ -903,27 +968,86 @@ export function installMyLocationBeacon(
         duration: 1.35,
       });
     }
-    if (!viewer?.camera?.flyTo) return false;
-    const geo = getGeoBridge();
-    const destination = geodeticToCartesian3(lon, lat, altitudeM, geo);
-    viewer.camera.flyTo({
-      destination,
-      duration: 1.35,
-    });
-    viewer.scene?.requestRender?.();
-    return true;
+    return false;
   };
 
   const flyToFix = (fix) => {
     if (!fix) return false;
     const bridge = getRenderBridge();
-    const viewer = getViewer();
-    const currentAlt = readCameraAltitudeMeters(bridge, viewer, targetWindow);
+    const currentAlt = readCameraAltitudeMeters(bridge, targetWindow);
     const targetAlt = resolveGpsFlyAltitude(currentAlt);
     return flyToCoordinates(fix.lat, fix.lon, targetAlt);
   };
 
-  // ── Field Pin CRUD Operations ──────────────────────────────────────────
+  // ── Field Pin CRUD, Category & Visibility Operations ────────────────────
+
+  const setPinCategory = async (waypointId, nextCategory) => {
+    const cleanCat = normalizePinCategory(nextCategory);
+    if (!waypointId) return null;
+    const idx = cachedWaypoints.findIndex((w) => w.id === waypointId);
+    const target = idx >= 0 ? cachedWaypoints[idx] : null;
+    if (!target) return null;
+    const updated = {
+      ...target,
+      category: cleanCat,
+      visible: target.visible !== false,
+      updatedAt: new Date().toISOString(),
+    };
+    const activeVault = getActiveVault();
+    if (activeVault?.put) {
+      await activeVault.put('waypoints', updated);
+      await syncSavedWaypoints();
+    } else {
+      cachedWaypoints[idx] = updated;
+      renderWaypointsToScene(cachedWaypoints);
+      syncUi();
+      renderPinsDrawerList();
+      notifyWaypointsChanged();
+    }
+    if (activePopoverWaypoint?.id === waypointId) {
+      activePopoverWaypoint = updated;
+      const catSel = doc.getElementById('oliv-wp-pop-category');
+      if (catSel) catSel.value = cleanCat;
+    }
+    return updated;
+  };
+
+  const setAllPinsVisible = async (nextVisible) => {
+    pinsVisible = Boolean(nextVisible);
+    await persistPinVisibilityPrefs();
+    renderWaypointsToScene(cachedWaypoints);
+    syncUi();
+    renderPinsDrawerList();
+    notifyWaypointsChanged();
+    const popToggle = doc.getElementById('oliv-wp-pop-toggle-all');
+    if (popToggle) {
+      popToggle.textContent = pinsVisible ? 'Hide All Pins' : 'Show All Pins'; // i18n-ignore: O.L.I.V. Field Pins visibility toggle
+    }
+    showOlivHudToast(
+      doc,
+      pinsVisible ? 'FIELD PINS SHOWN' : 'FIELD PINS HIDDEN',
+      { durationMs: 2000, tone: pinsVisible ? 'gold' : 'cyan' },
+    );
+    return pinsVisible;
+  };
+
+  const toggleAllPinsVisible = () => setAllPinsVisible(!pinsVisible);
+
+  const setCategoryVisible = async (category, nextVisible) => {
+    const cleanCat = normalizePinCategory(category);
+    categoryVisibility[cleanCat] = Boolean(nextVisible);
+    await persistPinVisibilityPrefs();
+    renderWaypointsToScene(cachedWaypoints);
+    syncUi();
+    renderPinsDrawerList();
+    notifyWaypointsChanged();
+    return categoryVisibility[cleanCat];
+  };
+
+  const toggleCategoryVisible = (category) => {
+    const cleanCat = normalizePinCategory(category);
+    return setCategoryVisible(cleanCat, categoryVisibility[cleanCat] === false);
+  };
 
   const renamePin = async (waypointId, nextLabel) => {
     const clean = String(nextLabel || '').trim();
@@ -1052,11 +1176,11 @@ export function installMyLocationBeacon(
     const title = doc.createElement('div');
     title.id = 'oliv-wp-pop-title';
     title.className = 'oliv-wp-pop-title';
-    const closeBtn = doc.createElement('button');
+    const closeBtn = createOlivNode(doc, 'button');
     closeBtn.id = 'oliv-wp-pop-close';
     closeBtn.type = 'button';
     closeBtn.className = 'oliv-wp-pop-close';
-    closeBtn.setAttribute('aria-label', 'Close Field Pin Inspector');
+    closeBtn.setAttribute('aria-label', 'Close Field Pin Inspector'); // i18n-ignore: O.L.I.V. Field Pin inspector
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', (ev) => {
       ev.preventDefault();
@@ -1069,19 +1193,38 @@ export function installMyLocationBeacon(
     meta.id = 'oliv-wp-pop-meta';
     meta.className = 'oliv-wp-pop-meta';
 
+    const catRow = doc.createElement('div');
+    catRow.className = 'oliv-wp-pop-cat-row';
+    const catSelect = createOlivNode(doc, 'select');
+    catSelect.id = 'oliv-wp-pop-category';
+    catSelect.className = 'oliv-pin-cat-select';
+    catSelect.setAttribute('aria-label', 'Field Pin Category'); // i18n-ignore: O.L.I.V. Field Pin inspector
+    for (const cat of PIN_CATEGORIES) {
+      const opt = doc.createElement('option');
+      opt.value = cat;
+      opt.textContent = cat;
+      catSelect.appendChild(opt);
+    }
+    catSelect.addEventListener('change', () => {
+      if (activePopoverWaypoint) {
+        void setPinCategory(activePopoverWaypoint.id, catSelect.value);
+      }
+    });
+    catRow.appendChild(catSelect);
+
     const renameRow = doc.createElement('div');
     renameRow.id = 'oliv-wp-pop-rename-row';
     renameRow.className = 'oliv-wp-pop-rename-row';
     renameRow.hidden = true;
 
-    const renameInput = doc.createElement('input');
+    const renameInput = createOlivNode(doc, 'input');
     renameInput.id = 'oliv-wp-pop-rename-input';
     renameInput.type = 'text';
     renameInput.className = 'oliv-wp-pop-input';
     renameInput.maxLength = 80;
-    renameInput.setAttribute('aria-label', 'New Field Pin name');
+    renameInput.setAttribute('aria-label', 'New Field Pin name'); // i18n-ignore: O.L.I.V. Field Pin inspector
 
-    const saveRenameBtn = doc.createElement('button');
+    const saveRenameBtn = createOlivNode(doc, 'button');
     saveRenameBtn.id = 'oliv-wp-pop-rename-save';
     saveRenameBtn.type = 'button';
     saveRenameBtn.className = 'oliv-wp-btn oliv-wp-btn-gold';
@@ -1114,7 +1257,7 @@ export function installMyLocationBeacon(
     const actions = doc.createElement('div');
     actions.className = 'oliv-wp-pop-actions';
 
-    const renameBtn = doc.createElement('button');
+    const renameBtn = createOlivNode(doc, 'button');
     renameBtn.id = 'oliv-wp-pop-rename';
     renameBtn.type = 'button';
     renameBtn.className = 'oliv-wp-btn oliv-wp-btn-gold';
@@ -1132,7 +1275,7 @@ export function installMyLocationBeacon(
       }
     });
 
-    const copyBtn = doc.createElement('button');
+    const copyBtn = createOlivNode(doc, 'button');
     copyBtn.id = 'oliv-wp-pop-copy';
     copyBtn.type = 'button';
     copyBtn.className = 'oliv-wp-btn';
@@ -1144,7 +1287,19 @@ export function installMyLocationBeacon(
       if (activePopoverWaypoint) void copyWaypointCoords(activePopoverWaypoint);
     });
 
-    const deleteBtn = doc.createElement('button');
+    const toggleAllBtn = createOlivNode(doc, 'button');
+    toggleAllBtn.id = 'oliv-wp-pop-toggle-all';
+    toggleAllBtn.type = 'button';
+    toggleAllBtn.className = 'oliv-wp-btn';
+    // i18n-ignore: O.L.I.V. show/hide all pins action
+    toggleAllBtn.textContent = pinsVisible ? 'Hide All Pins' : 'Show All Pins';
+    toggleAllBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      void toggleAllPinsVisible();
+    });
+
+    const deleteBtn = createOlivNode(doc, 'button');
     deleteBtn.id = 'oliv-wp-pop-delete';
     deleteBtn.type = 'button';
     deleteBtn.className = 'oliv-wp-btn oliv-wp-btn-danger';
@@ -1156,8 +1311,8 @@ export function installMyLocationBeacon(
       if (activePopoverWaypoint) void deletePin(activePopoverWaypoint.id);
     });
 
-    actions.append(renameBtn, copyBtn, deleteBtn);
-    pop.append(head, meta, renameRow, actions);
+    actions.append(renameBtn, copyBtn, toggleAllBtn, deleteBtn);
+    pop.append(head, meta, catRow, renameRow, actions);
     doc.body.appendChild(pop);
     return pop;
   };
@@ -1172,17 +1327,26 @@ export function installMyLocationBeacon(
 
     const titleEl = doc.getElementById('oliv-wp-pop-title');
     const metaEl = doc.getElementById('oliv-wp-pop-meta');
+    const catSel = doc.getElementById('oliv-wp-pop-category');
+    const toggleAllBtn = doc.getElementById('oliv-wp-pop-toggle-all');
     const renameRow = doc.getElementById('oliv-wp-pop-rename-row');
-    if (titleEl) titleEl.textContent = resolved.label || 'Field Pin';
+    if (titleEl) titleEl.textContent = resolved.label || 'Field Pin'; // i18n-ignore: O.L.I.V. Field Pin default label
     if (metaEl) {
       metaEl.textContent = `${formatWaypointCoords(resolved.lat, resolved.lon)} · ${formatWaypointTime(resolved.createdAt)}`;
+    }
+    if (catSel) catSel.value = normalizePinCategory(resolved.category);
+    if (toggleAllBtn) {
+      // i18n-ignore: O.L.I.V. Field Pins visibility toggle
+      toggleAllBtn.textContent = pinsVisible
+        ? 'Hide All Pins' // i18n-ignore: O.L.I.V. Field Pins visibility toggle
+        : 'Show All Pins'; // i18n-ignore: O.L.I.V. Field Pins visibility toggle
     }
     if (renameRow) renameRow.hidden = true;
 
     const vw = Number(targetWindow.innerWidth) || 390;
     const vh = Number(targetWindow.innerHeight) || 844;
     const cardW = Math.min(296, vw - 24);
-    const cardH = 160;
+    const cardH = 196;
     const rawX = Number.isFinite(screenPosition?.x)
       ? screenPosition.x - cardW / 2
       : (vw - cardW) / 2;
@@ -1234,11 +1398,11 @@ export function installMyLocationBeacon(
     title.className = 'oliv-pins-title';
     // i18n-ignore: O.L.I.V. Field Pins Manager title
     title.textContent = 'FIELD PINS (0)';
-    const closeBtn = doc.createElement('button');
+    const closeBtn = createOlivNode(doc, 'button');
     closeBtn.id = 'oliv-pins-drawer-close';
     closeBtn.type = 'button';
     closeBtn.className = 'oliv-wp-pop-close';
-    closeBtn.setAttribute('aria-label', 'Close Field Pins Manager');
+    closeBtn.setAttribute('aria-label', 'Close Field Pins Manager'); // i18n-ignore: O.L.I.V. Field Pins Manager
     closeBtn.textContent = '×';
     closeBtn.addEventListener('click', (ev) => {
       ev.preventDefault();
@@ -1246,6 +1410,38 @@ export function installMyLocationBeacon(
       closePinsDrawer();
     });
     header.append(title, closeBtn);
+
+    const toolbar = doc.createElement('div');
+    toolbar.id = 'oliv-pins-toolbar';
+    toolbar.className = 'oliv-pins-toolbar';
+
+    const toolbarRow = doc.createElement('div');
+    toolbarRow.className = 'oliv-pins-toolbar-row';
+    const toggleVisBtn = createOlivNode(doc, 'button');
+    toggleVisBtn.id = 'oliv-pins-toggle-visible';
+    toggleVisBtn.type = 'button';
+    toggleVisBtn.className = 'oliv-wp-btn oliv-wp-btn-gold';
+    toggleVisBtn.style.flex = '0 0 auto';
+    toggleVisBtn.textContent = pinsVisible ? 'Hide All Pins' : 'Show All Pins'; // i18n-ignore: O.L.I.V. Field Pins visibility toggle
+    toggleVisBtn.setAttribute('aria-pressed', String(pinsVisible));
+    toggleVisBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      void toggleAllPinsVisible();
+    });
+    const visHint = doc.createElement('span');
+    visHint.id = 'oliv-pins-vis-hint';
+    visHint.className = 'oliv-pin-coords';
+    // i18n-ignore: O.L.I.V. Field Pins visibility hint
+    visHint.textContent = pinsVisible
+      ? 'Pins visible · auto-clusters at altitude' // i18n-ignore: O.L.I.V. Field Pins visibility hint
+      : 'All Field Pins hidden on globe'; // i18n-ignore: O.L.I.V. Field Pins visibility hint
+    toolbarRow.append(toggleVisBtn, visHint);
+
+    const catChips = doc.createElement('div');
+    catChips.id = 'oliv-pins-category-chips';
+    catChips.className = 'oliv-pins-cat-chips';
+    toolbar.append(toolbarRow, catChips);
 
     const list = doc.createElement('div');
     list.id = 'oliv-pins-drawer-list';
@@ -1259,7 +1455,7 @@ export function installMyLocationBeacon(
     // i18n-ignore: O.L.I.V. local vault storage note
     countNote.textContent = 'Stored locally in IndexedDB';
 
-    const clearAllBtn = doc.createElement('button');
+    const clearAllBtn = createOlivNode(doc, 'button');
     clearAllBtn.id = 'oliv-pins-clear-all';
     clearAllBtn.type = 'button';
     clearAllBtn.className = 'oliv-wp-btn oliv-wp-btn-danger';
@@ -1290,7 +1486,7 @@ export function installMyLocationBeacon(
     });
 
     footer.append(countNote, clearAllBtn);
-    panel.append(header, list, footer);
+    panel.append(header, toolbar, list, footer);
     drawer.appendChild(panel);
     doc.body.appendChild(drawer);
     return drawer;
@@ -1298,11 +1494,51 @@ export function installMyLocationBeacon(
 
   function renderPinsDrawerList() {
     const title = doc.getElementById('oliv-pins-drawer-title');
+    const toggleVisBtn = doc.getElementById('oliv-pins-toggle-visible');
+    const visHint = doc.getElementById('oliv-pins-vis-hint');
+    const chipsEl = doc.getElementById('oliv-pins-category-chips');
     const listEl = doc.getElementById('oliv-pins-drawer-list');
     const clearAllBtn = doc.getElementById('oliv-pins-clear-all');
     if (title) {
       // i18n-ignore: O.L.I.V. Field Pins Manager heading
       title.textContent = `FIELD PINS (${cachedWaypoints.length})`;
+    }
+    if (toggleVisBtn) {
+      // i18n-ignore: O.L.I.V. Field Pins visibility toggle
+      toggleVisBtn.textContent = pinsVisible
+        ? 'Hide All Pins' // i18n-ignore: O.L.I.V. Field Pins visibility toggle
+        : 'Show All Pins'; // i18n-ignore: O.L.I.V. Field Pins visibility toggle
+      toggleVisBtn.setAttribute('aria-pressed', String(pinsVisible));
+    }
+    if (visHint) {
+      // i18n-ignore: O.L.I.V. Field Pins visibility hint
+      visHint.textContent = pinsVisible
+        ? 'Pins visible · auto-clusters at altitude' // i18n-ignore: O.L.I.V. Field Pins visibility hint
+        : 'All Field Pins hidden on globe'; // i18n-ignore: O.L.I.V. Field Pins visibility hint
+    }
+    if (chipsEl) {
+      chipsEl.innerHTML = '';
+      const catCounts = Object.fromEntries(PIN_CATEGORIES.map((c) => [c, 0]));
+      for (const wp of cachedWaypoints) {
+        const cat = normalizePinCategory(wp.category);
+        catCounts[cat] = (catCounts[cat] || 0) + 1;
+      }
+      for (const cat of PIN_CATEGORIES) {
+        const chip = createOlivNode(doc, 'button');
+        chip.type = 'button';
+        chip.className = 'oliv-pin-cat-chip';
+        chip.setAttribute('data-pin-category', cat);
+        const active = pinsVisible && categoryVisibility[cat] !== false;
+        chip.setAttribute('data-active', String(active));
+        chip.setAttribute('aria-pressed', String(active));
+        chip.textContent = `${cat} (${catCounts[cat] || 0})`;
+        chip.addEventListener('click', (ev) => {
+          ev.preventDefault();
+          ev.stopPropagation();
+          void toggleCategoryVisible(cat);
+        });
+        chipsEl.appendChild(chip);
+      }
     }
     if (clearAllBtn) {
       clearAllBtn.disabled = cachedWaypoints.length === 0;
@@ -1318,35 +1554,40 @@ export function installMyLocationBeacon(
     if (cachedWaypoints.length === 0) {
       const empty = doc.createElement('div');
       empty.className = 'oliv-pins-empty';
-      // i18n-ignore: O.L.I.V. empty Field Pins state
       empty.textContent =
-        'No Field Pins saved yet. Tap My Location (target icon) and tap "Drop Pin at My GPS" to save a sovereign local waypoint.';
+        'No Field Pins saved yet. Tap My Location (target icon) and tap "Drop Pin at My GPS" to save a sovereign local waypoint.'; // i18n-ignore: O.L.I.V. empty Field Pins state
       listEl.appendChild(empty);
       return;
     }
 
     for (const wp of cachedWaypoints) {
+      const cat = normalizePinCategory(wp.category);
       const row = doc.createElement('div');
       row.className = 'oliv-pin-row';
       row.setAttribute('data-waypoint-id', wp.id);
+      row.setAttribute('data-pin-category', cat);
 
       const top = doc.createElement('div');
       top.className = 'oliv-pin-row-top';
       const info = doc.createElement('div');
       const nameEl = doc.createElement('div');
       nameEl.className = 'oliv-pin-name';
-      nameEl.textContent = wp.label || 'Field Pin';
+      nameEl.textContent = wp.label || 'Field Pin'; // i18n-ignore: O.L.I.V. Field Pin default label
+      const catBadge = doc.createElement('span');
+      catBadge.className = 'oliv-pin-cat-badge';
+      catBadge.textContent = cat;
+      nameEl.appendChild(catBadge);
       const coordsEl = doc.createElement('div');
       coordsEl.className = 'oliv-pin-coords';
       coordsEl.textContent = `${formatWaypointCoords(wp.lat, wp.lon)} · ${formatWaypointTime(wp.createdAt)}`;
       info.append(nameEl, coordsEl);
 
-      const delBtn = doc.createElement('button');
+      const delBtn = createOlivNode(doc, 'button');
       delBtn.type = 'button';
       delBtn.className = 'oliv-wp-btn oliv-wp-btn-danger';
       delBtn.style.flex = '0 0 auto';
       delBtn.setAttribute('data-action', 'delete');
-      delBtn.setAttribute('aria-label', `Delete ${wp.label || 'Field Pin'}`);
+      delBtn.setAttribute('aria-label', `Delete ${wp.label || 'Field Pin'}`); // i18n-ignore: O.L.I.V. Field Pin delete button
       delBtn.textContent = '×';
       delBtn.addEventListener('click', (ev) => {
         ev.preventDefault();
@@ -1358,12 +1599,12 @@ export function installMyLocationBeacon(
       const renameWrap = doc.createElement('div');
       renameWrap.className = 'oliv-wp-pop-rename-row';
       renameWrap.hidden = true;
-      const renameInput = doc.createElement('input');
+      const renameInput = createOlivNode(doc, 'input');
       renameInput.type = 'text';
       renameInput.className = 'oliv-wp-pop-input';
       renameInput.value = wp.label || '';
       renameInput.maxLength = 80;
-      const saveBtn = doc.createElement('button');
+      const saveBtn = createOlivNode(doc, 'button');
       saveBtn.type = 'button';
       saveBtn.className = 'oliv-wp-btn oliv-wp-btn-gold';
       saveBtn.style.flex = '0 0 auto';
@@ -1391,7 +1632,25 @@ export function installMyLocationBeacon(
       const actions = doc.createElement('div');
       actions.className = 'oliv-pin-row-actions';
 
-      const flyBtn = doc.createElement('button');
+      const catSelect = createOlivNode(doc, 'select');
+      catSelect.className = 'oliv-pin-cat-select';
+      catSelect.setAttribute('data-action', 'category');
+      catSelect.setAttribute(
+        'aria-label',
+        `Category for ${wp.label || 'Field Pin'}`, // i18n-ignore: O.L.I.V. Field Pin category select
+      );
+      for (const optCat of PIN_CATEGORIES) {
+        const opt = doc.createElement('option');
+        opt.value = optCat;
+        opt.textContent = optCat;
+        catSelect.appendChild(opt);
+      }
+      catSelect.value = cat;
+      catSelect.addEventListener('change', () => {
+        void setPinCategory(wp.id, catSelect.value);
+      });
+
+      const flyBtn = createOlivNode(doc, 'button');
       flyBtn.type = 'button';
       flyBtn.className = 'oliv-wp-btn';
       flyBtn.setAttribute('data-action', 'fly');
@@ -1411,7 +1670,7 @@ export function installMyLocationBeacon(
         );
       });
 
-      const renameBtn = doc.createElement('button');
+      const renameBtn = createOlivNode(doc, 'button');
       renameBtn.type = 'button';
       renameBtn.className = 'oliv-wp-btn oliv-wp-btn-gold';
       renameBtn.setAttribute('data-action', 'rename');
@@ -1427,7 +1686,7 @@ export function installMyLocationBeacon(
         }
       });
 
-      const copyBtn = doc.createElement('button');
+      const copyBtn = createOlivNode(doc, 'button');
       copyBtn.type = 'button';
       copyBtn.className = 'oliv-wp-btn';
       copyBtn.setAttribute('data-action', 'copy');
@@ -1438,7 +1697,7 @@ export function installMyLocationBeacon(
         void copyWaypointCoords(wp);
       });
 
-      actions.append(flyBtn, renameBtn, copyBtn);
+      actions.append(catSelect, flyBtn, renameBtn, copyBtn);
       row.append(top, renameWrap, actions);
       listEl.appendChild(row);
     }
@@ -1472,13 +1731,14 @@ export function installMyLocationBeacon(
     const mgrBtn = doc.getElementById('oliv-pins-manager-btn');
     if (btn) {
       btn.setAttribute('data-gps-state', state);
+      btn.setAttribute('data-gps-mode', GPS_MODES[state] || 'GPS_OFF');
       btn.setAttribute('aria-pressed', String(state !== 'off'));
       const label =
         state === 'off'
-          ? 'My Location (Off — tap to locate)' // i18n-ignore: O.L.I.V. GPS button label
+          ? 'My Location (GPS Off — tap for Free-Explore Live GPS)' // i18n-ignore: O.L.I.V. GPS button label
           : state === 'locate'
-            ? 'My Location (Located — tap to follow, hold to turn off)' // i18n-ignore: O.L.I.V. GPS button label
-            : 'My Location (Following — tap or hold for stealth off)'; // i18n-ignore: O.L.I.V. GPS button label
+            ? 'My Location (Live Free-Explore — camera unlocked, tap for Follow Lock)' // i18n-ignore: O.L.I.V. GPS button label
+            : 'My Location (Live Follow Lock — pan globe to unlock, tap for GPS Off)'; // i18n-ignore: O.L.I.V. GPS button label
       btn.setAttribute('aria-label', label);
       btn.setAttribute('title', label);
     }
@@ -1489,6 +1749,7 @@ export function installMyLocationBeacon(
     }
     if (mgrBtn) {
       mgrBtn.hidden = !showMgr;
+      mgrBtn.setAttribute('data-pins-hidden', String(!pinsVisible));
       // i18n-ignore: O.L.I.V. compact Field Pins pill
       mgrBtn.textContent = `Pins (${cachedWaypoints.length})`;
     }
@@ -1497,8 +1758,22 @@ export function installMyLocationBeacon(
     }
   }
 
+  const dispatchGpsModeChanged = (reason = 'tap') => {
+    try {
+      if (typeof targetWindow.CustomEvent === 'function') {
+        targetWindow.dispatchEvent?.(
+          new targetWindow.CustomEvent('oliv:gps-mode-changed', {
+            detail: { state, mode: GPS_MODES[state], reason },
+          }),
+        );
+      }
+    } catch {
+      /* ignore event dispatch errors */
+    }
+  };
+
   const onDeviceOrientation = (event) => {
-    if (disposed || state !== 'follow') return;
+    if (disposed || state === 'off') return;
     let heading = null;
     if (Number.isFinite(event?.webkitCompassHeading)) {
       heading = event.webkitCompassHeading;
@@ -1536,6 +1811,86 @@ export function installMyLocationBeacon(
       onDeviceOrientation,
     );
     compassHeadingDeg = null;
+  };
+
+  const isOverlayUiTarget = (target) => {
+    if (!target || typeof target.closest !== 'function') return false;
+    return Boolean(
+      target.closest('#oliv-gps-dock') ||
+      target.closest('#oliv-crest-menu') ||
+      target.closest('#oliv-chronos-studio') ||
+      target.closest('#oliv-pins-manager-drawer') ||
+      target.closest('#oliv-waypoint-popover'),
+    );
+  };
+
+  const extractPointerXY = (ev) => {
+    const touch = ev?.touches?.[0] || ev?.changedTouches?.[0] || null;
+    const x = Number(touch ? touch.clientX : ev?.clientX);
+    const y = Number(touch ? touch.clientY : ev?.clientY);
+    return Number.isFinite(x) && Number.isFinite(y) ? { x, y } : null;
+  };
+
+  const dropToFreeExplore = (reason = 'user-drag') => {
+    if (disposed || state !== 'follow') return state;
+    state = 'locate';
+    detachDragUnlock();
+    syncUi();
+    renderBeaconEntities();
+    // i18n-ignore: O.L.I.V. GPS drag unlock toast
+    showOlivHudToast(doc, 'FREE-EXPLORE MODE — CAMERA UNLOCKED', {
+      durationMs: 2200,
+      tone: 'cyan',
+    });
+    dispatchGpsModeChanged(reason);
+    return state;
+  };
+
+  const onDragStart = (ev) => {
+    if (disposed || state !== 'follow') return;
+    if (isOverlayUiTarget(ev?.target)) return;
+    dragStartPoint = extractPointerXY(ev);
+  };
+
+  const onDragMove = (ev) => {
+    if (disposed || state !== 'follow' || !dragStartPoint) return;
+    const cur = extractPointerXY(ev);
+    if (!cur) return;
+    const dist = Math.hypot(cur.x - dragStartPoint.x, cur.y - dragStartPoint.y);
+    if (dist >= GPS_DRAG_UNLOCK_THRESHOLD_PX) {
+      dragStartPoint = null;
+      dropToFreeExplore('user-drag');
+    }
+  };
+
+  const onDragEnd = () => {
+    dragStartPoint = null;
+  };
+
+  const attachDragUnlock = () => {
+    if (dragUnlockAttached) return;
+    dragUnlockAttached = true;
+    dragStartPoint = null;
+    doc.addEventListener?.('pointerdown', onDragStart, { passive: true });
+    doc.addEventListener?.('pointermove', onDragMove, { passive: true });
+    doc.addEventListener?.('pointerup', onDragEnd, { passive: true });
+    doc.addEventListener?.('pointercancel', onDragEnd, { passive: true });
+    doc.addEventListener?.('touchstart', onDragStart, { passive: true });
+    doc.addEventListener?.('touchmove', onDragMove, { passive: true });
+    doc.addEventListener?.('touchend', onDragEnd, { passive: true });
+  };
+
+  const detachDragUnlock = () => {
+    if (!dragUnlockAttached) return;
+    dragUnlockAttached = false;
+    dragStartPoint = null;
+    doc.removeEventListener?.('pointerdown', onDragStart);
+    doc.removeEventListener?.('pointermove', onDragMove);
+    doc.removeEventListener?.('pointerup', onDragEnd);
+    doc.removeEventListener?.('pointercancel', onDragEnd);
+    doc.removeEventListener?.('touchstart', onDragStart);
+    doc.removeEventListener?.('touchmove', onDragMove);
+    doc.removeEventListener?.('touchend', onDragEnd);
   };
 
   const clearGpsWatch = () => {
@@ -1579,14 +1934,21 @@ export function installMyLocationBeacon(
       showOlivHudToast(doc, coarseMsg, { durationMs: 4200, tone: 'gold' });
     } else if (!hadPreviousFix) {
       // i18n-ignore: O.L.I.V. GPS locked toast
-      showOlivHudToast(doc, 'GPS LOCKED', {
-        durationMs: 1800,
-        tone: 'cyan',
-      });
+      showOlivHudToast(
+        doc,
+        state === 'follow'
+          ? 'GPS FOLLOW LOCK ACTIVE'
+          : 'GPS LIVE (FREE-EXPLORE) — CAMERA UNLOCKED',
+        {
+          durationMs: 2200,
+          tone: 'cyan',
+        },
+      );
     }
 
     renderBeaconEntities();
-    if (fly || state === 'follow') {
+    // Only centre/follow camera in LIVE_FOLLOW_LOCK (`state === 'follow'`)
+    if (state === 'follow' && fly) {
       flyToFix(currentFix);
     }
     syncUi();
@@ -1607,9 +1969,73 @@ export function installMyLocationBeacon(
     }
   };
 
+  const startLiveWatch = (
+    reqSeq,
+    options = GPS_LOCATE_HIGH_ACCURACY_OPTIONS,
+  ) => {
+    const geoApi = getGeolocation();
+    if (!geoApi) return false;
+    if (typeof geoApi.watchPosition === 'function') {
+      clearGpsWatch();
+      watchId = geoApi.watchPosition(
+        (pos) => {
+          if (disposed || state === 'off' || reqSeq !== locateRequestSeq) {
+            return;
+          }
+          handlePositionFix(pos, { fly: state === 'follow' });
+        },
+        (err) => {
+          if (disposed || state === 'off' || reqSeq !== locateRequestSeq) {
+            return;
+          }
+          if (
+            Number(err?.code) === 3 &&
+            options?.enableHighAccuracy === true &&
+            !currentFix
+          ) {
+            startLiveWatch(reqSeq, GPS_FALLBACK_QUERY_OPTIONS);
+            return;
+          }
+          handlePositionError(err);
+        },
+        options,
+      );
+      return true;
+    }
+    if (typeof geoApi.getCurrentPosition === 'function') {
+      geoApi.getCurrentPosition(
+        (pos) => {
+          if (disposed || state === 'off' || reqSeq !== locateRequestSeq) {
+            return;
+          }
+          handlePositionFix(pos, { fly: state === 'follow' });
+        },
+        (err) => {
+          if (disposed || state === 'off' || reqSeq !== locateRequestSeq) {
+            return;
+          }
+          if (Number(err?.code) === 3 && options?.enableHighAccuracy === true) {
+            startLiveWatch(reqSeq, GPS_FALLBACK_QUERY_OPTIONS);
+            return;
+          }
+          handlePositionError(err);
+        },
+        options,
+      );
+      return true;
+    }
+    return false;
+  };
+
+  // State 1 (`LIVE_FREE_EXPLORE` — Tap 1): continuous watchPosition updating live
+  // dot/accuracy/heading while leaving the 3D camera completely unlocked.
   const startLocate = () => {
     const geoApi = getGeolocation();
-    if (!geoApi || typeof geoApi.getCurrentPosition !== 'function') {
+    if (
+      !geoApi ||
+      (typeof geoApi.watchPosition !== 'function' &&
+        typeof geoApi.getCurrentPosition !== 'function')
+    ) {
       // i18n-ignore: O.L.I.V. GPS unsupported toast
       showOlivHudToast(doc, 'GEOLOCATION UNAVAILABLE ON THIS DEVICE', {
         durationMs: 3000,
@@ -1617,9 +2043,9 @@ export function installMyLocationBeacon(
       });
       return 'off';
     }
-    clearGpsWatch();
-    detachOrientation();
+    detachDragUnlock();
     state = 'locate';
+    attachOrientation();
     locateRequestSeq += 1;
     const reqSeq = locateRequestSeq;
     syncUi();
@@ -1628,68 +2054,50 @@ export function installMyLocationBeacon(
       durationMs: GPS_HIGH_ACCURACY_TIMEOUT_MS,
       tone: 'cyan',
     });
-    geoApi.getCurrentPosition(
-      (pos) => {
-        if (disposed || state === 'off' || reqSeq !== locateRequestSeq) return;
-        handlePositionFix(pos, { fly: true });
-      },
-      (err) => {
-        if (disposed || state === 'off' || reqSeq !== locateRequestSeq) return;
-        if (Number(err?.code) === 3) {
-          geoApi.getCurrentPosition(
-            (pos) => {
-              if (disposed || state === 'off' || reqSeq !== locateRequestSeq) {
-                return;
-              }
-              handlePositionFix(pos, { fly: true });
-            },
-            (fallbackErr) => {
-              if (disposed || state === 'off' || reqSeq !== locateRequestSeq) {
-                return;
-              }
-              handlePositionError(fallbackErr);
-            },
-            GPS_FALLBACK_QUERY_OPTIONS,
-          );
-          return;
-        }
-        handlePositionError(err);
-      },
-      GPS_LOCATE_HIGH_ACCURACY_OPTIONS,
-    );
+    startLiveWatch(reqSeq, GPS_LOCATE_HIGH_ACCURACY_OPTIONS);
+    dispatchGpsModeChanged('tap-free-explore');
     return state;
   };
 
+  // State 2 (`LIVE_FOLLOW_LOCK` — Tap 2): centres and follows live GPS movement,
+  // automatically dropping back to LIVE_FREE_EXPLORE when user pans/drags the globe.
   const startFollow = () => {
     const geoApi = getGeolocation();
-    if (!geoApi || typeof geoApi.watchPosition !== 'function') {
+    if (
+      !geoApi ||
+      (typeof geoApi.watchPosition !== 'function' &&
+        typeof geoApi.getCurrentPosition !== 'function')
+    ) {
       return state;
     }
-    clearGpsWatch();
     state = 'follow';
     attachOrientation();
+    attachDragUnlock();
     syncUi();
     // i18n-ignore: O.L.I.V. GPS follow mode toast
-    showOlivHudToast(doc, 'GPS FOLLOW MODE ACTIVE', {
+    showOlivHudToast(doc, 'GPS FOLLOW LOCK ACTIVE', {
       durationMs: 2200,
       tone: 'gold',
     });
     if (currentFix) {
       renderBeaconEntities();
+      flyToFix(currentFix);
     }
-    watchId = geoApi.watchPosition(
-      (pos) => handlePositionFix(pos, { fly: true }),
-      handlePositionError,
-      GPS_QUERY_OPTIONS,
-    );
+    if (watchId === null) {
+      locateRequestSeq += 1;
+      startLiveWatch(locateRequestSeq, GPS_QUERY_OPTIONS);
+    }
+    dispatchGpsModeChanged('tap-follow-lock');
     return state;
   };
 
+  // State 3 (`GPS_OFF` — Tap 3 or long-press): stops geolocation polling & clears beacon.
   const turnOff = ({ silent = false } = {}) => {
     locateRequestSeq += 1;
     clearGpsWatch();
     detachOrientation();
-    pausedFollowForHibernate = false;
+    detachDragUnlock();
+    pausedStateForHibernate = null;
     state = 'off';
     currentFix = null;
     lastCoarseWarnedAt = 0;
@@ -1702,6 +2110,7 @@ export function installMyLocationBeacon(
         tone: 'cyan',
       });
     }
+    dispatchGpsModeChanged('tap-off');
     return state;
   };
 
@@ -1712,7 +2121,7 @@ export function installMyLocationBeacon(
     return turnOff();
   };
 
-  const dropPin = async () => {
+  const dropPin = async ({ category = DEFAULT_PIN_CATEGORY } = {}) => {
     const fix = getUserLocation();
     if (!fix) return null;
     const activeVault = getActiveVault();
@@ -1722,6 +2131,8 @@ export function installMyLocationBeacon(
       type: 'gps-waypoint',
       // i18n-ignore: O.L.I.V. local GPS waypoint label
       label: `Field Pin (${fix.lat.toFixed(4)}, ${fix.lon.toFixed(4)})`,
+      category: normalizePinCategory(category),
+      visible: true,
       lat: fix.lat,
       lon: fix.lon,
       accuracy: fix.accuracy,
@@ -1760,7 +2171,7 @@ export function installMyLocationBeacon(
     pinRow.id = 'oliv-gps-pin-row';
     pinRow.hidden = true;
 
-    const mgrBtn = doc.createElement('button');
+    const mgrBtn = createOlivNode(doc, 'button');
     mgrBtn.id = 'oliv-pins-manager-btn';
     mgrBtn.type = 'button';
     mgrBtn.hidden = true;
@@ -1772,7 +2183,7 @@ export function installMyLocationBeacon(
       void openPinsDrawer();
     });
 
-    const pinBtn = doc.createElement('button');
+    const pinBtn = createOlivNode(doc, 'button');
     pinBtn.id = 'oliv-drop-gps-pin-btn';
     pinBtn.type = 'button';
     pinBtn.hidden = true;
@@ -1786,10 +2197,11 @@ export function installMyLocationBeacon(
 
     pinRow.append(mgrBtn, pinBtn);
 
-    const btn = doc.createElement('button');
+    const btn = createOlivNode(doc, 'button');
     btn.id = 'oliv-my-location-btn';
     btn.type = 'button';
     btn.setAttribute('data-gps-state', 'off');
+    btn.setAttribute('data-gps-mode', GPS_MODES.off);
     btn.setAttribute('aria-pressed', 'false');
     btn.innerHTML = RETICLE_SVG;
 
@@ -1872,21 +2284,25 @@ export function installMyLocationBeacon(
   void syncSavedWaypoints();
 
   // Integrate with 3-minute auto-hibernate guard so watchPosition pauses when
-  // hidden and resumes smoothly if FOLLOW mode was active.
+  // hidden and resumes smoothly in whichever active GPS state was running.
   const activeHibernate = hibernateGuard || targetWindow.olivHibernate || null;
   const unregisterHibernate =
     activeHibernate?.registerHook?.({
       onHibernate() {
-        if (state === 'follow') {
-          pausedFollowForHibernate = true;
+        if (state === 'locate' || state === 'follow') {
+          pausedStateForHibernate = state;
           clearGpsWatch();
           detachOrientation();
+          detachDragUnlock();
         }
       },
       onResume() {
-        if (pausedFollowForHibernate && state === 'follow') {
-          pausedFollowForHibernate = false;
+        const resumeState = pausedStateForHibernate;
+        pausedStateForHibernate = null;
+        if (resumeState === 'follow' && state === 'follow') {
           startFollow();
+        } else if (resumeState === 'locate' && state === 'locate') {
+          startLocate();
         }
       },
     }) || (() => {});
@@ -1904,7 +2320,19 @@ export function installMyLocationBeacon(
     },
     refresh: syncSavedWaypoints,
     getWaypoints: () => cachedWaypoints.map((w) => ({ ...w })),
+    getVisibleWaypoints: () =>
+      getFilteredVisibleWaypoints(cachedWaypoints).map((w) => ({ ...w })),
     getCount: () => cachedWaypoints.length,
+    getCategories: () => [...PIN_CATEGORIES],
+    isAllPinsVisible: () => pinsVisible,
+    setAllPinsVisible,
+    toggleAllPinsVisible,
+    getCategoryVisibility: () => ({ ...categoryVisibility }),
+    setCategoryVisible,
+    toggleCategoryVisible,
+    setPinCategory,
+    getClusterStats: () =>
+      getRenderBridge()?.getWaypointClusterStats?.() || null,
     renamePin,
     deletePin,
     clearAllPins,
@@ -1928,13 +2356,22 @@ export function installMyLocationBeacon(
 
   const controller = {
     getState: () => state,
+    getMode: () => GPS_MODES[state] || 'GPS_OFF',
     getUserLocation,
     tap,
     startLocate,
     startFollow,
+    dropToFreeExplore,
     turnOff,
     dropPin,
     renamePin,
+    setPinCategory,
+    setAllPinsVisible,
+    toggleAllPinsVisible,
+    isAllPinsVisible: () => pinsVisible,
+    setCategoryVisible,
+    toggleCategoryVisible,
+    getCategoryVisibility: () => ({ ...categoryVisibility }),
     deletePin,
     clearAllPins,
     openPopover,
@@ -1978,12 +2415,6 @@ export function installMyLocationBeacon(
         typeof bridge.syncVaultWaypoints === 'function'
       ) {
         bridge.syncVaultWaypoints([]);
-      }
-      const viewer = getViewer();
-      if (viewer?.entities?.removeById) {
-        for (const id of waypointEntityIds) {
-          viewer.entities.removeById(id);
-        }
       }
       waypointEntityIds.clear();
       doc.getElementById('oliv-gps-dock')?.remove?.();

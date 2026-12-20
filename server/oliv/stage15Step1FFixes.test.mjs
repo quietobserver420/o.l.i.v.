@@ -378,9 +378,11 @@ test('Step 1F.2: myLocation.mjs shows LOCATING GPS..., falls back after 7s high-
   // Simulate high-accuracy timeout (code 3) -> automatic low-accuracy fallback
   const geoCalls = [];
   let triggerFallbackFix = null;
+  let watchSeq = 0;
   Object.defineProperty(win.navigator, 'geolocation', {
     value: {
-      getCurrentPosition(success, err, opts) {
+      watchPosition(success, err, opts) {
+        watchSeq += 1;
         geoCalls.push(opts);
         if (opts.enableHighAccuracy === true) {
           // Wait until caller inspects LOCATING GPS... toast, then fire timeout
@@ -399,8 +401,8 @@ test('Step 1F.2: myLocation.mjs shows LOCATING GPS..., falls back after 7s high-
               timestamp: Date.now(),
             });
         }
+        return watchSeq;
       },
-      watchPosition: () => 1,
       clearWatch: () => {},
     },
     configurable: true,
@@ -414,7 +416,7 @@ test('Step 1F.2: myLocation.mjs shows LOCATING GPS..., falls back after 7s high-
   assert.equal(bridgeCalls.waypoints[0].length, 1);
   assert.equal(bridgeCalls.waypoints[0][0].id, 'saved-wp-1');
 
-  // Tap My Location -> immediately shows LOCATING GPS... toast
+  // Tap My Location -> immediately shows LOCATING GPS... toast (LIVE_FREE_EXPLORE)
   win.document.getElementById('oliv-my-location-btn').click();
   assert.equal(
     win.document.getElementById('oliv-hud-toast')?.textContent,
@@ -429,14 +431,19 @@ test('Step 1F.2: myLocation.mjs shows LOCATING GPS..., falls back after 7s high-
   assert.equal(geoCalls[1].enableHighAccuracy, false);
   assert.equal(typeof triggerFallbackFix, 'function');
 
-  // Fallback fix arrives -> flies to 1500m & renders beacon via __olivRenderBridge
+  // Fallback fix arrives in LIVE_FREE_EXPLORE -> renders beacon via __olivRenderBridge while keeping camera unlocked
   triggerFallbackFix();
+  assert.equal(bridgeCalls.flyTo.length, 0);
+  assert.equal(bridgeCalls.beacon.at(-1).visible, true);
+  assert.equal(bridgeCalls.beacon.at(-1).accuracyMeters, 28);
+
+  // 2nd tap -> LIVE_FOLLOW_LOCK centres & flies to 1500m
+  win.document.getElementById('oliv-my-location-btn').click();
+  assert.equal(gps.getMode(), 'LIVE_FOLLOW_LOCK');
   assert.equal(bridgeCalls.flyTo.length, 1);
   assert.equal(bridgeCalls.flyTo[0].lat, -34.4374);
   assert.equal(bridgeCalls.flyTo[0].lon, 138.5099);
   assert.equal(bridgeCalls.flyTo[0].height, 1500);
-  assert.equal(bridgeCalls.beacon.at(-1).visible, true);
-  assert.equal(bridgeCalls.beacon.at(-1).accuracyMeters, 28);
 
   // Drop Pin button becomes visible and saves + syncs all vault waypoints
   const dropBtn = win.document.getElementById('oliv-drop-gps-pin-btn');

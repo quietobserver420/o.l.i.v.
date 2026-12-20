@@ -136,89 +136,127 @@ export const X_DATE_WINDOW_BOUNDS = Object.freeze({
   DEFAULT: 12,
 });
 
-export const NECROPOLIS_ARCHIVE = Object.freeze([
+export const DORMANT_HYPOTHESIS_VAULT = Object.freeze([
   {
     id: 'NECRO_01_DAILY_MLB_BETTING',
     domain: 'SPORTS_MLB',
-    status: 'PERMANENTLY_LOCKED_NECROPOLIS',
+    status: 'DORMANT_STANDALONE · AWAITING_COFACTORS',
+    legacyStatus: 'PERMANENTLY_LOCKED_NECROPOLIS',
+    standaloneLiveBlocked: true,
     badge: EPISTEMIC_BADGES.QUARANTINED_NOISE,
     summary:
-      'Daily MLB moneyline / pitcher Hawkes betting collapsed on 2023–2026 Holdout (0/19 arms survived; negative ROI / zero Brier lift over market prior). Permanently locked to PASS.',
+      'Daily MLB moneyline / pitcher Hawkes betting collapsed on 2023–2026 Holdout (0/19 arms survived; negative ROI / zero Brier lift over market prior). Standalone live alerts remain strictly gated to PASS.',
     evidence: 'Stage 2.1–2.4 Holdout N=9,720 MLB games; Q_global = 1.0',
+    candidateCofactor:
+      'Candidate co-factor (Phase 3B/4): ball-park barometric plunge, air-density / wind-vector microclimate, and verified bullpen fatigue telemetry in server/oliv/backtest/.',
   },
   {
     id: 'NECRO_02_RULE_54_2_3_XDATE_CAP',
     domain: 'OPHIS_PROTOCOL',
-    status: 'FALSIFIED_PERMANENTLY_BLOCKED',
+    status: 'DORMANT_STANDALONE · AWAITING_COFACTORS',
+    legacyStatus: 'FALSIFIED_PERMANENTLY_BLOCKED',
+    standaloneLiveBlocked: true,
     badge: EPISTEMIC_BADGES.QUARANTINED_NOISE,
     summary:
-      'Rule 54 (2–3 X-date saturation cap) was empirically falsified across weekly sports corpora; the verified 8–15 X-date rolling window strictly dominates.',
+      'Rule 54 (2–3 X-date saturation cap) underperformed across weekly sports corpora; the verified 8–15 X-date rolling window strictly dominates standalone alerts.',
     evidence: 'Stage 2.1 ablation: 8–15 window +3.1% edge lift vs 2–3 cap',
+    candidateCofactor:
+      'Candidate co-factor (Phase 3B/4): H3 geodetic phase clustering and high-amplitude multi-track eclipse overlap in server/oliv/backtest/.',
   },
   {
     id: 'NECRO_03_LANDSCHEIDT_SSB_JERK',
     domain: 'SPACE_WEATHER',
-    status: 'FALSIFIED_PERMANENTLY_BLOCKED',
+    status: 'DORMANT_STANDALONE · AWAITING_COFACTORS',
+    legacyStatus: 'FALSIFIED_PERMANENTLY_BLOCKED',
+    standaloneLiveBlocked: true,
     badge: EPISTEMIC_BADGES.QUARANTINED_NOISE,
     summary:
-      'Landscheidt Solar System Barycenter (SSB) jerk ||dτ_sun/dt|| failed Russell-McPherron equinox-residualized GFZ 2005–2026 Holdout.',
+      'Landscheidt Solar System Barycenter (SSB) jerk ||dτ_sun/dt|| failed equinox-residualized GFZ 2005–2026 Holdout as a standalone trigger; gated in REGIME_2.',
     evidence: 'Stage 2.2 Track 1 Holdout q_FDR > 0.47; blocked in REGIME_2',
+    candidateCofactor:
+      'Candidate co-factor (Phase 4): INTERMAGNET South Atlantic Anomaly (SAA) drift, solar-wind plasma dynamic pressure, and STUMPY multi-sensor motif conditioning in server/oliv/backtest/.',
   },
   {
     id: 'NECRO_04_NELSON_PLANETARY_ASPECTS',
     domain: 'SPACE_WEATHER',
-    status: 'FALSIFIED_PERMANENTLY_BLOCKED',
+    status: 'DORMANT_STANDALONE · AWAITING_COFACTORS',
+    legacyStatus: 'FALSIFIED_PERMANENTLY_BLOCKED',
+    standaloneLiveBlocked: true,
     badge: EPISTEMIC_BADGES.QUARANTINED_NOISE,
     summary:
-      'Nelson 8-planet heliocentric angular aspects failed Bartels season-preserving jitter null on GFZ Holdout.',
+      'Nelson 8-planet heliocentric angular aspects failed Bartels season-preserving jitter null on GFZ Holdout as a standalone predictor; gated in REGIME_2.',
     evidence: 'Stage 2.2 Track 1 Holdout enrichment ~1.0x; blocked in REGIME_2',
+    candidateCofactor:
+      'Candidate co-factor (Phase 4): live sunpy/ndcube TEC ionospheric shell flux and VLF/ELF Schumann harmonic modulation in server/oliv/backtest/.',
   },
   {
     id: 'NECRO_05_LOCAL_FAULT_DAY_COUNT',
     domain: 'SEISMIC_PHYSICS',
-    status: 'FALSIFIED_PERMANENTLY_BLOCKED',
+    status: 'DORMANT_STANDALONE · AWAITING_COFACTORS',
+    legacyStatus: 'FALSIFIED_PERMANENTLY_BLOCKED',
+    standaloneLiveBlocked: true,
     badge: EPISTEMIC_BADGES.QUARANTINED_NOISE,
     summary:
-      'Local-fault Ophis day-count piggybacking adds zero marginal skill outside physical Aki-Utsu b(t) + Ogata ETAS + ±3.0d tidal/eclipse physics.',
+      'Local-fault Ophis day-count piggybacking adds zero marginal skill standalone outside Aki-Utsu b(t) + Ogata ETAS + ±3.0d tidal/eclipse physics.',
     evidence: 'Stage 2.2 Track 2 & Stage 2.4 CSEP-532 audit',
+    candidateCofactor:
+      'Candidate co-factor (Phase 3B/4): H3 geodetic phase alignment, telluric conductivity gradients, and ObsPy FDSN broadband tremor bursts in server/oliv/backtest/.',
   },
   {
     id: 'NECRO_06_STORM_TO_QUAKE_COUPLING',
     domain: 'GEOPHYSICS',
-    status: 'FALSIFIED_PERMANENTLY_BLOCKED',
+    status: 'DORMANT_STANDALONE · AWAITING_COFACTORS',
+    legacyStatus: 'FALSIFIED_PERMANENTLY_BLOCKED',
+    standaloneLiveBlocked: true,
     badge: EPISTEMIC_BADGES.QUARANTINED_NOISE,
     summary:
-      'Geomagnetic storm-to-earthquake (Kp/Ap -> M>=7.0) direct coupling failed global CSEP-532 Holdout.',
+      'Geomagnetic storm-to-earthquake (Kp/Ap -> M>=7.0) direct coupling failed global CSEP-532 Holdout standalone; gated in REGIME_2.',
     evidence: 'Stage 2.2 Track 2 Holdout p > 0.40; blocked in REGIME_2',
+    candidateCofactor:
+      'Candidate co-factor (Phase 4): INTERMAGNET telluric conductivity, barometric plunge (Earth2Studio), and non-wildfire FIRMS crustal thermal precursors in server/oliv/backtest/.',
   },
   {
     id: 'NECRO_07_GANN_BENNER_ZIGZAG_SNIPING',
     domain: 'MACRO_MARKETS',
-    status: 'FALSIFIED_PERMANENTLY_BLOCKED',
+    status: 'DORMANT_STANDALONE · AWAITING_COFACTORS',
+    legacyStatus: 'FALSIFIED_PERMANENTLY_BLOCKED',
+    standaloneLiveBlocked: true,
     badge: EPISTEMIC_BADGES.QUARANTINED_NOISE,
     summary:
-      'Exact calendar turn-date sniping via Gann Square-of-9, Benner/Dewey turn dates, or ZigZag pivots collapsed on 2020–2026 Holdout (0/5 turn arms survived; q_FDR >= 0.978). Replaced by Rolling Hurst Random-Walk Veto + Weekly Tranche DCA.',
+      'Exact calendar turn-date sniping via Gann Square-of-9, Benner/Dewey turn dates, or ZigZag pivots collapsed standalone on 2020–2026 Holdout (0/5 arms survived; q_FDR >= 0.978). Replaced by Rolling Hurst Random-Walk Veto + Weekly Tranche DCA.',
     evidence: 'Stage 2.2 Track 4 Holdout: Gann p=0.9984, Benner p=1.0000',
+    candidateCofactor:
+      'Candidate co-factor (Phase 4): Hurst H(t) regime breakouts combined with cross-asset realized volatility and liquidity stress co-factors in server/oliv/backtest/.',
   },
   {
     id: 'NECRO_08_GFZ_BARTELS_HYDROGEN_PIGGYBACK',
     domain: 'SPACE_WEATHER',
-    status: 'PIGGYBACK_SUBSUMED_BY_BARTELS',
+    status: 'SUBSUMED_BY_BARTELS_27D',
+    legacyStatus: 'PIGGYBACK_SUBSUMED_BY_BARTELS',
+    standaloneLiveBlocked: true,
     badge: EPISTEMIC_BADGES.QUARANTINED_NOISE,
     summary:
       'G4_G2_STACK_BARTELS_HYDROGEN failed Stage 2.4 Anti-Piggyback conditional marginal test strictly outside pure 27.2753d Bartels windows (p=0.24195 exclusive, p=0.19756 conditional). Subsumed by ENG_08 pure Bartels.',
     evidence: 'Stage 2.4 Audit Gate 3 Anti-Piggyback Ledger',
+    candidateCofactor:
+      'Candidate co-factor (Phase 4): coronal-hole heliolongitude magnetic polarity and high-speed solar wind stream velocity in server/oliv/backtest/.',
   },
   {
     id: 'NECRO_09_CORRUPTED_OVERROUND_ROWS',
     domain: 'SPORTS_DATA_HYGIENE',
-    status: 'SUPERSEDED_BY_OVERROUND_GUARD',
+    status: 'DATA_GUARD_ACTIVE',
+    legacyStatus: 'SUPERSEDED_BY_OVERROUND_GUARD',
+    standaloneLiveBlocked: true,
     badge: EPISTEMIC_BADGES.QUARANTINED_NOISE,
     summary:
-      'Pre-Stage 2.3 NRL slice contained 15 corrupted 0.634-overround scraper rows; permanently rejected by strict [0.99, 1.25] overround guard.',
+      'Pre-Stage 2.3 NRL slice contained 15 corrupted 0.634-overround scraper rows; permanently rejected by strict [0.99, 1.25] overround hygiene guard.',
     evidence: 'Stage 2.3 & Stage 2.4 Audit Gate 2/3',
+    candidateCofactor:
+      'Active Data Guard: strictly enforces [0.99, 1.25] vig-free bookmaker overround bounds before any live or backtest evaluation.',
   },
 ]);
+
+export const NECROPOLIS_ARCHIVE = DORMANT_HYPOTHESIS_VAULT;
 
 export const MACRO_8_ASSET_HOLD_METRICS = Object.freeze([
   {
@@ -685,19 +723,63 @@ export async function evaluateRegime2GeophysicsSpace({
     topAlertLimit,
   });
   const infraIndex = loadCsepInfraIndex();
-  const cellInfraMap = infraIndex.cells || {};
+  const cellInfraMap = infraIndex.byCell || infraIndex.cells || {};
+  const zoneLabel = infraIndex.zoneLabel || 'Cell + Coastal Zone';
+  const bufferDeg = Number.isFinite(Number(infraIndex.bufferDeg))
+    ? Number(infraIndex.bufferDeg)
+    : 1.5;
+
+  const unpackInfra = (raw) => {
+    if (Array.isArray(raw)) {
+      const cables = Number(raw[0]) || 0;
+      const dams = Number(raw[1]) || 0;
+      const datacenters = Number(raw[2]) || 0;
+      const military = Number(raw[3]) || 0;
+      const samples = Array.isArray(raw[4]) ? raw[4] : [];
+      return {
+        cables,
+        dams,
+        datacenters,
+        military,
+        total: cables + dams + datacenters + military,
+        samples,
+        zoneLabel,
+        bufferDeg,
+      };
+    }
+    if (raw && typeof raw === 'object') {
+      const cables = Number(raw.cables) || 0;
+      const dams = Number(raw.dams) || 0;
+      const datacenters = Number(raw.datacenters) || 0;
+      const military = Number(raw.military) || 0;
+      return {
+        cables,
+        dams,
+        datacenters,
+        military,
+        total: cables + dams + datacenters + military,
+        samples: Array.isArray(raw.samples) ? raw.samples : [],
+        zoneLabel,
+        bufferDeg,
+      };
+    }
+    return {
+      cables: 0,
+      dams: 0,
+      datacenters: 0,
+      military: 0,
+      total: 0,
+      samples: [],
+      zoneLabel,
+      bufferDeg,
+    };
+  };
 
   // Build O(1) A-Seq Prefix Sentinel summary over active top alerts
   const aseq = new ASeqPreCntr(['WATCH', 'WARNING', 'CRITICAL_LAIC']);
   const enrichedAlerts = (snapshot.seismic?.topAlerts || []).map(
     (alert, idx) => {
-      const infra = cellInfraMap[alert.cellKey] || {
-        cables: 0,
-        dams: 0,
-        datacenters: 0,
-        military: 0,
-        total: 0,
-      };
+      const infra = unpackInfra(cellInfraMap[String(alert.cellKey)]);
       const corridor = evaluateGeodeticCorridor(alert.lat, alert.lon);
       aseq.ingest({
         type: alert.tier,
@@ -712,16 +794,34 @@ export async function evaluateRegime2GeophysicsSpace({
     },
   );
 
-  const totalInfraInsideActive = enrichedAlerts.reduce(
-    (acc, a) => {
-      acc.cables += a.infra.cables || 0;
-      acc.dams += a.infra.dams || 0;
-      acc.datacenters += a.infra.datacenters || 0;
-      acc.military += a.infra.military || 0;
-      acc.total += a.infra.total || 0;
+  // Aggregate critical infrastructure across ALL active alert cells (CRITICAL_LAIC / WARNING / WATCH)
+  const activeKeys =
+    Array.isArray(snapshot.seismic?.activeCellKeys) &&
+    snapshot.seismic.activeCellKeys.length > 0
+      ? snapshot.seismic.activeCellKeys
+      : enrichedAlerts.map((a) => a.cellKey);
+  const totalInfraInsideActive = activeKeys.reduce(
+    (acc, ck) => {
+      const inf = unpackInfra(cellInfraMap[String(ck)]);
+      acc.cables += inf.cables;
+      acc.dams += inf.dams;
+      acc.datacenters += inf.datacenters;
+      acc.military += inf.military;
+      acc.total += inf.total;
+      if (inf.total > 0) acc.cellsWithInfra += 1;
       return acc;
     },
-    { cables: 0, dams: 0, datacenters: 0, military: 0, total: 0 },
+    {
+      cables: 0,
+      dams: 0,
+      datacenters: 0,
+      military: 0,
+      total: 0,
+      activeCellsEvaluated: activeKeys.length,
+      cellsWithInfra: 0,
+      zoneLabel,
+      bufferDeg,
+    },
   );
 
   const aseqStats = {
@@ -753,7 +853,10 @@ export async function evaluateRegime2GeophysicsSpace({
       topAlerts: enrichedAlerts,
       infrastructureSummary: {
         source: infraIndex.schemaVersion,
-        datasetTotals: infraIndex.totals,
+        zoneLabel,
+        bufferDeg,
+        cellsWithInfrastructure: infraIndex.cellsWithInfrastructure ?? 0,
+        datasetTotals: infraIndex.sourceTotals || infraIndex.totals || null,
         activeAlertCellsInfra: totalInfraInsideActive,
       },
     },
@@ -1916,7 +2019,7 @@ export function classifyChronosRegime(query = '') {
   }
 
   if (
-    /\baflw?\b|\bnrl\b|\bnfl\b|\beuro-?5\b|\bmlb\b|\bbaseball\b|\bclv\b|\bhandicap\b|\bmoneyline\b|\bover\/under|\btotals?\b|\bkelly\b|\bbaker[- ]mchale|\bconformal\b|\bville\b|\be-?process|\brule\s*54\b|\brule\s*61|\bgameseer\b|\bisolinear\b|\bhawkes\b|\bscriptorium\b|\bnecropolis\b|\bophis\b|\bmsrf\b|\bz-?inversion/i.test(
+    /\baflw?\b|\bnrl\b|\bnfl\b|\beuro-?5\b|\bmlb\b|\bbaseball\b|\bclv\b|\bhandicap\b|\bmoneyline\b|\bover\/under|\btotals?\b|\bkelly\b|\bbaker[- ]mchale|\bconformal\b|\bville\b|\be-?process|\brule\s*54\b|\brule\s*61|\bgameseer\b|\bisolinear\b|\bhawkes\b|\bscriptorium\b|\bnecropolis\b|\bdormant\s+vault\b|\bophis\b|\bmsrf\b|\bz-?inversion/i.test(
       q,
     )
   ) {
@@ -2024,7 +2127,7 @@ export async function routeSituationMathQuery({
     const topCell = result.seismic.topAlerts[0];
     groundingLines = [
       `REGIME=REGIME_2_CSEP_GEOPHYSICS_SPACE BADGE=${epistemicBadge}`,
-      `ENG_07 CSEP-532 (532 active cells): CRITICAL_LAIC=${c.CRITICAL_LAIC}, WARNING=${c.WARNING}, WATCH=${c.WATCH}${topCell ? `; Top=${topCell.cellKey} (${topCell.tier}, infra=${topCell.infra.total})` : ''}`,
+      `ENG_07 CSEP-532 (532 active cells): CRITICAL_LAIC=${c.CRITICAL_LAIC}, WARNING=${c.WARNING}, WATCH=${c.WATCH}${topCell ? `; Top=${topCell.regionName || 'Tectonic Belt'} #${topCell.cellKey} (${topCell.tier}, b(t)=${topCell.bValue}, ETAS=${topCell.etasScore}, infra=${topCell.infra.total})` : ''}`,
       `ENG_08 NOAA G2+ (27.2753d Bartels): ${g2.status} score=${g2.bartelsScore}/${g2.thresholdQ80}`,
     ];
   } else if (resolvedRegime === MATH_REGIMES.REGIME_3_WEEKLY_SPORTS_CLV) {

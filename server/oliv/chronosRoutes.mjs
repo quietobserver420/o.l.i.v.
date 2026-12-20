@@ -44,6 +44,7 @@ import {
   validateOphContainerLayer,
 } from './ophis/ophisEngine.mjs';
 import {
+  DORMANT_HYPOTHESIS_VAULT,
   EPISTEMIC_BADGES,
   MACRO_8_ASSET_HOLD_METRICS,
   MATH_REGIMES,
@@ -62,7 +63,11 @@ import {
   solveBackwardFromAnchorX1,
   solveBackwardFromAnchorX2,
 } from './ophis/zInversionSolver.mjs';
-import { createUpstashCache, isUpstashConfigured } from './upstashCache.mjs';
+import {
+  createUpstashCache,
+  isUpstashConfigured,
+  sanitizeEnvSecret,
+} from './upstashCache.mjs';
 
 export const OLIV_PLANETARY_UA =
   'OLIV-Planetary-Engine/3.0 (+https://github.com/quietobserver420/o.l.i.v.)';
@@ -102,7 +107,8 @@ function buildOfflineAflRoundFallback(year, round) {
   const seed = loadSportsTeamStateSeed();
   const aflClubs = seed.byLeague.get('AFL') || [];
   const fixtures = [];
-  const baseDate = `${year}-04-18`;
+  const tomorrow = new Date(Date.now() + 86_400_000);
+  const baseDate = tomorrow.toISOString().slice(0, 10);
   for (let i = 0; i + 1 < aflClubs.length; i += 2) {
     const h = aflClubs[i];
     const a = aflClubs[i + 1];
@@ -391,6 +397,52 @@ export function createChronosRoutesMiddleware({
     const method = String(req.method || 'GET').toUpperCase();
 
     try {
+      // 0. GET /api/oliv/chronos/health
+      if (pathname === '/health') {
+        if (method !== 'GET') {
+          res.setHeader('Allow', 'GET');
+          return sendJson(res, 405, { error: 'Method not allowed' });
+        }
+        const manifest = loadSealedManifest();
+        return sendJson(res, 200, {
+          ok: true,
+          stage: '3.0.1',
+          canonicalProductionEngineCount:
+            manifest.canonicalProductionEngineCount,
+          stateless: true,
+          gevCacheDependency: false,
+          providerKeysConfigured: {
+            openSkyOAuth: Boolean(
+              sanitizeEnvSecret(currentEnv?.OPENSKY_CLIENT_ID) &&
+              sanitizeEnvSecret(currentEnv?.OPENSKY_CLIENT_SECRET),
+            ),
+            openWatersApiKey: Boolean(
+              sanitizeEnvSecret(currentEnv?.OPENWATERS_API_KEY),
+            ),
+            geminiApiKey: Boolean(
+              sanitizeEnvSecret(currentEnv?.GEMINI_API_KEY),
+            ),
+            firmsMapKey: Boolean(sanitizeEnvSecret(currentEnv?.FIRMS_MAP_KEY)),
+            upstashRedis: isUpstashConfigured(currentEnv),
+            cesiumIonToken: Boolean(
+              sanitizeEnvSecret(
+                currentEnv?.CESIUM_ION_TOKEN ||
+                  currentEnv?.VITE_CESIUM_ION_TOKEN,
+              ),
+            ),
+            tomtomApiKey: Boolean(
+              sanitizeEnvSecret(currentEnv?.TOMTOM_API_KEY),
+            ),
+            mapillaryClientToken: Boolean(
+              sanitizeEnvSecret(currentEnv?.MAPILLARY_CLIENT_TOKEN),
+            ),
+            openAqApiKey: Boolean(
+              sanitizeEnvSecret(currentEnv?.OPENAQ_API_KEY),
+            ),
+          },
+        });
+      }
+
       // 1. GET /api/oliv/chronos/manifest
       if (pathname === '/manifest') {
         if (method !== 'GET') {
@@ -402,7 +454,8 @@ export function createChronosRoutesMiddleware({
         const directory = getSportsDirectory();
         return sendJson(res, 200, {
           ok: true,
-          schemaVersion: 'oliv.stage30.chronos_manifest.v1',
+          schemaVersion: 'oliv.stage301.chronos_manifest.v1',
+          stage: '3.0.1',
           sealedAt: manifest.sealedAt,
           canonicalProductionEngineCount:
             manifest.canonicalProductionEngineCount,
@@ -436,6 +489,7 @@ export function createChronosRoutesMiddleware({
           frozenDiscoveryDispersion: manifest.frozenDiscoveryDispersion,
           macroHoldoutSummary: MACRO_8_ASSET_HOLD_METRICS,
           sportsDirectory: directory,
+          dormantVault: DORMANT_HYPOTHESIS_VAULT,
           necropolis: NECROPOLIS_ARCHIVE,
           upstashConfigured: isUpstashConfigured(currentEnv),
         });

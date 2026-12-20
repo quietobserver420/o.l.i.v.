@@ -1,15 +1,20 @@
 /**
- * Stage 3.0-RC1 — Stateless 532-Cell Critical Infrastructure Index Builder.
+ * Stage 3.0.1 — Stateless 532-Cell Critical Infrastructure Index Builder
+ * (Polyline Segment Intersection + ±1.5° Coastal Shaking/Tsunami Buffer).
  *
  * Scans O.L.I.V.'s bundled geospatial critical infrastructure datasets under
  * `src/data/local_data/` (`telegeography_submarine_cables`, `dams`,
- * `datacenters`, and `osm_military_names`) and aggregates exact feature counts
- * + top representative names inside every active `5° × 5°` tectonic cell in
- * `server/oliv/ophis/data/csep532_live_seed.json`.
+ * `datacenters`, and `osm_military_names`) across every active `5° × 5°`
+ * tectonic cell in `server/oliv/ophis/data/csep532_live_seed.json`:
+ *   - Submarine cables: exact polyline segment-to-cell bounding intersection
+ *     (antimeridian-safe Liang-Barsky clip) across every `5° × 5°` cell
+ *     traversed by a cable segment (not just raw vertices).
+ *   - Dams, data centers, and military installations: `5° × 5°` cell plus a
+ *     `±1.5°` coastal shaking/tsunami impact buffer (`±4.0°` from cell center,
+ *     labeled `Cell + Coastal Zone`).
  *
- * Emits a compact Git-tracked lookup index (`server/oliv/ophis/data/csep532_infra_index.json`,
- * `< 40 KB`) so Cloud Run `/api/oliv/chronos/live-radar` evaluates in `< 10 ms`
- * cold start without re-parsing 7.6 MB of GeoJSON per cold container.
+ * Emits a compact Git-tracked lookup index (`server/oliv/ophis/data/csep532_infra_index.json`)
+ * keeping all 4 files under `server/oliv/ophis/data/` strictly `< 600 KB` combined.
  */
 import fs from 'node:fs';
 import path from 'node:path';
@@ -27,21 +32,73 @@ const OUTPUT_PATH = path.join(
 );
 
 const CELL_DEG = 5;
+const HALF_CELL_DEG = CELL_DEG / 2; // 2.5°
+const COASTAL_BUFFER_DEG = 1.5; // ±1.5° coastal shaking / tsunami zone
+const BUFFERED_HALF_SPAN = HALF_CELL_DEG + COASTAL_BUFFER_DEG; // 4.0°
 const N_LAT = Math.ceil(180 / CELL_DEG); // 36
 const N_LON = Math.ceil(360 / CELL_DEG); // 72
 
-function latLonToCellKey(lat, lon) {
-  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return -1;
-  const latBin = Math.max(
-    0,
-    Math.min(N_LAT - 1, Math.floor((lat + 90) / CELL_DEG)),
+function normalizeLon(lon) {
+  let v = ((((lon + 180) % 360) + 360) % 360) - 180;
+  if (v === -180 && lon > 0) v = 180;
+  return v;
+}
+
+function wrappedLonDelta(a, b) {
+  let d = Math.abs(normalizeLon(a) - normalizeLon(b));
+  if (d > 180) d = 360 - d;
+  return d;
+}
+
+/**
+ * Exact Liang-Barsky 2D segment-vs-AABB intersection check.
+ */
+function segmentIntersectsBox(x0, y0, x1, y1, minX, maxX, minY, maxY) {
+  const dx = x1 - x0;
+  const dy = y1 - y0;
+  let t0 = 0;
+  let t1 = 1;
+  const clip = (p, q) => {
+    if (p === 0) return q >= 0;
+    const r = q / p;
+    if (p < 0) {
+      if (r > t1) return false;
+      if (r > t0) t0 = r;
+    } else {
+      if (r < t0) return false;
+      if (r < t1) t1 = r;
+    }
+    return true;
+  };
+  return (
+    clip(-dx, x0 - minX) &&
+    clip(dx, maxX - x0) &&
+    clip(-dy, y0 - minY) &&
+    clip(dy, maxY - y0)
   );
-  const wrappedLon = (((lon + 180) % 360) + 360) % 360;
-  const lonBin = Math.max(
-    0,
-    Math.min(N_LON - 1, Math.floor(wrappedLon / CELL_DEG)),
-  );
-  return latBin * N_LON + lonBin;
+}
+
+/**
+ * Split a geographic segment across the ±180° antimeridian if it wraps around
+ * the date line (`|lon1 - lon0| > 180`), returning 1 or 2 monotonic segments.
+ */
+function splitAntimeridianSegment(lon0, lat0, lon1, lat1) {
+  const a = normalizeLon(lon0);
+  const b = normalizeLon(lon1);
+  const diff = b - a;
+  if (Math.abs(diff) <= 180) {
+    return [[a, lat0, b, lat1]];
+  }
+  // Unwrap across ±180°
+  const bUnwrapped = diff > 180 ? b - 360 : b + 360;
+  const edge = bUnwrapped > 180 ? 180 : -180;
+  const frac = (edge - a) / (bUnwrapped - a);
+  const latMid = lat0 + frac * (lat1 - lat0);
+  const oppositeEdge = -edge;
+  return [
+    [a, lat0, edge, latMid],
+    [oppositeEdge, latMid, b, lat1],
+  ];
 }
 
 function extractRepresentativePoint(geom) {
@@ -68,12 +125,31 @@ function extractRepresentativePoint(geom) {
 
 function buildIndex() {
   const seed = JSON.parse(fs.readFileSync(CSEP_SEED_PATH, 'utf8'));
-  const activeKeySet = new Set();
+  const activeCells = [];
   const buckets = new Map();
+  // Spatial lookup: latBin -> array of active cell descriptors for fast ±4.0° buffer match
+  const byLatBin = Array.from({ length: N_LAT }, () => []);
 
   for (const tup of seed.seismic.cells) {
     const cellKey = Number(tup[0]);
-    activeKeySet.add(cellKey);
+    const lat = Number(tup[1]);
+    const lon = Number(tup[2]);
+    const latBin = Math.max(
+      0,
+      Math.min(N_LAT - 1, Math.floor((lat + 90) / CELL_DEG)),
+    );
+    const cell = {
+      cellKey,
+      lat,
+      lon,
+      latMin: lat - HALF_CELL_DEG,
+      latMax: lat + HALF_CELL_DEG,
+      lonMin: lon - HALF_CELL_DEG,
+      lonMax: lon + HALF_CELL_DEG,
+      latBin,
+    };
+    activeCells.push(cell);
+    byLatBin[latBin].push(cell);
     buckets.set(cellKey, {
       cables: new Set(),
       dams: 0,
@@ -89,7 +165,32 @@ function buildIndex() {
     }
   };
 
-  // 1. Submarine Cables (TeleGeography MultiLineString)
+  // Helper: find all active cells within ±4.0° (5°×5° cell + ±1.5° coastal shaking/tsunami buffer)
+  const forEachBufferedCell = (lat, lon, fn) => {
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+    const minBin = Math.max(
+      0,
+      Math.floor((lat - BUFFERED_HALF_SPAN + 90) / CELL_DEG),
+    );
+    const maxBin = Math.min(
+      N_LAT - 1,
+      Math.floor((lat + BUFFERED_HALF_SPAN + 90) / CELL_DEG),
+    );
+    for (let bin = minBin; bin <= maxBin; bin += 1) {
+      const candidates = byLatBin[bin];
+      for (let i = 0; i < candidates.length; i += 1) {
+        const cell = candidates[i];
+        if (
+          Math.abs(lat - cell.lat) <= BUFFERED_HALF_SPAN &&
+          wrappedLonDelta(lon, cell.lon) <= BUFFERED_HALF_SPAN
+        ) {
+          fn(buckets.get(cell.cellKey));
+        }
+      }
+    }
+  };
+
+  // 1. Submarine Cables (TeleGeography MultiLineString — exact polyline segment-vs-5°×5° box clip)
   const cablePath = path.join(
     REPO_ROOT,
     'src/data/local_data/telegeography_submarine_cables/cable-geo.json',
@@ -112,22 +213,84 @@ function buildIndex() {
             ? [geom.coordinates]
             : [];
       for (const line of lines) {
-        if (!Array.isArray(line)) continue;
-        for (let i = 0; i < line.length; i += 1) {
-          const pt = line[i];
-          if (!Array.isArray(pt) || pt.length < 2) continue;
-          const ck = latLonToCellKey(pt[1], pt[0]);
-          const b = buckets.get(ck);
-          if (b && !b.cables.has(cableId)) {
-            b.cables.add(cableId);
-            if (cableName) pushSample(b, `Cable:${cableName.slice(0, 28)}`);
+        if (!Array.isArray(line) || line.length === 0) continue;
+        // Single-point line guard + full consecutive segment clipping
+        const segCount = Math.max(1, line.length - 1);
+        for (let i = 0; i < segCount; i += 1) {
+          const p0 = line[i];
+          const p1 = line[Math.min(i + 1, line.length - 1)];
+          if (
+            !Array.isArray(p0) ||
+            p0.length < 2 ||
+            !Array.isArray(p1) ||
+            p1.length < 2
+          ) {
+            continue;
+          }
+          const lon0 = Number(p0[0]);
+          const lat0 = Number(p0[1]);
+          const lon1 = Number(p1[0]);
+          const lat1 = Number(p1[1]);
+          if (
+            !Number.isFinite(lon0) ||
+            !Number.isFinite(lat0) ||
+            !Number.isFinite(lon1) ||
+            !Number.isFinite(lat1)
+          ) {
+            continue;
+          }
+          const subSegs = splitAntimeridianSegment(lon0, lat0, lon1, lat1);
+          for (const [x0, y0, x1, y1] of subSegs) {
+            const segLatMin = Math.min(y0, y1);
+            const segLatMax = Math.max(y0, y1);
+            const segLonMin = Math.min(x0, x1);
+            const segLonMax = Math.max(x0, x1);
+            const bMin = Math.max(0, Math.floor((segLatMin + 90) / CELL_DEG));
+            const bMax = Math.min(
+              N_LAT - 1,
+              Math.floor((segLatMax + 90) / CELL_DEG),
+            );
+            for (let bin = bMin; bin <= bMax; bin += 1) {
+              const candidates = byLatBin[bin];
+              for (let c = 0; c < candidates.length; c += 1) {
+                const cell = candidates[c];
+                if (
+                  cell.lonMax < segLonMin ||
+                  cell.lonMin > segLonMax ||
+                  cell.latMax < segLatMin ||
+                  cell.latMin > segLatMax
+                ) {
+                  continue;
+                }
+                if (
+                  segmentIntersectsBox(
+                    x0,
+                    y0,
+                    x1,
+                    y1,
+                    cell.lonMin,
+                    cell.lonMax,
+                    cell.latMin,
+                    cell.latMax,
+                  )
+                ) {
+                  const b = buckets.get(cell.cellKey);
+                  if (b && !b.cables.has(cableId)) {
+                    b.cables.add(cableId);
+                    if (cableName) {
+                      pushSample(b, `Cable:${cableName.slice(0, 26)}`);
+                    }
+                  }
+                }
+              }
+            }
           }
         }
       }
     }
   }
 
-  // 2. Dams (GeoJSONL)
+  // 2. Dams (GeoJSONL — 5°×5° cell + ±1.5° coastal shaking/tsunami buffer)
   const damsPath = path.join(
     REPO_ROOT,
     'src/data/local_data/dams/dams.geojsonl',
@@ -143,19 +306,18 @@ function buildIndex() {
         totalDamsParsed += 1;
         const pt = extractRepresentativePoint(f.geometry);
         if (!pt) continue;
-        const b = buckets.get(latLonToCellKey(pt[0], pt[1]));
-        if (b) {
+        const nm = String(f.properties?.name || '').trim();
+        forEachBufferedCell(pt[0], pt[1], (b) => {
           b.dams += 1;
-          const nm = String(f.properties?.name || '').trim();
-          if (nm) pushSample(b, `Dam:${nm.slice(0, 26)}`);
-        }
+          if (nm) pushSample(b, `Dam:${nm.slice(0, 24)}`);
+        });
       } catch {
         /* ignore malformed line */
       }
     }
   }
 
-  // 3. Data Centers (GeoJSONL)
+  // 3. Data Centers (GeoJSONL — 5°×5° cell + ±1.5° coastal buffer)
   const dcPath = path.join(
     REPO_ROOT,
     'src/data/local_data/datacenters/datacenters.geojsonl',
@@ -171,21 +333,20 @@ function buildIndex() {
         totalDatacentersParsed += 1;
         const pt = extractRepresentativePoint(f.geometry);
         if (!pt) continue;
-        const b = buckets.get(latLonToCellKey(pt[0], pt[1]));
-        if (b) {
+        const nm = String(
+          f.properties?.tags?.name || f.properties?.name || '',
+        ).trim();
+        forEachBufferedCell(pt[0], pt[1], (b) => {
           b.datacenters += 1;
-          const nm = String(
-            f.properties?.tags?.name || f.properties?.name || '',
-          ).trim();
-          if (nm) pushSample(b, `DC:${nm.slice(0, 26)}`);
-        }
+          if (nm) pushSample(b, `DC:${nm.slice(0, 24)}`);
+        });
       } catch {
         /* ignore malformed line */
       }
     }
   }
 
-  // 4. Military Installations (`osm_military_names/names.json`)
+  // 4. Military Installations (`osm_military_names/names.json` — 5°×5° cell + ±1.5° coastal buffer)
   const milPath = path.join(
     REPO_ROOT,
     'src/data/local_data/osm_military_names/names.json',
@@ -197,12 +358,11 @@ function buildIndex() {
       totalMilitaryParsed += 1;
       const lon = Number(row[2]);
       const lat = Number(row[3]);
-      const b = buckets.get(latLonToCellKey(lat, lon));
-      if (b) {
+      const nm = String(row[1] || '').trim();
+      forEachBufferedCell(lat, lon, (b) => {
         b.military += 1;
-        const nm = String(row[1] || '').trim();
-        if (nm) pushSample(b, `Mil:${nm.slice(0, 26)}`);
-      }
+        if (nm) pushSample(b, `Mil:${nm.slice(0, 24)}`);
+      });
     }
   }
 
@@ -224,10 +384,13 @@ function buildIndex() {
   }
 
   const out = {
-    schemaVersion: 'oliv.stage30.csep532_infra_index.v1',
+    schemaVersion: 'oliv.stage301.csep532_infra_index.v2',
     generatedAt: new Date().toISOString(),
     cellDeg: CELL_DEG,
-    activeCellsTotal: activeKeySet.size,
+    bufferDeg: COASTAL_BUFFER_DEG,
+    zoneLabel: 'Cell + Coastal Zone',
+    cableIntersectionMode: 'POLYLINE_SEGMENT_AABB',
+    activeCellsTotal: activeCells.length,
     cellsWithInfrastructure: cellsWithInfra,
     sourceTotals: {
       submarineCables: totalCablesParsed,

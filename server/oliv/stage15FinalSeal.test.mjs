@@ -114,7 +114,7 @@ function createFakeViewer(initialHeight = 120_000) {
   const entityMap = new Map();
   const flyCalls = [];
   let renderRequests = 0;
-  return {
+  const viewer = {
     flyCalls,
     entityMap,
     get renderRequests() {
@@ -148,6 +148,49 @@ function createFakeViewer(initialHeight = 120_000) {
       },
     },
   };
+  viewer.renderBridge = {
+    isReady: () => true,
+    getCameraView: () => ({
+      lat: -34.9285,
+      lon: 138.6007,
+      height: viewer.camera.positionCartographic.height,
+      headingDeg: 0,
+      pitchDeg: -90,
+    }),
+    flyToDegrees(opts) {
+      flyCalls.push(opts);
+      renderRequests += 1;
+      return true;
+    },
+    setGpsBeacon({ lon, lat, accuracyMeters, headingDeg, visible } = {}) {
+      entityMap.delete('oliv-user-gps-beacon');
+      entityMap.delete('oliv-user-gps-accuracy');
+      entityMap.delete('oliv-user-gps-heading');
+      if (visible) {
+        entityMap.set('oliv-user-gps-beacon', { id: 'oliv-user-gps-beacon', lon, lat });
+        entityMap.set('oliv-user-gps-accuracy', {
+          id: 'oliv-user-gps-accuracy',
+          ellipse: { semiMajorAxis: Math.max(12, Number(accuracyMeters) || 25) },
+        });
+        if (Number.isFinite(headingDeg)) {
+          entityMap.set('oliv-user-gps-heading', { id: 'oliv-user-gps-heading', headingDeg });
+        }
+      }
+      renderRequests += 1;
+      return true;
+    },
+    syncVaultWaypoints(list = []) {
+      for (const id of [...entityMap.keys()]) {
+        if (id.startsWith('oliv-waypoint-')) entityMap.delete(id);
+      }
+      for (const wp of list) {
+        entityMap.set(`oliv-waypoint-${wp.id}`, wp);
+      }
+      renderRequests += 1;
+      return list.length;
+    },
+  };
+  return viewer;
 }
 
 function createMemoryIndexedDb() {
@@ -472,32 +515,27 @@ test('Step 1E.2: Sovereign client-side GPS 3-state beacon, zero network coordina
     configurable: true,
   });
 
-  let getPosCalls = 0;
   let watchPosCalls = 0;
   let clearWatchCalls = 0;
   let activeWatchCb = null;
   const mockGeo = {
-    getCurrentPosition(success, _err, opts) {
-      getPosCalls += 1;
-      assert.equal(opts.enableHighAccuracy, true);
-      assert.equal(opts.timeout, 7_000);
-      assert.equal(opts.maximumAge, 5_000);
-      success({
-        coords: {
-          latitude: -34.43741,
-          longitude: 138.50992,
-          accuracy: 12_400, // Coarse fix triggers VPN/IP warning
-          altitude: 42,
-          heading: null,
-          speed: 0,
-        },
-        timestamp: 1_765_000_000_000,
-      });
-    },
     watchPosition(success, _err, opts) {
       watchPosCalls += 1;
-      assert.deepEqual(opts, GPS_QUERY_OPTIONS);
+      assert.equal(opts.enableHighAccuracy, true);
       activeWatchCb = success;
+      if (watchPosCalls === 1) {
+        success({
+          coords: {
+            latitude: -34.43741,
+            longitude: 138.50992,
+            accuracy: 12_400, // Coarse fix triggers VPN/IP warning
+            altitude: 42,
+            heading: null,
+            speed: 0,
+          },
+          timestamp: 1_765_000_000_000,
+        });
+      }
       return 77;
     },
     clearWatch(id) {
@@ -512,24 +550,26 @@ test('Step 1E.2: Sovereign client-side GPS 3-state beacon, zero network coordina
   });
 
   const gps = installMyLocationBeacon(win, {
-    getViewer: () => viewer,
+    getRenderBridge: () => viewer.renderBridge,
     vault,
     longPressMs: 35,
   });
 
   // OFF on boot: 0% draw, null user location, zero geolocation calls
   assert.equal(gps.getState(), 'off');
+  assert.equal(gps.getMode(), 'GPS_OFF');
   assert.equal(win.olivGetUserLocation(), null);
-  assert.equal(getPosCalls, 0);
+  assert.equal(watchPosCalls, 0);
   assert.equal(viewer.entityMap.size, 0);
 
-  // State 1 (LOCATE — 1st tap): high-accuracy query, beacon + meter-scaled accuracy circle, flyTo 1500m, coarse VPN warning
+  // State 1 (LIVE_FREE_EXPLORE — 1st tap): continuous watchPosition, beacon + meter-scaled accuracy circle, camera UNLOCKED (0 flyTo), coarse VPN warning
   const btn = win.document.getElementById('oliv-my-location-btn');
   assert.ok(btn);
   btn.click();
   assert.equal(gps.getState(), 'locate');
-  assert.equal(getPosCalls, 1);
-  assert.equal(viewer.flyCalls.length, 1);
+  assert.equal(gps.getMode(), 'LIVE_FREE_EXPLORE');
+  assert.equal(watchPosCalls, 1);
+  assert.equal(viewer.flyCalls.length, 0);
   assert.ok(viewer.entityMap.has('oliv-user-gps-beacon'));
   assert.ok(viewer.entityMap.has('oliv-user-gps-accuracy'));
   assert.equal(
@@ -541,10 +581,11 @@ test('Step 1E.2: Sovereign client-side GPS 3-state beacon, zero network coordina
     /COARSE NETWORK FIX \(±12 km\)/,
   );
 
-  // State 2 (FOLLOW — 2nd tap): starts watchPosition + compass heading wedge + window.olivGetUserLocation()
+  // State 2 (LIVE_FOLLOW_LOCK — 2nd tap): centres & follows live GPS + compass heading wedge + window.olivGetUserLocation()
   btn.click();
   assert.equal(gps.getState(), 'follow');
-  assert.equal(watchPosCalls, 1);
+  assert.equal(gps.getMode(), 'LIVE_FOLLOW_LOCK');
+  assert.ok(viewer.flyCalls.length >= 1);
   activeWatchCb({
     coords: {
       latitude: -34.43755,
@@ -562,6 +603,7 @@ test('Step 1E.2: Sovereign client-side GPS 3-state beacon, zero network coordina
   assert.equal(liveLoc.accuracy, 12);
   assert.equal(liveLoc.heading, 92);
   assert.equal(liveLoc.state, 'follow');
+  assert.equal(liveLoc.mode, 'LIVE_FOLLOW_LOCK');
   assert.ok(viewer.entityMap.has('oliv-user-gps-heading'));
 
   // 1-tap Drop Pin at My GPS saves timestamped waypoint strictly into local olivVault
@@ -577,6 +619,7 @@ test('Step 1E.2: Sovereign client-side GPS 3-state beacon, zero network coordina
   // State 3 (STEALTH OFF — 3rd tap): clearWatch, clear beacon/accuracy/heading, null user location
   btn.click();
   assert.equal(gps.getState(), 'off');
+  assert.equal(gps.getMode(), 'GPS_OFF');
   assert.equal(clearWatchCalls, 1);
   assert.equal(win.olivGetUserLocation(), null);
   assert.equal(viewer.entityMap.has('oliv-user-gps-beacon'), false);
@@ -1077,7 +1120,7 @@ test('Step 1E.6: Phoenix crest quick menu, HUD quota guard (debounce/pan/Flash-L
     wrapSockets: false,
   });
   const menu = installCrestQuickMenu(win, {
-    getViewer: () => viewer,
+    getRenderBridge: () => viewer.renderBridge,
     vault,
     hibernateGuard,
   });

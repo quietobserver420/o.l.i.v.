@@ -7,6 +7,7 @@
  * unchanged. Pure browser ESM with zero Node builtins or `server/` imports.
  */
 
+import { createOlivIconSpan, createOlivNode } from './domKit.mjs';
 import {
   formatExpandedSaSuffix,
   formatSingleClockTime,
@@ -254,8 +255,10 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
     border-color: rgba(56, 189, 248, 0.55);
   }
 
-  #oliv-mobile-hud-triggers .oliv-hud-pill-btn .material-symbols-outlined {
-    font-size: 17px;
+  #oliv-mobile-hud-triggers .oliv-hud-pill-btn .oliv-svg-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
     color: var(--oliv-accent);
   }
 
@@ -1369,11 +1372,6 @@ function hasResolvedPlaceRow(listEl) {
   });
 }
 
-function getCesiumCameraAltitude(viewer) {
-  const h = viewer?.camera?.positionCartographic?.height;
-  return Number.isFinite(h) ? h : 0;
-}
-
 /**
  * Install the O.L.I.V. mobile UX controller, keyboard/chat fixes, 4-tab drawer,
  * collapsed bottom chrome, and high-altitude 3D globe label decluttering.
@@ -1415,8 +1413,6 @@ export function installOlivMobileUx(targetWindow = globalThis) {
   let syncScheduled = false;
 
   const removers = [];
-  const cesiumViewers = new Set();
-  const savedLabelShow = new WeakMap();
 
   const listen = (target, type, handler, options) => {
     if (!target || typeof target.addEventListener !== 'function') return;
@@ -1433,74 +1429,7 @@ export function installOlivMobileUx(targetWindow = globalThis) {
     doc.head.appendChild(style);
   };
 
-  // ── High-Altitude Cesium Native Label Decluttering ──
-  const syncCesiumEntityLabel = (
-    entity,
-    declutter,
-    selectedEntity,
-    trackedEntity,
-  ) => {
-    if (!entity?.label) return;
-    const isProtected = entity === selectedEntity || entity === trackedEntity;
-    if (declutter && !isProtected) {
-      if (!savedLabelShow.has(entity.label)) {
-        savedLabelShow.set(entity.label, entity.label.show ?? true);
-      }
-      entity.label.show = false;
-    } else if (savedLabelShow.has(entity.label)) {
-      entity.label.show = savedLabelShow.get(entity.label);
-      savedLabelShow.delete(entity.label);
-    }
-  };
-
-  const syncCesiumPrimitives = (
-    collection,
-    declutter,
-    selectedId,
-    trackedId,
-  ) => {
-    const len = Number(collection?.length || 0);
-    for (let i = 0; i < len; i++) {
-      const item = collection.get?.(i);
-      if (!item) continue;
-      // Nested PrimitiveCollection
-      if (
-        typeof item.get === 'function' &&
-        typeof item.length === 'number' &&
-        !item._labels &&
-        !item.add
-      ) {
-        syncCesiumPrimitives(item, declutter, selectedId, trackedId);
-        continue;
-      }
-      // LabelCollection heuristic: exposes get() + length and items with `text`
-      if (
-        typeof item.get === 'function' &&
-        typeof item.length === 'number' &&
-        (item.constructor?.name === 'LabelCollection' ||
-          (item.length > 0 && typeof item.get(0)?.text === 'string'))
-      ) {
-        for (let j = 0; j < item.length; j++) {
-          const label = item.get(j);
-          if (!label || typeof label.show !== 'boolean') continue;
-          const labelId = label.id;
-          const isProtected =
-            (selectedId != null && labelId === selectedId) ||
-            (trackedId != null && labelId === trackedId);
-          if (declutter && !isProtected) {
-            if (!savedLabelShow.has(label)) {
-              savedLabelShow.set(label, label.show);
-            }
-            label.show = false;
-          } else if (savedLabelShow.has(label)) {
-            label.show = savedLabelShow.get(label);
-            savedLabelShow.delete(label);
-          }
-        }
-      }
-    }
-  };
-
+  // ── High-Altitude Mobile Label Decluttering (via __olivRenderBridge) ──
   const recordCameraAltitude = (altitudeMeters) => {
     if (!Number.isFinite(altitudeMeters) || altitudeMeters < 0) return;
     targetWindow.__OLIV_CAMERA_ALTITUDE_M__ = altitudeMeters;
@@ -1510,7 +1439,7 @@ export function installOlivMobileUx(targetWindow = globalThis) {
   };
 
   const syncOrbitalDeclutterAttribute = (altitudeMeters) => {
-    if (!doc.body) return;
+    if (!doc.body) return false;
     const declutter =
       isMobileViewport(targetWindow) &&
       Number.isFinite(altitudeMeters) &&
@@ -1522,98 +1451,36 @@ export function installOlivMobileUx(targetWindow = globalThis) {
     } else if (doc.body.hasAttribute('data-oliv-orbital-declutter')) {
       doc.body.removeAttribute('data-oliv-orbital-declutter');
     }
+    return declutter;
   };
 
-  const syncCesiumViewerDeclutter = (viewer) => {
-    if (!viewer || viewer.isDestroyed?.()) return;
-    const mobile = isMobileViewport(targetWindow);
-    const rawHeight = viewer?.camera?.positionCartographic?.height;
-    if (Number.isFinite(rawHeight) && rawHeight >= 0) {
-      recordCameraAltitude(rawHeight);
+  const syncAllCesiumViewers = (explicitHeight = null) => {
+    const bridge =
+      targetWindow.__olivRenderBridge || globalThis.__olivRenderBridge || null;
+    const bridgeHeight = bridge?.isReady?.()
+      ? bridge.getCameraView?.()?.height
+      : null;
+    const altitude =
+      Number.isFinite(explicitHeight) && explicitHeight >= 0
+        ? explicitHeight
+        : Number.isFinite(bridgeHeight) && bridgeHeight >= 0
+          ? bridgeHeight
+          : Number(targetWindow.__OLIV_CAMERA_ALTITUDE_M__ ?? 0);
+    if (Number.isFinite(altitude) && altitude >= 0) {
+      recordCameraAltitude(altitude);
     }
-    const altitude = getCesiumCameraAltitude(viewer);
     syncOrbitalDeclutterAttribute(altitude);
     const declutter = shouldDeclutterMobileLabel({
-      isMobile: mobile,
+      isMobile: isMobileViewport(targetWindow),
       altitudeMeters: altitude,
       lane: 'ambient-label',
     });
-    const selectedEntity = viewer.selectedEntity ?? null;
-    const trackedEntity = viewer.trackedEntity ?? null;
-    const selectedId = selectedEntity?.id ?? selectedEntity ?? null;
-    const trackedId = trackedEntity?.id ?? trackedEntity ?? null;
-
-    const entities = viewer.entities?.values;
-    if (Array.isArray(entities)) {
-      for (const entity of entities) {
-        syncCesiumEntityLabel(entity, declutter, selectedEntity, trackedEntity);
-      }
+    if (
+      bridge?.isReady?.() &&
+      typeof bridge.syncMobileOrbitalDeclutter === 'function'
+    ) {
+      bridge.syncMobileOrbitalDeclutter(declutter);
     }
-    const dsCount = Number(viewer.dataSources?.length || 0);
-    for (let i = 0; i < dsCount; i++) {
-      const ds = viewer.dataSources.get?.(i);
-      const dsEntities = ds?.entities?.values;
-      if (Array.isArray(dsEntities)) {
-        for (const entity of dsEntities) {
-          syncCesiumEntityLabel(
-            entity,
-            declutter,
-            selectedEntity,
-            trackedEntity,
-          );
-        }
-      }
-    }
-    if (viewer.scene?.primitives) {
-      syncCesiumPrimitives(
-        viewer.scene.primitives,
-        declutter,
-        selectedId,
-        trackedId,
-      );
-    }
-    viewer.scene?.requestRender?.();
-  };
-
-  const syncAllCesiumViewers = () => {
-    for (const viewer of cesiumViewers) {
-      if (viewer?.isDestroyed?.()) {
-        cesiumViewers.delete(viewer);
-      } else {
-        syncCesiumViewerDeclutter(viewer);
-      }
-    }
-  };
-
-  const attachCesiumViewer = (viewer) => {
-    if (!viewer || cesiumViewers.has(viewer)) return;
-    cesiumViewers.add(viewer);
-    let lastBucket = null;
-    const checkAltitude = () => {
-      if (disposed || viewer.isDestroyed?.()) return;
-      const rawHeight = viewer?.camera?.positionCartographic?.height;
-      if (Number.isFinite(rawHeight) && rawHeight >= 0) {
-        recordCameraAltitude(rawHeight);
-      }
-      const mobile = isMobileViewport(targetWindow);
-      const bucket =
-        mobile && getCesiumCameraAltitude(viewer) > MOBILE_ALTITUDE_DECLUTTER_M;
-      if (bucket !== lastBucket || bucket) {
-        lastBucket = bucket;
-        syncCesiumViewerDeclutter(viewer);
-      }
-    };
-    const removeCam = viewer.camera?.changed?.addEventListener?.(checkAltitude);
-    const removeSel = viewer.selectedEntityChanged?.addEventListener?.(() =>
-      syncCesiumViewerDeclutter(viewer),
-    );
-    const removeTrk = viewer.trackedEntityChanged?.addEventListener?.(() =>
-      syncCesiumViewerDeclutter(viewer),
-    );
-    if (typeof removeCam === 'function') removers.push(removeCam);
-    if (typeof removeSel === 'function') removers.push(removeSel);
-    if (typeof removeTrk === 'function') removers.push(removeTrk);
-    syncCesiumViewerDeclutter(viewer);
   };
 
   // Expose zero-touch hooks called by injected Vite transforms in worldOverlay.js,
@@ -1628,13 +1495,12 @@ export function installOlivMobileUx(targetWindow = globalThis) {
       altitudeMeters: eyeHeight,
       lane: laneId,
     });
-  targetWindow.__OLIV_ON_CESIUM_VIEWER__ = (viewer) => {
-    attachCesiumViewer(viewer);
-    if (typeof prevViewerHook === 'function') prevViewerHook(viewer);
+  targetWindow.__OLIV_ON_CESIUM_VIEWER__ = (...args) => {
+    syncAllCesiumViewers();
+    if (typeof prevViewerHook === 'function') prevViewerHook(...args);
   };
   targetWindow.__OLIV_ON_EYE_HEIGHT__ = (eyeHeight) => {
-    recordCameraAltitude(eyeHeight);
-    syncOrbitalDeclutterAttribute(eyeHeight);
+    syncAllCesiumViewers(eyeHeight);
     if (typeof prevEyeHeightHook === 'function') prevEyeHeightHook(eyeHeight);
   };
   targetWindow.__OLIV_IS_MOBILE__ = () => isMobileViewport(targetWindow);
@@ -1664,7 +1530,7 @@ export function installOlivMobileUx(targetWindow = globalThis) {
   const ensureSearchCloseButton = () => {
     const field = doc.querySelector?.('#gev-omnibar .omnibar-field');
     if (!field || doc.getElementById('oliv-mobile-search-close')) return;
-    const btn = doc.createElement('button');
+    const btn = createOlivNode(doc, 'button');
     btn.id = 'oliv-mobile-search-close';
     btn.type = 'button';
     btn.setAttribute('aria-label', 'Close search'); // i18n-ignore: O.L.I.V. mobile UX
@@ -1713,21 +1579,18 @@ export function installOlivMobileUx(targetWindow = globalThis) {
     wrap.setAttribute('role', 'group');
     wrap.setAttribute('aria-label', 'Search and assistant'); // i18n-ignore: O.L.I.V. mobile UX
 
-    const searchBtn = doc.createElement('button');
+    const searchBtn = createOlivNode(doc, 'button');
     searchBtn.id = 'oliv-mobile-search-trigger';
     searchBtn.type = 'button';
     searchBtn.className = 'oliv-hud-pill-btn';
     searchBtn.setAttribute('aria-label', 'Search places or layers'); // i18n-ignore: O.L.I.V. mobile UX
-    const searchIcon = doc.createElement('span');
-    searchIcon.className = 'material-symbols-outlined';
-    searchIcon.setAttribute('aria-hidden', 'true');
-    searchIcon.textContent = 'search'; // i18n-ignore: O.L.I.V. mobile UX
+    const searchIcon = createOlivIconSpan(doc, 'search', 'oliv-svg-icon');
     const searchText = doc.createElement('span');
     searchText.textContent = 'Search'; // i18n-ignore: O.L.I.V. mobile UX
     searchBtn.append(searchIcon, searchText);
     searchBtn.addEventListener('click', () => setSearchOpen(!searchOpen));
 
-    const voiceBtn = doc.createElement('button');
+    const voiceBtn = createOlivNode(doc, 'button');
     voiceBtn.id = 'oliv-mobile-voice-trigger';
     voiceBtn.type = 'button';
     voiceBtn.className = 'oliv-hud-pill-btn oliv-hud-pill-btn--icon';
@@ -1745,15 +1608,12 @@ export function installOlivMobileUx(targetWindow = globalThis) {
       targetBtn?.click?.();
     });
 
-    const chatBtn = doc.createElement('button');
+    const chatBtn = createOlivNode(doc, 'button');
     chatBtn.id = 'oliv-mobile-chat-trigger';
     chatBtn.type = 'button';
     chatBtn.className = 'oliv-hud-pill-btn';
     chatBtn.setAttribute('aria-label', 'Open O.L.I.V. Chat'); // i18n-ignore: O.L.I.V. mobile UX
-    const chatIcon = doc.createElement('span');
-    chatIcon.className = 'material-symbols-outlined';
-    chatIcon.setAttribute('aria-hidden', 'true');
-    chatIcon.textContent = 'auto_awesome'; // i18n-ignore: O.L.I.V. mobile UX
+    const chatIcon = createOlivIconSpan(doc, 'sparkle', 'oliv-svg-icon');
     const chatText = doc.createElement('span');
     chatText.textContent = 'Ask'; // i18n-ignore: O.L.I.V. mobile UX
     chatBtn.append(chatIcon, chatText);
@@ -1888,7 +1748,7 @@ export function installOlivMobileUx(targetWindow = globalThis) {
 
     let pill = doc.getElementById('oliv-mobile-timeline-pill');
     if (!pill) {
-      pill = doc.createElement('button');
+      pill = createOlivNode(doc, 'button');
       pill.id = 'oliv-mobile-timeline-pill';
       pill.type = 'button';
       pill.setAttribute('aria-expanded', 'false');
@@ -1990,7 +1850,7 @@ export function installOlivMobileUx(targetWindow = globalThis) {
   const ensureAttributionControl = () => {
     if (!doc.body) return;
     if (!doc.getElementById('oliv-mobile-attribution-btn')) {
-      const btn = doc.createElement('button');
+      const btn = createOlivNode(doc, 'button');
       btn.id = 'oliv-mobile-attribution-btn';
       btn.type = 'button';
       btn.setAttribute('aria-label', 'Data attribution'); // i18n-ignore: O.L.I.V. mobile UX
@@ -2014,7 +1874,7 @@ export function installOlivMobileUx(targetWindow = globalThis) {
       head.className = 'oliv-attr-head';
       const title = doc.createElement('span');
       title.textContent = 'Data Attribution'; // i18n-ignore: O.L.I.V. mobile UX
-      const closeBtn = doc.createElement('button');
+      const closeBtn = createOlivNode(doc, 'button');
       closeBtn.type = 'button';
       closeBtn.className = 'oliv-attr-close';
       closeBtn.setAttribute('aria-label', 'Close attribution'); // i18n-ignore: O.L.I.V. mobile UX
@@ -2026,7 +1886,7 @@ export function installOlivMobileUx(targetWindow = globalThis) {
       bodyText.className = 'oliv-attr-body';
       bodyText.textContent = extractAttributionText(doc);
 
-      const sourcesBtn = doc.createElement('button');
+      const sourcesBtn = createOlivNode(doc, 'button');
       sourcesBtn.type = 'button';
       sourcesBtn.className = 'oliv-attr-sources-btn';
       sourcesBtn.textContent = 'Full Data Sources'; // i18n-ignore: O.L.I.V. mobile UX
@@ -2044,7 +1904,7 @@ export function installOlivMobileUx(targetWindow = globalThis) {
   const ensureToolsChronosLauncher = () => {
     const stack = doc.getElementById('left-panel-stack');
     if (!stack || doc.getElementById('oliv-tools-chronos-launcher')) return;
-    const btn = doc.createElement('button');
+    const btn = createOlivNode(doc, 'button');
     btn.id = 'oliv-tools-chronos-launcher';
     btn.type = 'button';
     btn.setAttribute('aria-label', 'Open Chronos & Ophis Studio'); // i18n-ignore: O.L.I.V. mobile UX
@@ -2121,16 +1981,17 @@ export function installOlivMobileUx(targetWindow = globalThis) {
     // Ensure `Tools` tab sits cleanly between `Context` and `Visual`.
     let toolsBtn = bar.querySelector('[data-oliv-sheet="tools"]');
     if (!toolsBtn) {
-      toolsBtn = doc.createElement('button');
+      toolsBtn = createOlivNode(doc, 'button');
       toolsBtn.type = 'button';
       toolsBtn.className = 'mobile-tab';
       toolsBtn.setAttribute('data-oliv-sheet', 'tools');
       toolsBtn.setAttribute('aria-expanded', 'false');
 
-      const icon = doc.createElement('span');
-      icon.className = 'material-symbols-outlined mobile-tab-icon';
-      icon.setAttribute('aria-hidden', 'true');
-      icon.textContent = 'handyman'; // i18n-ignore: O.L.I.V. mobile UX
+      const icon = createOlivIconSpan(
+        doc,
+        'tools',
+        'oliv-svg-icon mobile-tab-icon',
+      );
 
       const label = doc.createElement('span');
       label.className = 'mobile-tab-label';
@@ -2198,7 +2059,7 @@ export function installOlivMobileUx(targetWindow = globalThis) {
       const rail = doc.getElementById(railId);
       if (!rail || rail.querySelector(':scope > .oliv-sheet-snap-handle'))
         continue;
-      const handle = doc.createElement('button');
+      const handle = createOlivNode(doc, 'button');
       handle.type = 'button';
       handle.className = 'oliv-sheet-snap-handle';
       handle.setAttribute('aria-label', 'Expand sheet height'); // i18n-ignore: O.L.I.V. mobile UX
@@ -2259,7 +2120,7 @@ export function installOlivMobileUx(targetWindow = globalThis) {
       const bar = doc.createElement('div');
       bar.id = 'oliv-mobile-layers-bar';
 
-      const chip = doc.createElement('button');
+      const chip = createOlivNode(doc, 'button');
       chip.id = 'oliv-active-only-chip';
       chip.type = 'button';
       chip.setAttribute('aria-pressed', String(activeOnlyEnabled));
@@ -2764,7 +2625,7 @@ export function installOlivMobileUx(targetWindow = globalThis) {
     setClockTimezone,
     toggleClockTimezone,
     isMobile: () => isMobileViewport(targetWindow),
-    attachCesiumViewer,
+    attachCesiumViewer: () => syncAllCesiumViewers(),
     disconnect() {
       if (disposed) return;
       disposed = true;

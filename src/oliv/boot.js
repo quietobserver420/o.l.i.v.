@@ -23,6 +23,8 @@ import {
   OLIV_HUD_STATES,
 } from './brandMotion.js';
 import { installChronosStudio } from './chronosStudio.js';
+import { installCraftTrails } from './craftTrails.mjs';
+import { createOlivNode } from './domKit.mjs';
 import {
   HIBERNATE_DELAY_MS,
   installHibernateGuard,
@@ -39,6 +41,7 @@ import { installSovereignVault } from './storageVault.mjs';
 export {
   HIBERNATE_DELAY_MS,
   installChronosStudio,
+  installCraftTrails,
   installHibernateGuard,
   installMyLocationBeacon,
   installOlivBrandMotion,
@@ -919,7 +922,7 @@ function showReloadPill(doc, { message, onReload } = {}) {
     label.style.textOverflow = 'ellipsis';
     pill.appendChild(label);
 
-    const reloadBtn = doc.createElement('button');
+    const reloadBtn = createOlivNode(doc, 'button');
     reloadBtn.type = 'button';
     reloadBtn.setAttribute('data-oliv-reload-action', 'reload');
     reloadBtn.textContent = 'Reload'; // i18n-ignore: O.L.I.V. pre-catalog boot watchdog
@@ -945,7 +948,7 @@ function showReloadPill(doc, { message, onReload } = {}) {
     });
     pill.appendChild(reloadBtn);
 
-    const dismissBtn = doc.createElement('button');
+    const dismissBtn = createOlivNode(doc, 'button');
     dismissBtn.type = 'button';
     dismissBtn.setAttribute('data-oliv-reload-action', 'dismiss');
     dismissBtn.setAttribute('aria-label', 'Dismiss'); // i18n-ignore: O.L.I.V. pre-catalog boot watchdog
@@ -1223,39 +1226,6 @@ const CREST_MENU_STYLES = `
 }
 `;
 
-function flyViewerToGeodetic(
-  viewer,
-  geoBridge,
-  { lat, lon, heightM },
-  duration = 1.4,
-) {
-  if (!viewer?.camera?.flyTo) return false;
-  viewer.trackedEntity = undefined;
-  viewer.camera.cancelFlight?.();
-  const destination = geodeticToCartesian3(lon, lat, heightM, geoBridge);
-  viewer.camera.flyTo({ destination, duration });
-  viewer.scene?.requestRender?.();
-  return true;
-}
-
-function readViewerGeodeticView(viewer, geoBridge) {
-  const carto = viewer?.camera?.positionCartographic;
-  if (!carto) return null;
-  const toDeg =
-    typeof geoBridge?.toDegrees === 'function'
-      ? geoBridge.toDegrees
-      : (rad) => (rad * 180) / Math.PI;
-  const lat = Number.isFinite(carto.latitude) ? toDeg(carto.latitude) : null;
-  const lon = Number.isFinite(carto.longitude) ? toDeg(carto.longitude) : null;
-  const heightM = Number.isFinite(carto.height) ? carto.height : 10_000;
-  if (lat === null || lon === null) return null;
-  return {
-    lat: Number(lat.toFixed(6)),
-    lon: Number(lon.toFixed(6)),
-    heightM: Math.max(150, Math.round(heightM)),
-  };
-}
-
 /**
  * Attach the compact 1-tap `O.L.I.V. SOVEREIGN COMMAND` quick-action menu to
  * the top-left O.L.I.V. Phoenix HUD crest (suppressing upstream's redundant
@@ -1268,8 +1238,6 @@ export function installCrestQuickMenu(
   {
     getRenderBridge = () =>
       targetWindow.__olivRenderBridge || globalThis.__olivRenderBridge || null,
-    getViewer = () => targetWindow.__OLIV_ACTIVE_VIEWER__ || null,
-    getGeoBridge = () => targetWindow.__OLIV_GLOBE_GEO__ || null,
     vault = null,
     hibernateGuard = null,
     outsideDismissDebounceMs = CREST_MENU_OUTSIDE_DEBOUNCE_MS,
@@ -1325,12 +1293,6 @@ export function installCrestQuickMenu(
           duration: preset.duration ?? 1.4,
         }),
       );
-    } else {
-      ok = flyViewerToGeodetic(getViewer(), getGeoBridge(), {
-        lat: preset.lat,
-        lon: preset.lon,
-        heightM: preset.heightM ?? preset.height,
-      });
     }
     // i18n-ignore: O.L.I.V. crest menu toast
     showOlivHudToast(
@@ -1368,7 +1330,7 @@ export function installCrestQuickMenu(
         };
       }
     }
-    return readViewerGeodeticView(getViewer(), getGeoBridge());
+    return null;
   };
 
   const setCurrentViewAsCustomHome = async () => {
@@ -1434,6 +1396,8 @@ export function installCrestQuickMenu(
   const updatePinsBadge = async () => {
     const badge = doc.getElementById('oliv-menu-pins-badge');
     const labelSpan = doc.getElementById('oliv-menu-manage-pins-label');
+    const visBadge = doc.getElementById('oliv-menu-pins-vis-badge');
+    const visLabel = doc.getElementById('oliv-menu-toggle-pins-vis-label');
     let count = Number(targetWindow.olivPinsManager?.getCount?.());
     if (!Number.isFinite(count)) {
       try {
@@ -1451,6 +1415,20 @@ export function installCrestQuickMenu(
     if (badge) {
       badge.setAttribute('data-active', String(count > 0));
       badge.textContent = String(count);
+    }
+    const visible =
+      typeof targetWindow.olivPinsManager?.isAllPinsVisible === 'function'
+        ? Boolean(targetWindow.olivPinsManager.isAllPinsVisible())
+        : true;
+    if (visLabel) {
+      // i18n-ignore: O.L.I.V. Field Pins visibility menu row label
+      visLabel.textContent = visible
+        ? 'Hide All Field Pins'
+        : 'Show All Field Pins';
+    }
+    if (visBadge) {
+      visBadge.setAttribute('data-active', String(visible));
+      visBadge.textContent = visible ? 'SHOWN' : 'HIDDEN'; // i18n-ignore: O.L.I.V. Field Pins visibility badge
     }
   };
 
@@ -1474,7 +1452,7 @@ export function installCrestQuickMenu(
     menu.appendChild(kicker);
 
     const addItem = (id, label, onClick, badgeEl = null, labelId = null) => {
-      const btn = doc.createElement('button');
+      const btn = createOlivNode(doc, 'button');
       btn.id = id;
       btn.type = 'button';
       btn.className = 'oliv-menu-item';
@@ -1590,6 +1568,23 @@ export function installCrestQuickMenu(
       'oliv-menu-manage-pins-label',
     );
 
+    const pinsVisBadge = doc.createElement('span');
+    pinsVisBadge.id = 'oliv-menu-pins-vis-badge';
+    pinsVisBadge.className = 'oliv-menu-badge';
+    pinsVisBadge.setAttribute('data-active', 'true');
+    pinsVisBadge.textContent = 'SHOWN'; // i18n-ignore: O.L.I.V. pin visibility badge
+    // i18n-ignore: O.L.I.V. Show / Hide All Field Pins menu toggle
+    addItem(
+      'oliv-menu-toggle-pins-visibility',
+      'Hide All Field Pins',
+      async () => {
+        await targetWindow.olivPinsManager?.toggleAllPinsVisible?.();
+        void updatePinsBadge();
+      },
+      pinsVisBadge,
+      'oliv-menu-toggle-pins-vis-label',
+    );
+
     // i18n-ignore: O.L.I.V. Export Vault Backup
     addItem(
       'oliv-menu-export-vault',
@@ -1608,7 +1603,7 @@ export function installCrestQuickMenu(
       },
     );
 
-    const fileInput = doc.createElement('input');
+    const fileInput = createOlivNode(doc, 'input');
     fileInput.id = 'oliv-menu-import-file';
     fileInput.type = 'file';
     fileInput.accept = '.json,application/json';
@@ -1759,7 +1754,7 @@ export function installCrestQuickMenu(
     }
 
     if (logoBtn && !doc.getElementById('oliv-crest-menu-trigger')) {
-      const trigger = doc.createElement('button');
+      const trigger = createOlivNode(doc, 'button');
       trigger.id = 'oliv-crest-menu-trigger';
       trigger.type = 'button';
       trigger.setAttribute('aria-haspopup', 'menu');
@@ -1865,6 +1860,7 @@ export function bootOliv(targetWindow = globalThis) {
     vault,
     hibernateGuard,
   });
+  const craftTrails = installCraftTrails(targetWindow);
   const chronosStudio = installChronosStudio(targetWindow, { vault });
   const crestQuickMenu = installCrestQuickMenu(targetWindow, {
     vault,
@@ -1916,12 +1912,14 @@ export function bootOliv(targetWindow = globalThis) {
     vault,
     hibernateGuard,
     myLocation,
+    craftTrails,
     chronosStudio,
     crestQuickMenu,
     disconnect() {
       observer?.disconnect();
       crestQuickMenu?.disconnect();
       chronosStudio?.disconnect();
+      craftTrails?.disconnect();
       myLocation?.disconnect();
       watchdog?.disconnect();
       mobileUx?.disconnect();
