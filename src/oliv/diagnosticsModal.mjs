@@ -1,0 +1,588 @@
+/**
+ * Stage 3.0.2 — Built-In WebAPK Provider & Feed Diagnostics Modal
+ * (`src/oliv/diagnosticsModal.mjs`).
+ *
+ * Strictly isolated pure browser ES module:
+ *  - Boots strictly `closed` (`hidden`, zero closed-boot HUD footprint).
+ *  - Launched from `O.L.I.V. Sovereign Command` (`Provider & Feed Diagnostics`)
+ *    AND the compact `Diagnostics` button in `Chronos & Ophis Studio` Tab 4.
+ *  - Queries `/api/oliv/chronos/health` + `/api/oliv/diagnostics/ping`.
+ *  - Renders strictly boolean `CONFIGURED` vs `MISSING_ENV` pills across all
+ *    12 Cloud Run environment keys (zero secret values or prefixes ever shown)
+ *    plus 1-tap `Run Live Feed Check` reporting reachability, HTTP status, and
+ *    latency (`ms`).
+ */
+
+const DIAG_SYMBOL = Symbol.for('oliv.diagnosticsModal.v302');
+const STYLE_ID = 'oliv-diagnostics-style';
+const MODAL_ID = 'oliv-diagnostics-modal';
+
+export const DIAGNOSTIC_ENV_KEYS = Object.freeze([
+  'GEMINI_API_KEY',
+  'OLIV_ACCESS_KEY',
+  'CESIUM_ION_TOKEN',
+  'OPENSKY_CLIENT_ID',
+  'OPENSKY_CLIENT_SECRET',
+  'OPENWATERS_API_KEY',
+  'UPSTASH_REDIS_REST_URL',
+  'UPSTASH_REDIS_REST_TOKEN',
+  'FIRMS_MAP_KEY',
+  'OPENAQ_API_KEY',
+  'TOMTOM_API_KEY',
+  'MAPILLARY_CLIENT_TOKEN',
+]);
+
+const DIAG_CSS = `
+#${MODAL_ID}[hidden] {
+  display: none !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+#${MODAL_ID} {
+  position: fixed;
+  inset: 0;
+  z-index: 1460;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: max(12px, env(safe-area-inset-top, 0px)) 12px max(12px, env(safe-area-inset-bottom, 0px));
+  background: rgba(3, 7, 14, 0.84);
+  backdrop-filter: blur(10px);
+  -webkit-backdrop-filter: blur(10px);
+  box-sizing: border-box;
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+  color: #e2e8f0;
+}
+#${MODAL_ID} *,
+#${MODAL_ID} *::before,
+#${MODAL_ID} *::after {
+  box-sizing: border-box;
+}
+#${MODAL_ID} .odm-panel {
+  width: min(600px, 100%);
+  max-width: 100%;
+  max-height: min(88dvh, 720px);
+  display: flex;
+  flex-direction: column;
+  border-radius: 14px;
+  border: 1px solid rgba(0, 229, 255, 0.4);
+  background: #060b14;
+  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.82), 0 0 0 1px rgba(212, 175, 55, 0.14) inset;
+  overflow: hidden;
+}
+#${MODAL_ID} .odm-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 12px 15px;
+  border-bottom: 1px solid rgba(0, 229, 255, 0.22);
+  background: #060b14;
+}
+#${MODAL_ID} .odm-kicker {
+  font: 700 9.5px/1.2 var(--font-mono, ui-monospace, monospace);
+  letter-spacing: 0.1em;
+  color: #d4af37;
+  text-transform: uppercase;
+}
+#${MODAL_ID} .odm-title {
+  margin: 2px 0 0;
+  font: 700 14.5px/1.25 var(--font-sans, system-ui, sans-serif);
+  color: #f8fafc;
+}
+#${MODAL_ID} .odm-close {
+  width: 32px;
+  height: 32px;
+  flex: 0 0 32px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.36);
+  background: #0f172a;
+  color: #e2e8f0;
+  font: 700 16px/1 var(--font-mono, ui-monospace, monospace);
+  cursor: pointer;
+}
+#${MODAL_ID} .odm-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overflow-x: hidden;
+  padding: 12px 15px 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  -webkit-overflow-scrolling: touch;
+}
+#${MODAL_ID} .odm-section-title {
+  margin: 0;
+  font: 700 11px/1.25 var(--font-mono, ui-monospace, monospace);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #d4af37;
+}
+#${MODAL_ID} .odm-helper {
+  margin: 0;
+  font: 400 11.5px/1.4 var(--font-sans, system-ui, sans-serif);
+  color: #94a3b8;
+}
+#${MODAL_ID} .odm-keys-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(230px, 1fr));
+  gap: 6px;
+}
+@media (max-width: 540px) {
+  #${MODAL_ID} .odm-keys-grid {
+    grid-template-columns: 1fr;
+  }
+}
+#${MODAL_ID} .odm-key-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: #0b1220;
+  min-width: 0;
+}
+#${MODAL_ID} .odm-key-name {
+  font: 600 10.5px/1.25 var(--font-mono, ui-monospace, monospace);
+  color: #e2e8f0;
+  overflow-wrap: anywhere;
+  word-break: normal;
+}
+#${MODAL_ID} .odm-pill {
+  flex: 0 0 auto;
+  padding: 2px 7px;
+  border-radius: 999px;
+  font: 700 9.5px/1.3 var(--font-mono, ui-monospace, monospace);
+  letter-spacing: 0.04em;
+  border: 1px solid rgba(148, 163, 184, 0.35);
+  background: rgba(30, 41, 59, 0.85);
+  color: #cbd5e1;
+}
+#${MODAL_ID} .odm-pill-ok {
+  border-color: rgba(16, 185, 129, 0.6);
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+}
+#${MODAL_ID} .odm-pill-missing {
+  border-color: rgba(245, 158, 11, 0.55);
+  background: rgba(245, 158, 11, 0.14);
+  color: #fcd34d;
+}
+#${MODAL_ID} .odm-pill-err {
+  border-color: rgba(239, 68, 68, 0.58);
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
+}
+#${MODAL_ID} .odm-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+#${MODAL_ID} .odm-btn {
+  appearance: none;
+  border-radius: 8px;
+  border: 1px solid rgba(0, 229, 255, 0.5);
+  background: rgba(0, 229, 255, 0.16);
+  color: #e0faff;
+  padding: 8px 12px;
+  font: 700 11.5px/1.2 var(--font-mono, ui-monospace, monospace);
+  letter-spacing: 0.04em;
+  cursor: pointer;
+}
+#${MODAL_ID} .odm-btn:disabled {
+  opacity: 0.55;
+  cursor: wait;
+}
+#${MODAL_ID} .odm-feed-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+#${MODAL_ID} .odm-feed-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 8px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: #0b1220;
+}
+#${MODAL_ID} .odm-feed-meta {
+  font: 500 10.5px/1.35 var(--font-mono, ui-monospace, monospace);
+  color: #94a3b8;
+}
+`;
+
+function el(doc, tag, props = {}, children = []) {
+  const node = doc.createElement(tag);
+  for (const [k, v] of Object.entries(props)) {
+    if (v === undefined || v === null) continue;
+    if (k === 'className') node.className = v;
+    else if (k === 'textContent') node.textContent = String(v);
+    else if (k === 'dataset' && typeof v === 'object') {
+      for (const [dk, dv] of Object.entries(v)) {
+        node.dataset[dk] = String(dv);
+      }
+    } else if (k in node && k !== 'type') {
+      node[k] = v;
+    } else {
+      node.setAttribute(k, String(v));
+    }
+  }
+  for (const child of children) {
+    if (child == null) continue;
+    node.appendChild(
+      typeof child === 'string' ? doc.createTextNode(child) : child,
+    );
+  }
+  return node;
+}
+
+/**
+ * Install the built-in WebAPK `Provider & Feed Diagnostics` modal on `targetWindow`.
+ * Boots strictly closed/hidden (`zero` closed-boot DOM footprint).
+ */
+export function installDiagnosticsModal(
+  targetWindow = globalThis,
+  { fetchImpl = null } = {},
+) {
+  if (!targetWindow?.document) return null;
+  if (targetWindow[DIAG_SYMBOL]) return targetWindow[DIAG_SYMBOL];
+
+  const doc = targetWindow.document;
+  const doFetch = (...args) => {
+    const fn =
+      fetchImpl || targetWindow.fetch?.bind(targetWindow) || globalThis.fetch;
+    return fn(...args);
+  };
+
+  let isOpen = false;
+  let disposed = false;
+  let lastHealth = null;
+  let lastPing = null;
+  const refs = {};
+
+  const ensureStyle = () => {
+    if (doc.getElementById(STYLE_ID)) return;
+    const style = doc.createElement('style');
+    style.id = STYLE_ID;
+    style.textContent = DIAG_CSS;
+    (doc.head || doc.documentElement).appendChild(style);
+  };
+
+  const renderEnvKeys = (envKeys = {}) => {
+    if (!refs.keysGrid) return;
+    refs.keysGrid.replaceChildren();
+    let configuredCount = 0;
+    for (const keyName of DIAGNOSTIC_ENV_KEYS) {
+      const configured = envKeys[keyName] === true;
+      if (configured) configuredCount += 1;
+      refs.keysGrid.appendChild(
+        el(
+          doc,
+          'div',
+          {
+            className: 'odm-key-row',
+            dataset: { envKey: keyName, configured: String(configured) },
+          },
+          [
+            el(doc, 'span', {
+              className: 'odm-key-name',
+              textContent: keyName,
+            }),
+            el(doc, 'span', {
+              className: configured
+                ? 'odm-pill odm-pill-ok'
+                : 'odm-pill odm-pill-missing',
+              textContent: configured ? 'CONFIGURED' : 'MISSING_ENV',
+            }),
+          ],
+        ),
+      );
+    }
+    if (refs.summaryNote) {
+      // i18n-ignore: O.L.I.V. diagnostics key count summary
+      refs.summaryNote.textContent = `${configuredCount}/${DIAGNOSTIC_ENV_KEYS.length} Cloud Run keys configured (boolean flags only · zero secrets exposed)`;
+    }
+  };
+
+  const renderFeeds = (feeds = [], checkedAt = null) => {
+    if (!refs.feedList) return;
+    refs.feedList.replaceChildren();
+    if (!Array.isArray(feeds) || feeds.length === 0) {
+      refs.feedList.appendChild(
+        el(doc, 'div', {
+          className: 'odm-feed-meta',
+          textContent:
+            'Tap "Run Live Feed Check" to probe adsb.fi trace shards, OpenSky OAuth2, Open Waters AIS, USGS/NOAA CSEP delta, and Upstash Redis.',
+        }),
+      );
+      return;
+    }
+    for (const feed of feeds) {
+      const ok = Boolean(feed.reachable);
+      const pillClass = ok
+        ? 'odm-pill odm-pill-ok'
+        : feed.detail === 'MISSING_ENV'
+          ? 'odm-pill odm-pill-missing'
+          : 'odm-pill odm-pill-err';
+      const statusText = ok
+        ? `OK · ${feed.status ?? '200'} · ${feed.latencyMs}ms`
+        : `${feed.detail || 'OFFLINE'}${feed.status ? ` (${feed.status})` : ''} · ${feed.latencyMs}ms`;
+      refs.feedList.appendChild(
+        el(
+          doc,
+          'div',
+          {
+            className: 'odm-feed-row',
+            dataset: { feedId: feed.id, reachable: String(ok) },
+          },
+          [
+            el(doc, 'div', {}, [
+              el(doc, 'div', {
+                className: 'odm-key-name',
+                textContent: feed.label || feed.id,
+              }),
+              el(doc, 'div', {
+                className: 'odm-feed-meta',
+                textContent: `${feed.detail || ''}${checkedAt ? ` · ${checkedAt.slice(11, 19)}Z` : ''}`,
+              }),
+            ]),
+            el(doc, 'span', {
+              className: pillClass,
+              textContent: statusText,
+            }),
+          ],
+        ),
+      );
+    }
+  };
+
+  const fetchHealth = async () => {
+    try {
+      const resp = await doFetch('/api/oliv/chronos/health', {
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+      });
+      if (resp && resp.ok) {
+        const data = await resp.json().catch(() => null);
+        if (data?.ok) {
+          lastHealth = data;
+          renderEnvKeys(data.envKeys || {});
+          return data;
+        }
+      }
+    } catch {
+      /* retain empty state */
+    }
+    renderEnvKeys({});
+    return null;
+  };
+
+  const runLiveFeedCheck = async () => {
+    if (refs.pingBtn) {
+      refs.pingBtn.disabled = true;
+      // i18n-ignore: O.L.I.V. diagnostics live probe label
+      refs.pingBtn.textContent = 'Probing Live Feeds…';
+    }
+    try {
+      const resp = await doFetch('/api/oliv/diagnostics/ping', {
+        method: 'GET',
+        credentials: 'same-origin',
+        headers: { Accept: 'application/json' },
+      });
+      if (resp && resp.ok) {
+        const data = await resp.json().catch(() => null);
+        if (data?.ok) {
+          lastPing = data;
+          if (data.envKeys) renderEnvKeys(data.envKeys);
+          renderFeeds(data.feeds || [], data.checkedAt || null);
+          return data;
+        }
+      }
+      renderFeeds(
+        [
+          {
+            id: 'diagnostics_error',
+            label: 'Diagnostics Endpoint', // i18n-ignore: O.L.I.V. diagnostics endpoint label
+            reachable: false,
+            status: resp?.status ?? null,
+            latencyMs: 0,
+            detail: `HTTP_${resp?.status ?? 'ERR'}`,
+          },
+        ],
+        null,
+      );
+    } catch {
+      renderFeeds(
+        [
+          {
+            id: 'diagnostics_error',
+            label: 'Diagnostics Endpoint', // i18n-ignore: O.L.I.V. diagnostics endpoint label
+            reachable: false,
+            status: null,
+            latencyMs: 0,
+            detail: 'NETWORK_ERROR',
+          },
+        ],
+        null,
+      );
+    } finally {
+      if (refs.pingBtn) {
+        refs.pingBtn.disabled = false;
+        // i18n-ignore: O.L.I.V. diagnostics live probe label
+        refs.pingBtn.textContent = 'Run Live Feed Check';
+      }
+    }
+    return lastPing;
+  };
+
+  const ensureDom = () => {
+    ensureStyle();
+    let modal = doc.getElementById(MODAL_ID);
+    if (modal) return modal;
+
+    modal = el(doc, 'div', {
+      id: MODAL_ID,
+      role: 'dialog',
+      'aria-modal': 'true',
+      'aria-label': 'Provider & Feed Diagnostics',
+      hidden: true,
+    });
+    modal.addEventListener('click', (ev) => {
+      if (ev.target === modal) close();
+    });
+
+    const closeBtn = el(doc, 'button', {
+      id: 'oliv-diag-close',
+      type: 'button',
+      className: 'odm-close',
+      'aria-label': 'Close Provider & Feed Diagnostics',
+      textContent: '×',
+    });
+    closeBtn.addEventListener('click', () => close());
+
+    const summaryNote = el(doc, 'p', {
+      id: 'oliv-diag-summary',
+      className: 'odm-helper',
+      textContent: 'Loading Cloud Run provider configuration…',
+    });
+    const keysGrid = el(doc, 'div', {
+      id: 'oliv-diag-keys-grid',
+      className: 'odm-keys-grid',
+    });
+    const pingBtn = el(doc, 'button', {
+      id: 'oliv-diag-run-ping',
+      type: 'button',
+      className: 'odm-btn',
+      textContent: 'Run Live Feed Check',
+    });
+    pingBtn.addEventListener('click', () => void runLiveFeedCheck());
+
+    const feedList = el(doc, 'div', {
+      id: 'oliv-diag-feed-list',
+      className: 'odm-feed-list',
+    });
+
+    const panel = el(doc, 'div', { className: 'odm-panel' }, [
+      el(doc, 'div', { className: 'odm-header' }, [
+        el(doc, 'div', {}, [
+          el(doc, 'div', {
+            className: 'odm-kicker',
+            textContent:
+              'O.L.I.V. CLOUD RUN TELEMETRY · READ-ONLY BOOLEAN AUDIT',
+          }),
+          el(doc, 'h2', {
+            className: 'odm-title',
+            textContent: 'Provider & Feed Diagnostics',
+          }),
+        ]),
+        closeBtn,
+      ]),
+      el(doc, 'div', { className: 'odm-body' }, [
+        el(doc, 'h3', {
+          className: 'odm-section-title',
+          textContent: 'Cloud Run Environment Keys (12)',
+        }),
+        summaryNote,
+        keysGrid,
+        el(doc, 'h3', {
+          className: 'odm-section-title',
+          textContent: 'Live Upstream Feed Probes (5)',
+        }),
+        el(doc, 'div', { className: 'odm-actions' }, [pingBtn]),
+        feedList,
+      ]),
+    ]);
+
+    modal.appendChild(panel);
+    doc.body.appendChild(modal);
+
+    refs.modal = modal;
+    refs.summaryNote = summaryNote;
+    refs.keysGrid = keysGrid;
+    refs.pingBtn = pingBtn;
+    refs.feedList = feedList;
+    renderFeeds([]);
+    return modal;
+  };
+
+  const open = async () => {
+    if (disposed || !doc.body) return null;
+    const modal = ensureDom();
+    isOpen = true;
+    modal.hidden = false;
+    return fetchHealth();
+  };
+
+  const close = () => {
+    isOpen = false;
+    const modal = doc.getElementById(MODAL_ID);
+    if (modal) modal.hidden = true;
+  };
+
+  const toggle = () => {
+    if (isOpen) close();
+    else void open();
+  };
+
+  const onKeyDown = (ev) => {
+    if (isOpen && ev.key === 'Escape') {
+      ev.preventDefault();
+      close();
+    }
+  };
+  targetWindow.addEventListener?.('keydown', onKeyDown);
+
+  const controller = {
+    open,
+    close,
+    toggle,
+    isOpen: () => isOpen,
+    fetchHealth,
+    runLiveFeedCheck,
+    getLastSnapshot: () => ({ health: lastHealth, ping: lastPing }),
+    disconnect() {
+      if (disposed) return;
+      disposed = true;
+      close();
+      targetWindow.removeEventListener?.('keydown', onKeyDown);
+      doc.getElementById(MODAL_ID)?.remove?.();
+      doc.getElementById(STYLE_ID)?.remove?.();
+      delete targetWindow[DIAG_SYMBOL];
+      if (targetWindow.olivDiagnostics === controller) {
+        delete targetWindow.olivDiagnostics;
+      }
+    },
+  };
+
+  targetWindow[DIAG_SYMBOL] = controller;
+  targetWindow.olivDiagnostics = controller;
+  return controller;
+}

@@ -123,6 +123,33 @@ body[data-oliv-cloudrun='true'] #key-setup .key-setup-apply {
   display: none !important;
 }
 
+/* ── O.L.I.V. Single-Slot Non-Overlapping HUD Status Toast (eliminates SplitFlap dual-glyph overlap) ── */
+#global-loading-status .gev-flap-cells {
+  display: none !important;
+}
+
+#global-loading-status .gev-flap-host.gev-flap-active > .gev-flap-text {
+  position: static !important;
+  width: auto !important;
+  height: auto !important;
+  margin: 0 !important;
+  clip: auto !important;
+  clip-path: none !important;
+  overflow: visible !important;
+  white-space: nowrap !important;
+}
+
+#global-loading-status .gev-flap-host.gev-flap-sizing {
+  width: auto !important;
+  transition: none !important;
+}
+
+body[data-oliv-toast-active='true'] #global-loading-status {
+  opacity: 0 !important;
+  visibility: hidden !important;
+  pointer-events: none !important;
+}
+
 /* ── O.L.I.V. Expanded Timeline Header South Australia Inline Suffix ── */
 #world-timeline time.world-timeline-time {
   white-space: nowrap;

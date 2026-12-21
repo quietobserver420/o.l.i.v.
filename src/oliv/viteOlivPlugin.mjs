@@ -321,8 +321,31 @@ export function buildOlivRenderBridgeSnippet() {
         unclusteredPinCount: 0,
         hidden: false,
       };
+      const OLIV_MARKER_SCALE = {
+        nearM: 15_000,
+        farM: 2_500_000,
+        gpsBeaconPx: 23,
+        gpsBeaconFarScale: 0.39,
+        gpsPulsePx: 26,
+        gpsPulseFarScale: 0.36,
+        gpsCorePx: 7,
+        gpsCoreFarScale: 0.42,
+        pinPx: 22,
+        pinFarScale: 0.4,
+        clusterPx: 24,
+        clusterFarScale: 0.38,
+        clusterLabelFarScale: 0.56,
+        pinLabelFarScale: 0.52,
+      };
+      const OLIV_TIER_RI_GAIN = {
+        CRITICAL_LAIC: 4.78,
+        WARNING: 4.14,
+        WATCH: 1.66,
+        NOMINAL: 1.0,
+      };
       const olivChronosEntityIds = new Set();
       const olivChronosRegionClusters = new Map();
+      const olivChronosCellRecords = new Map();
       let olivChronosOverlayStats = {
         totalCells: 0,
         regionClusterLabels: 0,
@@ -343,6 +366,17 @@ export function buildOlivRenderBridgeSnippet() {
         Anomalies: '#C084FC',
         Personal: '#34D399',
         General: '#D4AF37',
+      };
+      const olivHaversineM = (lat1, lon1, lat2, lon2) => {
+        const R = 6378137.0;
+        const dLat = ((lat2 - lat1) * Math.PI) / 180;
+        const dLon = ((lon2 - lon1) * Math.PI) / 180;
+        const r1 = (lat1 * Math.PI) / 180;
+        const r2 = (lat2 * Math.PI) / 180;
+        const a =
+          Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+          Math.cos(r1) * Math.cos(r2) * Math.sin(dLon / 2) * Math.sin(dLon / 2);
+        return 2 * R * Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)));
       };
       const olivOffsetDeg = (latDeg, lonDeg, bearingDeg, distMeters) => {
         const R = 6378137.0;
@@ -417,6 +451,41 @@ export function buildOlivRenderBridgeSnippet() {
         }
         return false;
       };
+      const dispatchWaypointClusterPicked = (cluster, screenPosition) => {
+        if (!cluster) return false;
+        try {
+          if (typeof globalThis.CustomEvent === 'function') {
+            globalThis.dispatchEvent?.(
+              new globalThis.CustomEvent('oliv:waypoint-cluster-picked', {
+                detail: {
+                  cluster: { ...cluster },
+                  screenPosition: screenPosition || null,
+                },
+              }),
+            );
+            return true;
+          }
+        } catch {
+          /* ignore event dispatch errors in headless runtimes */
+        }
+        return false;
+      };
+      const dispatchChronosCellPicked = (payload) => {
+        if (!payload) return false;
+        try {
+          if (typeof globalThis.CustomEvent === 'function') {
+            globalThis.dispatchEvent?.(
+              new globalThis.CustomEvent('oliv:chronos-cell-picked', {
+                detail: payload,
+              }),
+            );
+            return true;
+          }
+        } catch {
+          /* ignore event dispatch errors in headless runtimes */
+        }
+        return false;
+      };
       let olivPickHandler = null;
       try {
         if (
@@ -437,13 +506,40 @@ export function buildOlivRenderBridgeSnippet() {
             const rawId = picked?.id?.id ?? picked?.id;
             const entityId = typeof rawId === 'string' ? rawId : '';
             if (!entityId) return;
+            const screenPos = {
+              x: Number(movement.position.x) || 0,
+              y: Number(movement.position.y) || 0,
+            };
             const regionCluster = olivChronosRegionClusters.get(entityId);
             if (regionCluster) {
-              olivBridge.flyToDegrees({
-                lon: regionCluster.lon,
-                lat: regionCluster.lat,
-                height: 1_350_000,
-                duration: 1.15,
+              dispatchChronosCellPicked({
+                kind: 'region',
+                region: {
+                  ...regionCluster,
+                  cells: (regionCluster.cells || []).map((c) => ({ ...c })),
+                },
+                cell: regionCluster.cells?.[0]
+                  ? { ...regionCluster.cells[0] }
+                  : null,
+                screenPosition: screenPos,
+              });
+              return;
+            }
+            const chronosCell = olivChronosCellRecords.get(entityId);
+            if (chronosCell) {
+              const parentRegion = chronosCell.regionId
+                ? olivChronosRegionClusters.get(chronosCell.regionId) || null
+                : null;
+              dispatchChronosCellPicked({
+                kind: 'cell',
+                cell: { ...chronosCell },
+                region: parentRegion
+                  ? {
+                      ...parentRegion,
+                      cells: (parentRegion.cells || []).map((c) => ({ ...c })),
+                    }
+                  : null,
+                screenPosition: screenPos,
               });
               return;
             }
@@ -452,17 +548,15 @@ export function buildOlivRenderBridgeSnippet() {
               olivBridge.flyToDegrees({
                 lon: wpCluster.lon,
                 lat: wpCluster.lat,
-                height: 18_000,
+                height: wpCluster.zoomHeightM || 14_000,
                 duration: 1.05,
               });
+              dispatchWaypointClusterPicked(wpCluster, screenPos);
               return;
             }
             const record = olivWaypointRecords.get(entityId);
             if (record) {
-              dispatchWaypointPicked(record, {
-                x: Number(movement.position.x) || 0,
-                y: Number(movement.position.y) || 0,
-              });
+              dispatchWaypointPicked(record, screenPos);
             }
           }, Cesium.ScreenSpaceEventType.LEFT_CLICK);
         }
@@ -474,6 +568,9 @@ export function buildOlivRenderBridgeSnippet() {
           return Boolean(
             viewer && !viewer.isDestroyed?.() && viewer.camera && viewer.scene,
           );
+        },
+        getMarkerScaleConfig() {
+          return { ...OLIV_MARKER_SCALE };
         },
         flyToDegrees({
           lon,
@@ -550,6 +647,24 @@ export function buildOlivRenderBridgeSnippet() {
           const radiusM = Math.max(12, Number.isFinite(accuracyMeters) ? accuracyMeters : 25);
           const clamp = Cesium.HeightReference.CLAMP_TO_GROUND;
           const depthOff = Number.POSITIVE_INFINITY;
+          const pulseScale = olivScaleByDistance(
+            OLIV_MARKER_SCALE.nearM,
+            1.0,
+            OLIV_MARKER_SCALE.farM,
+            OLIV_MARKER_SCALE.gpsPulseFarScale,
+          );
+          const beaconScale = olivScaleByDistance(
+            OLIV_MARKER_SCALE.nearM,
+            1.0,
+            OLIV_MARKER_SCALE.farM,
+            OLIV_MARKER_SCALE.gpsBeaconFarScale,
+          );
+          const coreScale = olivScaleByDistance(
+            OLIV_MARKER_SCALE.nearM,
+            1.0,
+            OLIV_MARKER_SCALE.farM,
+            OLIV_MARKER_SCALE.gpsCoreFarScale,
+          );
           viewer.entities.add({
             id: 'oliv-user-gps-accuracy',
             name: 'O.L.I.V. GPS Accuracy',
@@ -570,10 +685,12 @@ export function buildOlivRenderBridgeSnippet() {
           const pulseSize =
             typeof Cesium.CallbackProperty === 'function'
               ? new Cesium.CallbackProperty(
-                  () => 26 + 7 * Math.sin(((Date.now() % 1800) / 1800) * Math.PI * 2),
+                  () =>
+                    OLIV_MARKER_SCALE.gpsPulsePx +
+                    4 * Math.sin(((Date.now() % 1800) / 1800) * Math.PI * 2),
                   false,
                 )
-              : 28;
+              : OLIV_MARKER_SCALE.gpsPulsePx;
           viewer.entities.add({
             id: 'oliv-user-gps-pulse',
             name: 'O.L.I.V. GPS Pulse Halo',
@@ -586,15 +703,18 @@ export function buildOlivRenderBridgeSnippet() {
               heightReference: clamp,
               eyeOffset: olivEyeOffset(-4),
               disableDepthTestDistance: depthOff,
+              ...(pulseScale ? { scaleByDistance: pulseScale } : {}),
             },
           });
           const puckSize =
             typeof Cesium.CallbackProperty === 'function'
               ? new Cesium.CallbackProperty(
-                  () => 15 + 1.5 * Math.sin(((Date.now() % 1800) / 1800) * Math.PI * 2),
+                  () =>
+                    OLIV_MARKER_SCALE.gpsBeaconPx +
+                    1.5 * Math.sin(((Date.now() % 1800) / 1800) * Math.PI * 2),
                   false,
                 )
-              : 15;
+              : OLIV_MARKER_SCALE.gpsBeaconPx;
           viewer.entities.add({
             id: 'oliv-user-gps-beacon',
             name: 'My Location (Local GPS)',
@@ -607,6 +727,7 @@ export function buildOlivRenderBridgeSnippet() {
               heightReference: clamp,
               eyeOffset: olivEyeOffset(-5),
               disableDepthTestDistance: depthOff,
+              ...(beaconScale ? { scaleByDistance: beaconScale } : {}),
             },
           });
           viewer.entities.add({
@@ -614,13 +735,14 @@ export function buildOlivRenderBridgeSnippet() {
             name: 'My Location Core',
             position: pos,
             point: {
-              pixelSize: 6,
+              pixelSize: OLIV_MARKER_SCALE.gpsCorePx,
               color: olivCssColor('#FFFFFF', 1),
               outlineColor: olivCssColor('#00E5FF', 0.85),
               outlineWidth: 1,
               heightReference: clamp,
               eyeOffset: olivEyeOffset(-6),
               disableDepthTestDistance: depthOff,
+              ...(coreScale ? { scaleByDistance: coreScale } : {}),
             },
           });
           if (Number.isFinite(headingDeg)) {
@@ -721,7 +843,42 @@ export function buildOlivRenderBridgeSnippet() {
           let unclusteredPinCount = 0;
           const highAltCond = olivDistanceCondition(clusterAltitudeM, 50_000_000);
           const lowAltCond = olivDistanceCondition(0, clusterAltitudeM);
-          const clusterScale = olivScaleByDistance(clusterAltitudeM, 1.0, 12_000_000, 0.78);
+          const clusterPointScale = olivScaleByDistance(
+            OLIV_MARKER_SCALE.nearM,
+            1.0,
+            OLIV_MARKER_SCALE.farM,
+            OLIV_MARKER_SCALE.clusterFarScale,
+          );
+          const clusterLabelScale = olivScaleByDistance(
+            OLIV_MARKER_SCALE.nearM,
+            1.0,
+            OLIV_MARKER_SCALE.farM,
+            OLIV_MARKER_SCALE.clusterLabelFarScale,
+          );
+          const clusterOffsetScale = olivScaleByDistance(
+            OLIV_MARKER_SCALE.nearM,
+            1.0,
+            OLIV_MARKER_SCALE.farM,
+            0.46,
+          );
+          const pinPointScale = olivScaleByDistance(
+            OLIV_MARKER_SCALE.nearM,
+            1.0,
+            OLIV_MARKER_SCALE.farM,
+            OLIV_MARKER_SCALE.pinFarScale,
+          );
+          const pinLabelScale = olivScaleByDistance(
+            OLIV_MARKER_SCALE.nearM,
+            1.0,
+            OLIV_MARKER_SCALE.farM,
+            OLIV_MARKER_SCALE.pinLabelFarScale,
+          );
+          const pinOffsetScale = olivScaleByDistance(
+            OLIV_MARKER_SCALE.nearM,
+            1.0,
+            OLIV_MARKER_SCALE.farM,
+            0.48,
+          );
 
           for (let g = 0; g < groups.length; g += 1) {
             const group = groups[g];
@@ -737,6 +894,18 @@ export function buildOlivRenderBridgeSnippet() {
               }
               const cLat = latSum / group.length;
               const cLon = olivCircularMeanLon(lons);
+              let maxDistM = 0;
+              for (const member of group) {
+                const d = olivHaversineM(cLat, cLon, member.lat, member.lon);
+                if (d > maxDistM) maxDistM = d;
+              }
+              const zoomHeightM = Math.max(
+                3_500,
+                Math.min(
+                  Math.max(4_000, Math.round(clusterAltitudeM * 0.78)),
+                  Math.round(maxDistM * 2.4 + 3_500),
+                ),
+              );
               const clusterId = 'oliv-waypoint-cluster-' + g;
               olivVaultWaypointIds.add(clusterId);
               olivWaypointClusterRecords.set(clusterId, {
@@ -744,6 +913,8 @@ export function buildOlivRenderBridgeSnippet() {
                 lat: cLat,
                 lon: cLon,
                 count: group.length,
+                boundingRadiusM: Math.round(maxDistM),
+                zoomHeightM,
                 ids: group.map((m) => String(m.id || '')),
               });
               viewer.entities.removeById?.(clusterId);
@@ -752,18 +923,19 @@ export function buildOlivRenderBridgeSnippet() {
                 name: \`Field Pin Cluster (\${group.length})\`,
                 position: Cesium.Cartesian3.fromDegrees(cLon, cLat, 0),
                 point: {
-                  pixelSize: 20,
+                  pixelSize: OLIV_MARKER_SCALE.clusterPx,
                   color: olivCssColor('#D4AF37', 0.96),
                   outlineColor: olivCssColor('#080C14', 1),
-                  outlineWidth: 2.5,
+                  outlineWidth: 2,
                   heightReference: clamp,
                   eyeOffset: olivEyeOffset(-3),
                   disableDepthTestDistance: depthOff,
                   ...(highAltCond ? { distanceDisplayCondition: highAltCond } : {}),
+                  ...(clusterPointScale ? { scaleByDistance: clusterPointScale } : {}),
                 },
                 label: {
                   text: \`\${group.length} PINS\`,
-                  font: '700 11px ui-monospace, monospace',
+                  font: '700 10.5px ui-monospace, monospace',
                   fillColor: olivCssColor('#080C14', 1),
                   showBackground: true,
                   backgroundColor: olivCssColor('#D4AF37', 0.94),
@@ -771,9 +943,12 @@ export function buildOlivRenderBridgeSnippet() {
                   eyeOffset: olivEyeOffset(-3),
                   disableDepthTestDistance: depthOff,
                   ...(highAltCond ? { distanceDisplayCondition: highAltCond } : {}),
-                  ...(clusterScale ? { scaleByDistance: clusterScale } : {}),
+                  ...(clusterLabelScale ? { scaleByDistance: clusterLabelScale } : {}),
+                  ...(clusterOffsetScale
+                    ? { pixelOffsetScaleByDistance: clusterOffsetScale }
+                    : {}),
                   ...(typeof Cesium.Cartesian2 === 'function'
-                    ? { pixelOffset: new Cesium.Cartesian2(0, -24) }
+                    ? { pixelOffset: new Cesium.Cartesian2(0, -22) }
                     : {}),
                 },
               });
@@ -798,13 +973,14 @@ export function buildOlivRenderBridgeSnippet() {
                 name: String(wp.label || 'Field Pin'),
                 position: Cesium.Cartesian3.fromDegrees(wp.lon, wp.lat, 0),
                 point: {
-                  pixelSize: 10,
+                  pixelSize: OLIV_MARKER_SCALE.pinPx,
                   color: olivCssColor(pinHex, 1),
                   outlineColor: olivCssColor('#080C14', 1),
-                  outlineWidth: 2.5,
+                  outlineWidth: 2,
                   heightReference: clamp,
                   eyeOffset: olivEyeOffset(0),
                   disableDepthTestDistance: depthOff,
+                  ...(pinPointScale ? { scaleByDistance: pinPointScale } : {}),
                   ...(isClustered && lowAltCond
                     ? { distanceDisplayCondition: lowAltCond }
                     : {}),
@@ -820,11 +996,15 @@ export function buildOlivRenderBridgeSnippet() {
                   heightReference: clamp,
                   eyeOffset: olivEyeOffset(0),
                   disableDepthTestDistance: depthOff,
+                  ...(pinLabelScale ? { scaleByDistance: pinLabelScale } : {}),
+                  ...(pinOffsetScale
+                    ? { pixelOffsetScaleByDistance: pinOffsetScale }
+                    : {}),
                   ...(isClustered && lowAltCond
                     ? { distanceDisplayCondition: lowAltCond }
                     : {}),
                   ...(typeof Cesium.Cartesian2 === 'function'
-                    ? { pixelOffset: new Cesium.Cartesian2(0, -18) }
+                    ? { pixelOffset: new Cesium.Cartesian2(0, -20) }
                     : {}),
                 };
               }
@@ -845,6 +1025,9 @@ export function buildOlivRenderBridgeSnippet() {
         getWaypoints() {
           return [...olivWaypointRecords.values()];
         },
+        getWaypointClusters() {
+          return [...olivWaypointClusterRecords.values()];
+        },
         getWaypointClusterStats() {
           return { ...olivWaypointClusterStats };
         },
@@ -856,6 +1039,24 @@ export function buildOlivRenderBridgeSnippet() {
           const record = olivWaypointRecords.get(entityId);
           return record ? dispatchWaypointPicked(record, screenPosition) : false;
         },
+        pickWaypointClusterById(clusterId, screenPosition = null) {
+          const raw = String(clusterId || '');
+          const entityId = raw.startsWith('oliv-waypoint-cluster-')
+            ? raw
+            : 'oliv-waypoint-cluster-' + raw;
+          const wpCluster =
+            olivWaypointClusterRecords.get(entityId) ||
+            olivWaypointClusterRecords.values().next().value;
+          if (!wpCluster) return false;
+          olivBridge.flyToDegrees({
+            lon: wpCluster.lon,
+            lat: wpCluster.lat,
+            height: wpCluster.zoomHeightM || 14_000,
+            duration: 1.05,
+          });
+          dispatchWaypointClusterPicked(wpCluster, screenPosition);
+          return wpCluster;
+        },
         syncChronosOverlays({ stressCells = [], arcs = [] } = {}) {
           if (!olivBridge.isReady() || !viewer.entities) return 0;
           for (const prevId of olivChronosEntityIds) {
@@ -863,6 +1064,7 @@ export function buildOlivRenderBridgeSnippet() {
           }
           olivChronosEntityIds.clear();
           olivChronosRegionClusters.clear();
+          olivChronosCellRecords.clear();
           const clamp = Cesium.HeightReference.CLAMP_TO_GROUND;
           const depthOff = Number.POSITIVE_INFINITY;
           const tierColor = (tier) =>
@@ -926,6 +1128,41 @@ export function buildOlivRenderBridgeSnippet() {
           let singleCellLabels = 0;
           let individualPinBadges = 0;
 
+          const normalizeCellMeta = (cell, regionId = null) => {
+            const tier = String(cell.tier || 'WATCH');
+            const riGain = Number.isFinite(Number(cell.riGain))
+              ? Number(cell.riGain)
+              : OLIV_TIER_RI_GAIN[tier] || 1.66;
+            const bVal = Number(cell.bValue ?? cell.bShort);
+            const etasVal = Number(
+              cell.etasScore ?? cell.etasIntensity ?? cell.etasLog,
+            );
+            const inf = cell.infra && typeof cell.infra === 'object' ? cell.infra : {};
+            return {
+              cellKey: String(cell.cellKey || \`\${cell.lat}_\${cell.lon}\`),
+              regionName: String(cell.regionName || 'Active Tectonic Arc').trim(),
+              lat: Number(cell.lat),
+              lon: Number(cell.lon),
+              tier,
+              riGain,
+              bValue: Number.isFinite(bVal) ? bVal : 0,
+              etasScore: Number.isFinite(etasVal) ? etasVal : 0,
+              hazardScore: Number.isFinite(Number(cell.hazardScore))
+                ? Number(cell.hazardScore)
+                : 0,
+              infra: {
+                cables: Number(inf.cables) || 0,
+                dams: Number(inf.dams) || 0,
+                datacenters: Number(inf.datacenters) || 0,
+                military: Number(inf.military) || 0,
+                zoneLabel: String(inf.zoneLabel || 'Cell + Coastal Zone'),
+              },
+              antipode: cell.antipode || null,
+              label: cell.label || '',
+              regionId,
+            };
+          };
+
           for (let g = 0; g < groups.length; g += 1) {
             const group = groups[g];
             const isMergedGroup = group.length >= 2;
@@ -933,18 +1170,32 @@ export function buildOlivRenderBridgeSnippet() {
             const groupTier = String(head.tier || 'WATCH');
             const groupHex = tierColor(groupTier);
             const groupRegion = String(head.regionName || '').trim();
+            const regionId = isMergedGroup ? 'oliv-chronos-region-' + g : null;
+            const normalizedGroup = group.map((c) => normalizeCellMeta(c, regionId));
 
-            if (isMergedGroup) {
+            if (isMergedGroup && regionId) {
               regionClusterLabels += 1;
               let latSum = 0;
               const lons = [];
-              for (const m of group) {
+              const aggInfra = {
+                cables: 0,
+                dams: 0,
+                datacenters: 0,
+                military: 0,
+                zoneLabel: 'Cell + Coastal Zone',
+              };
+              let maxRiGain = OLIV_TIER_RI_GAIN[groupTier] || 1.66;
+              for (const m of normalizedGroup) {
                 latSum += m.lat;
                 lons.push(m.lon);
+                aggInfra.cables += m.infra.cables;
+                aggInfra.dams += m.infra.dams;
+                aggInfra.datacenters += m.infra.datacenters;
+                aggInfra.military += m.infra.military;
+                if (m.riGain > maxRiGain) maxRiGain = m.riGain;
               }
-              const avgLat = latSum / group.length;
+              const avgLat = latSum / normalizedGroup.length;
               const avgLon = olivCircularMeanLon(lons);
-              const regionId = 'oliv-chronos-region-' + g;
               olivChronosEntityIds.add(regionId);
               olivChronosRegionClusters.set(regionId, {
                 id: regionId,
@@ -952,16 +1203,19 @@ export function buildOlivRenderBridgeSnippet() {
                 lon: avgLon,
                 regionName: groupRegion,
                 tier: groupTier,
-                count: group.length,
-                cellKeys: group.map((c) => String(c.cellKey || '')),
+                riGain: maxRiGain,
+                count: normalizedGroup.length,
+                cellKeys: normalizedGroup.map((c) => c.cellKey),
+                cells: normalizedGroup,
+                infra: aggInfra,
               });
               viewer.entities.removeById?.(regionId);
               viewer.entities.add({
                 id: regionId,
-                name: \`\${groupRegion} (\${group.length} cells)\`,
+                name: \`\${groupRegion} (\${normalizedGroup.length} cells)\`,
                 position: Cesium.Cartesian3.fromDegrees(avgLon, avgLat, 0),
                 label: {
-                  text: \`\${groupRegion} (\${group.length} · \${tierShort(groupTier)})\`,
+                  text: \`\${groupRegion} (\${normalizedGroup.length} · \${tierShort(groupTier)})\`,
                   font: '700 11px ui-monospace, monospace',
                   fillColor: olivCssColor(groupHex, 1),
                   showBackground: true,
@@ -984,9 +1238,9 @@ export function buildOlivRenderBridgeSnippet() {
               singleCellLabels += 1;
             }
 
-            for (const cell of group) {
+            for (const cell of normalizedGroup) {
               const hex = tierColor(cell.tier);
-              const cellKeyStr = String(cell.cellKey || \`\${cell.lat}_\${cell.lon}\`);
+              const cellKeyStr = cell.cellKey;
               const cellId = 'oliv-chronos-cell-' + cellKeyStr;
               const pinId = cellId + '-pin';
               const west = Math.max(-180, cell.lon - 2.5);
@@ -995,6 +1249,8 @@ export function buildOlivRenderBridgeSnippet() {
               const north = Math.min(89, cell.lat + 2.5);
               viewer.entities.removeById?.(cellId);
               viewer.entities.removeById?.(pinId);
+              olivChronosCellRecords.set(cellId, cell);
+              olivChronosCellRecords.set(pinId, cell);
               if (typeof Cesium.Rectangle?.fromDegrees === 'function') {
                 olivChronosEntityIds.add(cellId);
                 viewer.entities.add({
@@ -1098,6 +1354,59 @@ export function buildOlivRenderBridgeSnippet() {
         getChronosOverlayStats() {
           return { ...olivChronosOverlayStats };
         },
+        getChronosStressCells() {
+          const seen = new Set();
+          const out = [];
+          for (const rec of olivChronosCellRecords.values()) {
+            if (seen.has(rec.cellKey)) continue;
+            seen.add(rec.cellKey);
+            out.push({ ...rec });
+          }
+          return out;
+        },
+        getChronosRegionClusters() {
+          return [...olivChronosRegionClusters.values()].map((r) => ({
+            ...r,
+            cells: (r.cells || []).map((c) => ({ ...c })),
+          }));
+        },
+        pickChronosCellById(idOrKey, screenPosition = null) {
+          const raw = String(idOrKey || '').trim();
+          if (!raw) return false;
+          const regionCluster = olivChronosRegionClusters.get(raw);
+          if (regionCluster) {
+            return dispatchChronosCellPicked({
+              kind: 'region',
+              region: {
+                ...regionCluster,
+                cells: (regionCluster.cells || []).map((c) => ({ ...c })),
+              },
+              cell: regionCluster.cells?.[0]
+                ? { ...regionCluster.cells[0] }
+                : null,
+              screenPosition,
+            });
+          }
+          const cell =
+            olivChronosCellRecords.get(raw) ||
+            olivChronosCellRecords.get('oliv-chronos-cell-' + raw) ||
+            olivChronosCellRecords.get('oliv-chronos-cell-' + raw + '-pin');
+          if (!cell) return false;
+          const parentRegion = cell.regionId
+            ? olivChronosRegionClusters.get(cell.regionId) || null
+            : null;
+          return dispatchChronosCellPicked({
+            kind: 'cell',
+            cell: { ...cell },
+            region: parentRegion
+              ? {
+                  ...parentRegion,
+                  cells: (parentRegion.cells || []).map((c) => ({ ...c })),
+                }
+              : null,
+            screenPosition,
+          });
+        },
         clearChronosOverlays() {
           if (!olivBridge.isReady() || !viewer.entities) return false;
           for (const prevId of olivChronosEntityIds) {
@@ -1105,6 +1414,7 @@ export function buildOlivRenderBridgeSnippet() {
           }
           olivChronosEntityIds.clear();
           olivChronosRegionClusters.clear();
+          olivChronosCellRecords.clear();
           olivChronosOverlayStats = {
             totalCells: 0,
             regionClusterLabels: 0,
@@ -1122,6 +1432,11 @@ export function buildOlivRenderBridgeSnippet() {
           color = '',
           source = '',
           originLabel = '',
+          originArc = null,
+          originPixelOffset = null,
+          anchoredOnly = false,
+          statusBadge = '',
+          anchorPosition = null,
         } = {}) {
           if (!olivBridge.isReady() || !viewer.entities) return 0;
           const isVessel = kind === 'vessel';
@@ -1129,8 +1444,70 @@ export function buildOlivRenderBridgeSnippet() {
             ? 'oliv-craft-backfill-vessel'
             : 'oliv-craft-backfill-aircraft';
           const originId = lineId + '-origin';
+          const originArcId = lineId + '-origin-arc';
+          const depPinId = lineId + '-dep';
           viewer.entities.removeById?.(lineId);
           viewer.entities.removeById?.(originId);
+          viewer.entities.removeById?.(originArcId);
+          viewer.entities.removeById?.(depPinId);
+
+          const trailHex = color || (isVessel ? '#22D3EE' : '#38BDF8');
+
+          // Anchored vessel mode: suppress hull jitter wake spike & render offset ANCHORED badge
+          if (isVessel && anchoredOnly) {
+            const posPt =
+              anchorPosition &&
+              Number.isFinite(anchorPosition.lat) &&
+              Number.isFinite(anchorPosition.lon)
+                ? anchorPosition
+                : Array.isArray(points) && points.length > 0
+                  ? points[points.length - 1]
+                  : null;
+            if (posPt && Number.isFinite(posPt.lat) && Number.isFinite(posPt.lon)) {
+              const badgeText = String(statusBadge || originLabel || 'ANCHORED');
+              const originDist = olivDistanceCondition(0, 3_500_000);
+              const offX = Number.isFinite(originPixelOffset?.x)
+                ? originPixelOffset.x
+                : 28;
+              const offY = Number.isFinite(originPixelOffset?.y)
+                ? originPixelOffset.y
+                : -26;
+              viewer.entities.add({
+                id: originId,
+                name: badgeText,
+                position: Cesium.Cartesian3.fromDegrees(posPt.lon, posPt.lat, 0),
+                label: { // i18n-ignore: O.L.I.V. anchored vessel status badge
+                  text: badgeText, // i18n-ignore: O.L.I.V. anchored vessel status badge
+                  font: '700 10px ui-monospace, monospace',
+                  fillColor: olivCssColor('#F59E0B', 1),
+                  showBackground: true,
+                  backgroundColor: olivCssColor('#080C14', 0.9),
+                  heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+                  disableDepthTestDistance: Number.POSITIVE_INFINITY,
+                  ...(originDist ? { distanceDisplayCondition: originDist } : {}),
+                  ...(typeof Cesium.Cartesian2 === 'function'
+                    ? { pixelOffset: new Cesium.Cartesian2(offX, offY) }
+                    : {}),
+                },
+              });
+            }
+            olivCraftBackfillState.vessel = {
+              kind: 'vessel',
+              id: String(id || ''),
+              pointCount: 0,
+              source: String(source || ''),
+              color: trailHex,
+              originLabel: String(statusBadge || 'ANCHORED'),
+              hasOriginArc: false,
+              originArcLabel: '',
+              anchoredOnly: true,
+              statusBadge: String(statusBadge || 'ANCHORED'),
+              updatedAt: Date.now(),
+            };
+            viewer.scene?.requestRender?.();
+            return 0;
+          }
+
           if (!Array.isArray(points) || points.length < 2) {
             olivCraftBackfillState[isVessel ? 'vessel' : 'aircraft'] = null;
             viewer.scene?.requestRender?.();
@@ -1169,25 +1546,100 @@ export function buildOlivRenderBridgeSnippet() {
             viewer.scene?.requestRender?.();
             return 0;
           }
-          const trailHex = color || (isVessel ? '#22D3EE' : '#38BDF8');
           viewer.entities.add({
             id: lineId,
-            name: \`\${isVessel ? 'Vessel Departure Wake' : 'Flight Takeoff Trail'} \${id}\`.trim(),
+            name: \`\${isVessel ? 'Vessel Departure Wake' : 'Flight Transponder Trail'} \${id}\`.trim(),
             polyline: {
               positions,
               width: isVessel ? 2.6 : 2.8,
-              material: olivCssColor(trailHex, 0.9),
+              material: olivCssColor(trailHex, 0.92),
               clampToGround: isVessel,
               ...(!isVessel && Cesium.ArcType?.GEODESIC !== undefined
                 ? { arcType: Cesium.ArcType.GEODESIC }
                 : {}),
             },
           });
+
+          let hasOriginArc = false;
+          let originArcLabel = '';
+          if (
+            !isVessel &&
+            originArc &&
+            Number.isFinite(originArc.fromLat) &&
+            Number.isFinite(originArc.fromLon) &&
+            Number.isFinite(originArc.toLat) &&
+            Number.isFinite(originArc.toLon)
+          ) {
+            hasOriginArc = true;
+            originArcLabel = String(originArc.label || 'DEP');
+            const arcColor = olivCssColor(originArc.color || '#F59E0B', 0.88);
+            const dashMaterial =
+              typeof Cesium.PolylineDashMaterialProperty === 'function'
+                ? new Cesium.PolylineDashMaterialProperty({
+                    color: arcColor,
+                    dashLength: 16,
+                  })
+                : arcColor;
+            const toAlt = Number.isFinite(originArc.toAltMeters)
+              ? Math.max(0, originArc.toAltMeters)
+              : firstAlt;
+            viewer.entities.add({
+              id: originArcId,
+              name: \`Departure Origin Arc \${originArcLabel}\`,
+              polyline: {
+                positions: [
+                  Cesium.Cartesian3.fromDegrees(originArc.fromLon, originArc.fromLat, 0),
+                  Cesium.Cartesian3.fromDegrees(originArc.toLon, originArc.toLat, toAlt),
+                ],
+                width: 2.2,
+                material: dashMaterial,
+                ...(Cesium.ArcType?.GEODESIC !== undefined
+                  ? { arcType: Cesium.ArcType.GEODESIC }
+                  : {}),
+              },
+            });
+            const depDist = olivDistanceCondition(0, 12_000_000);
+            viewer.entities.add({
+              id: depPinId,
+              name: originArcLabel,
+              position: Cesium.Cartesian3.fromDegrees(originArc.fromLon, originArc.fromLat, 0),
+              point: {
+                pixelSize: 8,
+                color: olivCssColor(originArc.color || '#F59E0B', 1),
+                outlineColor: olivCssColor('#080C14', 1),
+                outlineWidth: 2,
+                heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+                disableDepthTestDistance: Number.POSITIVE_INFINITY,
+              },
+              label: { // i18n-ignore: O.L.I.V. departure airport marker
+                text: originArcLabel, // i18n-ignore: O.L.I.V. departure airport marker
+                font: '700 10px ui-monospace, monospace',
+                fillColor: olivCssColor(originArc.color || '#F59E0B', 1),
+                showBackground: true,
+                backgroundColor: olivCssColor('#080C14', 0.9),
+                heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+                disableDepthTestDistance: Number.POSITIVE_INFINITY,
+                ...(depDist ? { distanceDisplayCondition: depDist } : {}),
+                ...(typeof Cesium.Cartesian2 === 'function'
+                  ? { pixelOffset: new Cesium.Cartesian2(0, -18) }
+                  : {}),
+              },
+            });
+          }
+
           if (firstLat !== null && firstLon !== null) {
             const originDist = olivDistanceCondition(0, 6_000_000);
+            const offX = Number.isFinite(originPixelOffset?.x)
+              ? originPixelOffset.x
+              : isVessel
+                ? 22
+                : 18;
+            const offY = Number.isFinite(originPixelOffset?.y)
+              ? originPixelOffset.y
+              : -22;
             viewer.entities.add({
               id: originId,
-              name: originLabel || (isVessel ? 'Departure Origin' : 'Takeoff Origin'),
+              name: originLabel || (isVessel ? 'Departure Origin' : 'Track Start'),
               position: Cesium.Cartesian3.fromDegrees(firstLon, firstLat, firstAlt),
               point: {
                 pixelSize: 7,
@@ -1198,15 +1650,15 @@ export function buildOlivRenderBridgeSnippet() {
                 disableDepthTestDistance: Number.POSITIVE_INFINITY,
               },
               label: { // i18n-ignore: O.L.I.V. craft trail origin label
-                text: originLabel || (isVessel ? 'DEPARTURE' : 'TAKEOFF'), // i18n-ignore: O.L.I.V. craft trail origin label
+                text: originLabel || (isVessel ? 'DEPARTURE' : 'TRACK START'), // i18n-ignore: O.L.I.V. craft trail origin label
                 font: '700 10px ui-monospace, monospace',
                 fillColor: olivCssColor(trailHex, 1),
                 showBackground: true,
-                backgroundColor: olivCssColor('#080C14', 0.86),
+                backgroundColor: olivCssColor('#080C14', 0.88),
                 disableDepthTestDistance: Number.POSITIVE_INFINITY,
                 ...(originDist ? { distanceDisplayCondition: originDist } : {}),
                 ...(typeof Cesium.Cartesian2 === 'function'
-                  ? { pixelOffset: new Cesium.Cartesian2(0, -16) }
+                  ? { pixelOffset: new Cesium.Cartesian2(offX, offY) }
                   : {}),
               },
             });
@@ -1217,6 +1669,11 @@ export function buildOlivRenderBridgeSnippet() {
             pointCount: positions.length,
             source: String(source || ''),
             color: trailHex,
+            originLabel: String(originLabel || ''),
+            hasOriginArc,
+            originArcLabel,
+            anchoredOnly: false,
+            statusBadge: String(statusBadge || ''),
             updatedAt: Date.now(),
           };
           viewer.scene?.requestRender?.();
@@ -1232,6 +1689,8 @@ export function buildOlivRenderBridgeSnippet() {
                 : 'oliv-craft-backfill-aircraft';
             viewer.entities.removeById?.(lineId);
             viewer.entities.removeById?.(lineId + '-origin');
+            viewer.entities.removeById?.(lineId + '-origin-arc');
+            viewer.entities.removeById?.(lineId + '-dep');
             olivCraftBackfillState[k === 'vessel' ? 'vessel' : 'aircraft'] = null;
           }
           viewer.scene?.requestRender?.();
@@ -1333,6 +1792,7 @@ export function buildOlivRenderBridgeSnippet() {
           }
           olivChronosEntityIds.clear();
           olivChronosRegionClusters.clear();
+          olivChronosCellRecords.clear();
           for (const prevId of olivVaultWaypointIds) {
             viewer.entities?.removeById?.(prevId);
           }
@@ -1341,6 +1801,8 @@ export function buildOlivRenderBridgeSnippet() {
           olivWaypointClusterRecords.clear();
           viewer.entities?.removeById?.('oliv-craft-backfill-aircraft');
           viewer.entities?.removeById?.('oliv-craft-backfill-aircraft-origin');
+          viewer.entities?.removeById?.('oliv-craft-backfill-aircraft-origin-arc');
+          viewer.entities?.removeById?.('oliv-craft-backfill-aircraft-dep');
           viewer.entities?.removeById?.('oliv-craft-backfill-vessel');
           viewer.entities?.removeById?.('oliv-craft-backfill-vessel-origin');
           olivCraftBackfillState.aircraft = null;
@@ -1477,6 +1939,12 @@ export function injectOlivRuntimeHooks(code, id) {
       /requiresKeyId:\s*'aisstream',/,
       'requiresKeyId: null,',
     );
+    if (!next.includes('__OLIV_DECLUTTER_VESSEL_LABELS__')) {
+      next = next.replace(
+        'const object = detectableObject(record, camPos);\n        if (object) result.push(object);\n      }\n      return result;',
+        'const object = detectableObject(record, camPos);\n        if (object) result.push(object);\n      }\n      globalThis.__OLIV_DECLUTTER_VESSEL_LABELS__?.(result, selected?.id ?? null, view.pose?.height ?? globalThis.__OLIV_CAMERA_ALTITUDE_M__);\n      return result;',
+      );
+    }
   }
 
   // Seed Street Traffic live mode synchronously from `window.__OLIV_RUNTIME_CONFIG__.hasTomtomKey`

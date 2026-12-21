@@ -13,14 +13,39 @@
  *    Redis mirror sync (`/api/oliv/chronos/vault-sync`).
  */
 
+import { showOlivHudToast } from './hibernateGuard.mjs';
+
 const STUDIO_SYMBOL = Symbol.for('oliv.chronosStudio.v30');
 const STYLE_ID = 'oliv-chronos-studio-style';
 const ROOT_ID = 'oliv-chronos-studio';
+const DOSSIER_ID = 'oliv-stress-dossier-card';
 const OPH_PREF_KEY = 'chronos_oph_containers_v1';
 const SCRIPTORIUM_PREF_KEY = 'chronos_scriptorium_ledger_v1';
 
+const TIER_RI_GAIN_MAP = Object.freeze({
+  CRITICAL_LAIC: 4.78,
+  WARNING: 4.14,
+  WATCH: 1.66,
+  NOMINAL: 1.0,
+});
+
+const DHV_FALLBACK_TITLES = Object.freeze({
+  NECRO_01_DAILY_MLB_BETTING: 'DHV-01 · Daily MLB Standalone Moneyline',
+  NECRO_02_RULE_54_2_3_XDATE_CAP: 'DHV-02 · Rule 54 (2–3 X-Date Cap)',
+  NECRO_03_LANDSCHEIDT_SSB_JERK: 'DHV-03 · Landscheidt SSB Jerk',
+  NECRO_04_NELSON_PLANETARY_ASPECTS: 'DHV-04 · Nelson 8-Planet Aspects',
+  NECRO_05_LOCAL_FAULT_DAY_COUNT: 'DHV-05 · Local-Fault Day-Count Overlay',
+  NECRO_06_STORM_TO_QUAKE_COUPLING: 'DHV-06 · Storm-to-Quake Direct Coupling',
+  NECRO_07_GANN_BENNER_ZIGZAG_SNIPING:
+    'DHV-07 · Gann / Benner / ZigZag Date-Sniping',
+  NECRO_08_GFZ_BARTELS_HYDROGEN_PIGGYBACK:
+    'DHV-08 · Bartels 105° Hydrogen Piggyback',
+  NECRO_09_CORRUPTED_OVERROUND_ROWS: 'DHV-09 · Corrupted Overround Data Guard',
+});
+
 const STUDIO_CSS = `
-#${ROOT_ID}[hidden] {
+#${ROOT_ID}[hidden],
+#${DOSSIER_ID}[hidden] {
   display: none !important;
   visibility: hidden !important;
   pointer-events: none !important;
@@ -42,7 +67,10 @@ const STUDIO_CSS = `
 }
 #${ROOT_ID} *,
 #${ROOT_ID} *::before,
-#${ROOT_ID} *::after {
+#${ROOT_ID} *::after,
+#${DOSSIER_ID} *,
+#${DOSSIER_ID} *::before,
+#${DOSSIER_ID} *::after {
   box-sizing: border-box;
 }
 #${ROOT_ID} .ocs-dialog {
@@ -57,6 +85,7 @@ const STUDIO_CSS = `
   background: #060b14;
   box-shadow: 0 24px 64px rgba(0, 0, 0, 0.8), 0 0 0 1px rgba(212, 175, 55, 0.14) inset;
   overflow: hidden;
+  isolation: isolate;
 }
 @media (max-width: 767px) {
   #${ROOT_ID} {
@@ -72,15 +101,20 @@ const STUDIO_CSS = `
     padding-top: env(safe-area-inset-top, 0px);
     padding-bottom: env(safe-area-inset-bottom, 0px);
   }
+  #${ROOT_ID} textarea {
+    resize: none !important;
+  }
 }
+/* Non-scrolling flex header + tab bar sealed above dedicated overflow-y scroll body */
 #${ROOT_ID} .ocs-sticky-top {
-  position: sticky;
-  top: 0;
+  position: relative;
   z-index: 30;
   background: #060b14;
   border-bottom: 1px solid rgba(0, 229, 255, 0.28);
   box-shadow: 0 6px 18px rgba(3, 7, 14, 0.92);
   flex: 0 0 auto;
+  isolation: isolate;
+  contain: paint;
 }
 #${ROOT_ID} .ocs-header {
   display: flex;
@@ -104,16 +138,16 @@ const STUDIO_CSS = `
   letter-spacing: 0.1em;
   color: #d4af37;
   text-transform: uppercase;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 #${ROOT_ID} .ocs-title {
   margin: 0;
   font: 700 15px/1.25 var(--font-sans, system-ui, sans-serif);
   letter-spacing: 0.04em;
   color: #f8fafc;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 #${ROOT_ID} .ocs-header-actions {
   display: flex;
@@ -171,11 +205,15 @@ const STUDIO_CSS = `
   border-bottom-color: #00e5ff;
 }
 #${ROOT_ID} .ocs-body {
+  position: relative;
+  z-index: 1;
   flex: 1 1 auto;
   min-height: 0;
   min-width: 0;
   overflow-y: auto;
   overflow-x: hidden;
+  contain: layout paint;
+  isolation: isolate;
   padding: 14px 16px 24px;
   background: #050912;
   -webkit-overflow-scrolling: touch;
@@ -204,8 +242,8 @@ const STUDIO_CSS = `
   gap: 8px;
   min-width: 0;
   max-width: 100%;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 #${ROOT_ID} .ocs-card h3 {
   margin: 0;
@@ -214,16 +252,16 @@ const STUDIO_CSS = `
   text-transform: uppercase;
   color: #d4af37;
   min-width: 0;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 #${ROOT_ID} .ocs-helper {
   margin: -2px 0 2px;
   font: 400 11.5px/1.42 var(--font-sans, system-ui, -apple-system, sans-serif);
   color: #94a3b8;
   min-width: 0;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 #${ROOT_ID} .ocs-row {
   display: flex;
@@ -249,8 +287,8 @@ const STUDIO_CSS = `
   font: 600 10.5px/1.25 var(--font-mono, ui-monospace, monospace);
   color: #94a3b8;
   letter-spacing: 0.04em;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 #${ROOT_ID} input,
 #${ROOT_ID} select,
@@ -267,9 +305,10 @@ const STUDIO_CSS = `
 }
 #${ROOT_ID} textarea {
   min-height: 76px;
-  resize: vertical;
+  resize: none;
 }
-#${ROOT_ID} .ocs-btn {
+#${ROOT_ID} .ocs-btn,
+#${DOSSIER_ID} .ocs-btn {
   appearance: none;
   border-radius: 7px;
   border: 1px solid rgba(0, 229, 255, 0.42);
@@ -281,29 +320,50 @@ const STUDIO_CSS = `
   cursor: pointer;
   white-space: normal;
   text-align: center;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
   max-width: 100%;
 }
-#${ROOT_ID} .ocs-btn:hover {
+#${ROOT_ID} .ocs-btn:hover,
+#${DOSSIER_ID} .ocs-btn:hover {
   background: rgba(0, 229, 255, 0.24);
 }
-#${ROOT_ID} .ocs-btn-gold {
+#${ROOT_ID} .ocs-btn:disabled,
+#${DOSSIER_ID} .ocs-btn:disabled {
+  opacity: 0.38;
+  cursor: not-allowed;
+  filter: grayscale(0.4);
+}
+#${ROOT_ID} .ocs-btn-gold,
+#${DOSSIER_ID} .ocs-btn-gold {
   border-color: rgba(212, 175, 55, 0.55);
   background: rgba(212, 175, 55, 0.16);
   color: #fde68a;
 }
-#${ROOT_ID} .ocs-btn-ghost {
+#${ROOT_ID} .ocs-btn-ghost,
+#${DOSSIER_ID} .ocs-btn-ghost {
   border-color: rgba(148, 163, 184, 0.32);
   background: rgba(15, 23, 42, 0.72);
   color: #cbd5e1;
 }
-#${ROOT_ID} .ocs-btn-danger {
+#${ROOT_ID} .ocs-btn-muted {
+  border-color: rgba(148, 163, 184, 0.34);
+  background: rgba(15, 23, 42, 0.78);
+  color: #94a3b8;
+}
+#${ROOT_ID} .ocs-btn-muted[data-confirm-armed='true'] {
+  border-color: rgba(245, 158, 11, 0.72);
+  background: rgba(245, 158, 11, 0.2);
+  color: #fde68a;
+}
+#${ROOT_ID} .ocs-btn-danger,
+#${DOSSIER_ID} .ocs-btn-danger {
   border-color: rgba(239, 68, 68, 0.5);
   background: rgba(239, 68, 68, 0.16);
   color: #fecaca;
 }
-#${ROOT_ID} .ocs-badge {
+#${ROOT_ID} .ocs-badge,
+#${DOSSIER_ID} .ocs-badge {
   display: inline-flex;
   align-items: center;
   padding: 2px 7px;
@@ -315,25 +375,29 @@ const STUDIO_CSS = `
   color: #e2e8f0;
   max-width: 100%;
   white-space: normal;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
-#${ROOT_ID} .ocs-badge-core {
+#${ROOT_ID} .ocs-badge-core,
+#${DOSSIER_ID} .ocs-badge-core {
   border-color: rgba(16, 185, 129, 0.55);
   background: rgba(16, 185, 129, 0.16);
   color: #6ee7b7;
 }
-#${ROOT_ID} .ocs-badge-exp {
+#${ROOT_ID} .ocs-badge-exp,
+#${DOSSIER_ID} .ocs-badge-exp {
   border-color: rgba(245, 158, 11, 0.55);
   background: rgba(245, 158, 11, 0.16);
   color: #fcd34d;
 }
-#${ROOT_ID} .ocs-badge-warn {
+#${ROOT_ID} .ocs-badge-warn,
+#${DOSSIER_ID} .ocs-badge-warn {
   border-color: rgba(239, 68, 68, 0.6);
   background: rgba(239, 68, 68, 0.18);
   color: #fca5a5;
 }
-#${ROOT_ID} .ocs-badge-cyan {
+#${ROOT_ID} .ocs-badge-cyan,
+#${DOSSIER_ID} .ocs-badge-cyan {
   border-color: rgba(0, 229, 255, 0.5);
   background: rgba(0, 229, 255, 0.14);
   color: #7dd3fc;
@@ -355,14 +419,14 @@ const STUDIO_CSS = `
   gap: 5px;
   min-width: 0;
   max-width: 100%;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 #${ROOT_ID} .ocs-item strong {
   min-width: 0;
   max-width: 100%;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 #${ROOT_ID} .ocs-mono {
   font-family: var(--font-mono, ui-monospace, monospace);
@@ -372,7 +436,7 @@ const STUDIO_CSS = `
   min-width: 0;
   max-width: 100%;
   overflow-wrap: anywhere;
-  word-break: break-word;
+  word-break: normal;
 }
 #${ROOT_ID} .ocs-cofactor {
   font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
@@ -381,28 +445,85 @@ const STUDIO_CSS = `
   color: #93c5fd;
   min-width: 0;
   max-width: 100%;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
-#${ROOT_ID} .ocs-lb-grid {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(220px, 1fr));
-  gap: 7px;
-  min-width: 0;
+/* Dormant Hypothesis Vault (DHV-01..09) clean human headings & zero mid-word chops */
+#${ROOT_ID} .ocs-dhv-title {
+  font: 700 13px/1.35 var(--font-sans, system-ui, -apple-system, sans-serif);
+  color: #f8fafc;
+  word-break: normal;
+  overflow-wrap: break-word;
+  hyphens: none;
+}
+#${ROOT_ID} .ocs-dhv-code {
+  font: 500 10px/1.35 var(--font-mono, ui-monospace, monospace);
+  color: #64748b;
+  letter-spacing: 0.03em;
+  word-break: normal;
+  overflow-wrap: break-word;
+  hyphens: none;
+}
+/* Compact 9-row responsive Multi-Engine Diagnostic Leaderboard table */
+#${ROOT_ID} .ocs-lb-table-wrap {
+  width: 100%;
   max-width: 100%;
-}
-#${ROOT_ID} .ocs-lb-card {
-  border: 1px solid rgba(0, 229, 255, 0.18);
+  overflow-x: auto;
+  border: 1px solid rgba(0, 229, 255, 0.2);
   border-radius: 8px;
   background: #060b14;
-  padding: 8px 9px;
-  display: flex;
-  flex-direction: column;
-  gap: 4px;
-  min-width: 0;
-  max-width: 100%;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+}
+#${ROOT_ID} .ocs-lb-table {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+  font: 600 10.5px/1.3 var(--font-mono, ui-monospace, monospace);
+  color: #cbd5e1;
+}
+#${ROOT_ID} .ocs-lb-table th {
+  text-align: left;
+  padding: 6px 5px;
+  border-bottom: 1px solid rgba(0, 229, 255, 0.22);
+  color: #d4af37;
+  font-size: 9.5px;
+  letter-spacing: 0.05em;
+  text-transform: uppercase;
+  background: #08101e;
+}
+#${ROOT_ID} .ocs-lb-table td {
+  padding: 5px 5px;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#${ROOT_ID} .ocs-lb-table tbody tr:last-child td {
+  border-bottom: 0;
+}
+#${ROOT_ID} .ocs-lb-row[data-has-pending='true'] td:nth-child(2) {
+  color: #00e5ff;
+  font-weight: 700;
+}
+#${ROOT_ID} .ocs-lb-state-pill {
+  display: inline-block;
+  padding: 1px 5px;
+  border-radius: 999px;
+  font-size: 9px;
+  line-height: 1.3;
+  border: 1px solid rgba(0, 229, 255, 0.35);
+  background: rgba(0, 229, 255, 0.1);
+  color: #7dd3fc;
+}
+#${ROOT_ID} .ocs-lb-state-pill[data-state='ANYTIME_VALID_PROMOTED'] {
+  border-color: rgba(16, 185, 129, 0.55);
+  background: rgba(16, 185, 129, 0.16);
+  color: #6ee7b7;
+}
+#${ROOT_ID} .ocs-lb-state-pill[data-state='REGIME_DECAY_QUARANTINE'],
+#${ROOT_ID} .ocs-lb-state-pill[data-state='DECAY_WARNING'] {
+  border-color: rgba(239, 68, 68, 0.55);
+  background: rgba(239, 68, 68, 0.16);
+  color: #fca5a5;
 }
 #${ROOT_ID} .ocs-grade-input {
   width: 105px !important;
@@ -433,12 +554,129 @@ const STUDIO_CSS = `
   color: #cbd5e1;
   cursor: pointer;
   min-width: 0;
-  overflow-wrap: anywhere;
-  word-break: break-word;
+  overflow-wrap: break-word;
+  word-break: normal;
 }
 #${ROOT_ID} .ocs-check input {
   width: auto;
   flex: 0 0 auto;
+}
+/* ── Floating 3D Tectonic Stress Dossier Card (strictly boot-hidden, mobile-safe above bottom nav) ── */
+#${DOSSIER_ID} {
+  position: fixed;
+  z-index: 1360;
+  right: 18px;
+  bottom: 24px;
+  width: min(392px, calc(100vw - 24px));
+  max-height: min(64dvh, 430px);
+  overflow-y: auto;
+  padding: 12px 14px;
+  border-radius: 13px;
+  border: 1px solid rgba(245, 158, 11, 0.58);
+  background: rgba(6, 11, 20, 0.96);
+  color: #eef4fa;
+  box-shadow: 0 18px 46px rgba(0, 0, 0, 0.78), 0 0 0 1px rgba(0, 229, 255, 0.16) inset;
+  backdrop-filter: blur(16px);
+  -webkit-backdrop-filter: blur(16px);
+  font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+#${DOSSIER_ID} .osd-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 8px;
+}
+#${DOSSIER_ID} .osd-kicker {
+  font: 700 9.5px/1.2 var(--font-mono, ui-monospace, monospace);
+  letter-spacing: 0.1em;
+  color: #d4af37;
+  text-transform: uppercase;
+}
+#${DOSSIER_ID} .osd-title {
+  margin: 2px 0 0;
+  font: 700 14px/1.25 var(--font-sans, system-ui, sans-serif);
+  color: #f8fafc;
+}
+#${DOSSIER_ID} .osd-close {
+  width: 28px;
+  height: 28px;
+  flex: 0 0 28px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  background: #0f172a;
+  color: #e2e8f0;
+  font: 700 15px/1 var(--font-mono, ui-monospace, monospace);
+  cursor: pointer;
+}
+#${DOSSIER_ID} .osd-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+#${DOSSIER_ID} .osd-cell-pill {
+  padding: 3px 8px;
+  border-radius: 999px;
+  border: 1px solid rgba(0, 229, 255, 0.36);
+  background: rgba(15, 23, 42, 0.85);
+  color: #cbd5e1;
+  font: 600 10px/1.2 var(--font-mono, ui-monospace, monospace);
+  cursor: pointer;
+}
+#${DOSSIER_ID} .osd-cell-pill[data-selected='true'] {
+  border-color: #00e5ff;
+  background: rgba(0, 229, 255, 0.22);
+  color: #f0fdff;
+}
+#${DOSSIER_ID} .osd-metrics {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 6px;
+}
+#${DOSSIER_ID} .osd-metric-box {
+  padding: 6px 8px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: #0b1220;
+}
+#${DOSSIER_ID} .osd-metric-label {
+  font: 600 9.5px/1.2 var(--font-mono, ui-monospace, monospace);
+  color: #94a3b8;
+  text-transform: uppercase;
+}
+#${DOSSIER_ID} .osd-metric-val {
+  margin-top: 2px;
+  font: 700 13px/1.2 var(--font-mono, ui-monospace, monospace);
+  color: #00e5ff;
+}
+#${DOSSIER_ID} .osd-infra {
+  padding: 7px 9px;
+  border-radius: 8px;
+  border: 1px solid rgba(148, 163, 184, 0.18);
+  background: #09101d;
+  font: 500 11px/1.4 var(--font-mono, ui-monospace, monospace);
+  color: #cbd5e1;
+}
+#${DOSSIER_ID} .osd-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+#${DOSSIER_ID} .osd-actions .ocs-btn {
+  flex: 1 1 auto;
+  padding: 7px 9px;
+  font-size: 11px;
+}
+@media (max-width: 767.98px) {
+  #${DOSSIER_ID} {
+    left: 12px;
+    right: 12px;
+    width: auto;
+    bottom: calc(var(--mobile-nav-h, 58px) + env(safe-area-inset-bottom, 0px) + 12px);
+    max-height: min(56dvh, 380px);
+  }
 }
 @media (max-width: 540px) {
   #${ROOT_ID} .ocs-header {
@@ -455,8 +693,7 @@ const STUDIO_CSS = `
   #${ROOT_ID} .ocs-body {
     padding: 12px 10px 24px;
   }
-  #${ROOT_ID} .ocs-grid,
-  #${ROOT_ID} .ocs-lb-grid {
+  #${ROOT_ID} .ocs-grid {
     grid-template-columns: 1fr;
   }
   #${ROOT_ID} .ocs-field {
@@ -467,6 +704,13 @@ const STUDIO_CSS = `
   #${ROOT_ID} .ocs-grade-input {
     width: 100% !important;
     flex: 1 1 100%;
+  }
+  #${ROOT_ID} .ocs-lb-table {
+    font-size: 9.5px;
+  }
+  #${ROOT_ID} .ocs-lb-table th,
+  #${ROOT_ID} .ocs-lb-table td {
+    padding: 5px 3px;
   }
 }
 `;
@@ -502,6 +746,7 @@ export function computeClientVilleEProcess(
   let wins = 0;
   let losses = 0;
   let pushes = 0;
+  let voided = 0;
   let pending = 0;
   for (const rec of records) {
     if (!rec) continue;
@@ -518,8 +763,11 @@ export function computeClientVilleEProcess(
     } else if (outcome === 'MISS' || outcome === 'LOSS') {
       losses += 1;
       deltaLogM = Math.log((1 - pModel) / (1 - pMkt));
-    } else if (outcome === 'PUSH' || outcome === 'VOID') {
+    } else if (outcome === 'PUSH') {
       pushes += 1;
+      deltaLogM = 0;
+    } else if (outcome === 'VOID') {
+      voided += 1;
       deltaLogM = 0;
     } else {
       pending += 1;
@@ -542,6 +790,7 @@ export function computeClientVilleEProcess(
     wins,
     losses,
     pushes,
+    voided,
     pending,
     gradedCount: wins + losses,
     logM: Math.round(logM * 10000) / 10000,
@@ -862,9 +1111,13 @@ export function installChronosStudio(
     if (!v?.getPreference) return;
     try {
       const savedOph = await v.getPreference(OPH_PREF_KEY, []);
-      if (Array.isArray(savedOph)) ophContainers = savedOph;
+      if (Array.isArray(savedOph) && savedOph.length > 0) {
+        ophContainers = savedOph;
+      }
       const savedScrip = await v.getPreference(SCRIPTORIUM_PREF_KEY, []);
-      if (Array.isArray(savedScrip)) scriptoriumRecords = savedScrip;
+      if (Array.isArray(savedScrip) && savedScrip.length > 0) {
+        scriptoriumRecords = savedScrip;
+      }
     } catch {
       /* retain in-memory fallback */
     }
@@ -912,7 +1165,7 @@ export function installChronosStudio(
     const statusBadge = el(doc, 'span', {
       id: 'oliv-chronos-status-badge',
       className: 'ocs-badge ocs-badge-cyan',
-      textContent: 'STAGE 3.0.1 · 8 ENGINES',
+      textContent: 'STAGE 3.0.2 · 8 ENGINES',
     });
 
     const header = el(doc, 'header', { className: 'ocs-header' }, [
@@ -2008,6 +2261,9 @@ export function installChronosStudio(
     const cellsToDraw = rawCells.map((c) => ({
       ...c,
       regionName: c.regionName || '',
+      riGain: Number.isFinite(Number(c.riGain))
+        ? Number(c.riGain)
+        : TIER_RI_GAIN_MAP[c.tier] || 1.66,
       label: c.regionName
         ? `${c.regionName} · #${c.cellKey}`
         : `${c.tier || 'WATCH'} #${c.cellKey}`,
@@ -2106,16 +2362,56 @@ export function installChronosStudio(
       const infraTot = infraSummary.activeAlertCellsInfra || {};
       const infraZoneLabel = infraSummary.zoneLabel || 'Cell + Coastal Zone';
 
+      const g2Score = Number(g2.bartelsScore ?? 0);
+      const isG2Quiet =
+        !Number.isFinite(g2Score) ||
+        g2Score <= 0 ||
+        String(g2.status || 'QUIET').toUpperCase() === 'QUIET';
+      const quietDefaultLabel = `G2+ Quiet (${(Number.isFinite(g2Score) ? g2Score : 0).toFixed(2)}) — Lock Baseline Check`;
+      let g2ConfirmTimer = null;
+
       const lockG2Btn = el(doc, 'button', {
         id: 'oliv-radar-lock-g2',
         type: 'button',
-        className: 'ocs-btn ocs-btn-gold',
-        dataset: { lockScriptorium: 'eng08-g2' },
-        textContent: 'Lock G2+ Alert to Scriptorium (SHA-256)',
+        className: isG2Quiet
+          ? 'ocs-btn ocs-btn-ghost ocs-btn-muted'
+          : 'ocs-btn ocs-btn-gold',
+        dataset: {
+          lockScriptorium: 'eng08-g2',
+          g2Quiet: String(isG2Quiet),
+          confirmArmed: 'false',
+        },
+        textContent: isG2Quiet
+          ? quietDefaultLabel
+          : 'Lock G2+ Alert to Scriptorium (SHA-256)',
       });
       lockG2Btn.addEventListener('click', async () => {
+        if (isG2Quiet && lockG2Btn.dataset.confirmArmed !== 'true') {
+          lockG2Btn.dataset.confirmArmed = 'true';
+          lockG2Btn.textContent =
+            // i18n-ignore: O.L.I.V. quiet G2+ 2-tap confirmation
+            'Tap Again to Confirm Quiet G2+ Baseline Lock';
+          showOlivHudToast(
+            doc,
+            // i18n-ignore: O.L.I.V. quiet G2+ guard toast
+            `ENG_08 G2+ IS QUIET (${(Number.isFinite(g2Score) ? g2Score : 0).toFixed(2)}) — TAP AGAIN TO LOCK BASELINE CHECK`,
+            { durationMs: 3600, tone: 'cyan' },
+          );
+          if (g2ConfirmTimer) clearTimeout(g2ConfirmTimer);
+          g2ConfirmTimer = setTimeout(() => {
+            lockG2Btn.dataset.confirmArmed = 'false';
+            lockG2Btn.textContent = quietDefaultLabel;
+            g2ConfirmTimer = null;
+          }, 5000);
+          return;
+        }
+        if (g2ConfirmTimer) {
+          clearTimeout(g2ConfirmTimer);
+          g2ConfirmTimer = null;
+        }
+        lockG2Btn.dataset.confirmArmed = 'false';
+        if (isG2Quiet) lockG2Btn.textContent = quietDefaultLabel;
         const targetWindowStart = deriveFutureWindowIso(null, 24);
-        const g2Score = Number(g2.bartelsScore ?? 0);
         await registerForecast({
           engineId: 'ENG_08_GFZ_G2_BARTELS_27D_SPACE_WEATHER',
           targetLabel: `ENG_08 G2+ Geomagnetic Watch (${g2.status || 'QUIET'} · Bartels ${g2Score.toFixed(2)})`,
@@ -2428,8 +2724,12 @@ export function installChronosStudio(
     baseRecord.telemetrySnapshot = normalizeTelemetrySnapshot(baseRecord);
     scriptoriumRecords.unshift(baseRecord);
     scriptoriumRecords = scriptoriumRecords.slice(0, 500);
-    await persistScriptorium();
     refs.renderScriptorium?.();
+    try {
+      await persistScriptorium();
+    } catch {
+      /* retain in-memory record if IndexedDB write fails */
+    }
     return baseRecord;
   };
 
@@ -2487,6 +2787,31 @@ export function installChronosStudio(
     return rec;
   };
 
+  const canVoidForecast = (rec, nowMs = Date.now()) => {
+    if (!rec) return false;
+    const status = String(rec.outcome || 'PENDING').toUpperCase();
+    if (status !== 'PENDING') return false;
+    const startMs = Date.parse(rec.targetWindowStart);
+    return Number.isFinite(startMs) && nowMs < startMs;
+  };
+
+  const voidForecast = async (recordId, nowMs = Date.now()) => {
+    const rec = scriptoriumRecords.find((r) => r.id === recordId);
+    if (!rec || !canVoidForecast(rec, nowMs)) return null;
+    rec.outcome = 'VOID';
+    rec.voidedAt = new Date(nowMs).toISOString();
+    const snap = normalizeTelemetrySnapshot(rec);
+    snap.outcome = 'VOID';
+    rec.telemetrySnapshot = snap;
+    await persistScriptorium();
+    refs.renderScriptorium?.();
+    showOlivHudToast(doc, 'PENDING FORECAST VOIDED BEFORE WINDOW START', {
+      durationMs: 2400,
+      tone: 'cyan',
+    });
+    return rec;
+  };
+
   const buildScriptoriumExportPayload = () => ({
     schemaVersion: '3.0.1',
     schema: 'oliv.scriptorium.v301',
@@ -2498,6 +2823,28 @@ export function installChronosStudio(
       telemetrySnapshot: normalizeTelemetrySnapshot(rec),
     })),
   });
+
+  const shortRegimeState = (badge) => {
+    const s = String(badge || 'MONITORING').toUpperCase();
+    if (s === 'ANYTIME_VALID_PROMOTED') return 'PROMO';
+    if (s === 'ELEVATED_POSITIVE_DRIFT') return 'DRIFT';
+    if (s === 'DECAY_WARNING') return 'WARN';
+    if (s === 'REGIME_DECAY_QUARANTINE') return 'QUAR';
+    return 'MON';
+  };
+
+  const buildBreakableCodeNode = (codeText) => {
+    const wrap = el(doc, 'div', { className: 'ocs-dhv-code' });
+    const parts = String(codeText || '').split('_');
+    for (let i = 0; i < parts.length; i += 1) {
+      if (i > 0) {
+        wrap.appendChild(doc.createTextNode('_'));
+        wrap.appendChild(doc.createElement('wbr'));
+      }
+      wrap.appendChild(doc.createTextNode(parts[i]));
+    }
+    return wrap;
+  };
 
   const buildTab4Scriptorium = (panel) => {
     const engInput = el(
@@ -2560,6 +2907,15 @@ export function installChronosStudio(
       className: 'ocs-btn ocs-btn-ghost',
       textContent: 'Export Ledger JSON',
     });
+    const diagBtn = el(doc, 'button', {
+      id: 'oliv-scr-diagnostics-btn',
+      type: 'button',
+      className: 'ocs-btn ocs-btn-ghost',
+      textContent: 'Diagnostics',
+    });
+    diagBtn.addEventListener('click', () => {
+      void targetWindow.olivDiagnostics?.open?.();
+    });
     const scrStatusMsg = el(doc, 'div', {
       id: 'oliv-scr-status',
       className: 'ocs-mono',
@@ -2570,7 +2926,7 @@ export function installChronosStudio(
     });
     const leaderboardBox = el(doc, 'div', {
       id: 'oliv-scr-leaderboard',
-      className: 'ocs-lb-grid',
+      className: 'ocs-lb-table-wrap',
     });
     const ledgerList = el(doc, 'div', {
       id: 'oliv-scr-ledger',
@@ -2593,16 +2949,23 @@ export function installChronosStudio(
       const q = necroSearchInput.value.trim().toLowerCase();
       const rawItems =
         manifestData?.dormantVault || manifestData?.necropolis || [];
-      const items = rawItems.filter(
-        (item) =>
+      const items = rawItems.filter((item) => {
+        const humanTitle =
+          item.title || DHV_FALLBACK_TITLES[item.id] || item.id;
+        return (
           !q ||
+          humanTitle.toLowerCase().includes(q) ||
+          String(item.dhvCode || '')
+            .toLowerCase()
+            .includes(q) ||
           item.id.toLowerCase().includes(q) ||
           item.domain.toLowerCase().includes(q) ||
           item.summary.toLowerCase().includes(q) ||
           String(item.candidateCofactor || '')
             .toLowerCase()
-            .includes(q),
-      );
+            .includes(q)
+        );
+      });
       for (const item of items) {
         const statusText = String(
           item.status || 'DORMANT_STANDALONE · AWAITING_COFACTORS',
@@ -2610,26 +2973,37 @@ export function installChronosStudio(
         const statusBadgeCls = statusText.includes('SUBSUMED')
           ? 'ocs-badge ocs-badge-cyan'
           : 'ocs-badge ocs-badge-exp';
+        const humanTitle =
+          item.title || DHV_FALLBACK_TITLES[item.id] || item.id;
         necroList.appendChild(
-          el(doc, 'div', { className: 'ocs-item' }, [
-            el(doc, 'div', { className: 'ocs-row' }, [
-              el(doc, 'strong', { textContent: item.id }),
-              el(doc, 'span', {
-                className: statusBadgeCls,
-                textContent: statusText,
+          el(
+            doc,
+            'div',
+            { className: 'ocs-item', dataset: { dhvId: item.id } },
+            [
+              el(doc, 'div', { className: 'ocs-row' }, [
+                el(doc, 'strong', {
+                  className: 'ocs-dhv-title',
+                  textContent: humanTitle,
+                }),
+                el(doc, 'span', {
+                  className: statusBadgeCls,
+                  textContent: statusText,
+                }),
+              ]),
+              buildBreakableCodeNode(item.id),
+              el(doc, 'div', {
+                className: 'ocs-mono',
+                textContent: `${item.summary} (${item.evidence})`,
               }),
-            ]),
-            el(doc, 'div', {
-              className: 'ocs-mono',
-              textContent: `${item.summary} (${item.evidence})`,
-            }),
-            item.candidateCofactor
-              ? el(doc, 'div', {
-                  className: 'ocs-cofactor',
-                  textContent: `Co-Factor Re-Test: ${item.candidateCofactor}`,
-                })
-              : null,
-          ]),
+              item.candidateCofactor
+                ? el(doc, 'div', {
+                    className: 'ocs-cofactor',
+                    textContent: `Co-Factor Re-Test: ${item.candidateCofactor}`,
+                  })
+                : null,
+            ],
+          ),
         );
       }
     };
@@ -2661,38 +3035,70 @@ export function installChronosStudio(
         ]),
         el(doc, 'div', {
           className: 'ocs-mono',
-          textContent: `W=${ville.wins} · L=${ville.losses} · PUSH=${ville.pushes} (ΔlogM=0) · Pending=${ville.pending} · Promotion >= 20.0 (α<=0.05) · Wald Decay <= 0.05`,
+          textContent: `W=${ville.wins} · L=${ville.losses} · PUSH=${ville.pushes} (ΔlogM=0) · Pending=${ville.pending}${ville.voided ? ` · Void=${ville.voided}` : ''} · Promotion >= 20.0 (α<=0.05) · Wald Decay <= 0.05`,
         }),
       );
 
-      // Multi-Engine Diagnostic Leaderboard (ENG_01..ENG_08 + EXPERIMENTAL_OPT_IN / .oph)
+      // Compact 9-row responsive Multi-Engine Diagnostic Leaderboard table
       const lbRows = computeMultiEngineLeaderboard(scriptoriumRecords);
-      leaderboardBox.replaceChildren();
+      const tbody = el(doc, 'tbody');
       for (const row of lbRows) {
-        leaderboardBox.appendChild(
+        const wlp = `${row.wins}-${row.losses}-${row.pushes}`;
+        const clvStr =
+          row.meanClvPct !== null ? `${row.meanClvPct.toFixed(1)}%` : '—';
+        const mStr = Number.isFinite(row.villeM)
+          ? row.villeM.toFixed(2)
+          : '1.00';
+        tbody.appendChild(
           el(
             doc,
-            'div',
+            'tr',
             {
-              className: 'ocs-lb-card',
-              dataset: { lbEngine: row.engineId },
+              className: 'ocs-lb-row ocs-lb-card',
+              dataset: {
+                lbEngine: row.engineId,
+                pendingCount: String(row.pendingN),
+                hasPending: String(row.pendingN > 0),
+              },
             },
             [
-              el(doc, 'div', { className: 'ocs-row' }, [
-                el(doc, 'strong', { textContent: row.shortCode }),
+              el(doc, 'td', {
+                title: row.engineId,
+                textContent: row.shortCode,
+              }),
+              el(doc, 'td', {
+                dataset: { lbPending: row.engineId },
+                textContent: String(row.pendingN),
+              }),
+              el(doc, 'td', { textContent: wlp }),
+              el(doc, 'td', { textContent: clvStr }),
+              el(doc, 'td', { textContent: mStr }),
+              el(doc, 'td', {}, [
                 el(doc, 'span', {
-                  className: badgeClass(row.regimeBadge),
-                  textContent: row.regimeBadge,
+                  className: 'ocs-lb-state-pill',
+                  title: row.regimeBadge,
+                  dataset: { state: row.regimeBadge },
+                  textContent: shortRegimeState(row.regimeBadge),
                 }),
               ]),
-              el(doc, 'div', {
-                className: 'ocs-mono',
-                textContent: `Graded=${row.gradedN} · Pending=${row.pendingN} · Hit=${row.hitPct !== null ? `${row.hitPct}%` : '—'} · CLV=${row.meanClvPct !== null ? `${row.meanClvPct}%` : '—'} · ROI=${row.roiPct !== null ? `${row.roiPct}%` : '—'} · M_t=${row.villeM}`,
-              }),
             ],
           ),
         );
       }
+      const table = el(doc, 'table', { className: 'ocs-lb-table' }, [
+        el(doc, 'thead', {}, [
+          el(doc, 'tr', {}, [
+            el(doc, 'th', { style: 'width:20%;', textContent: 'Engine' }),
+            el(doc, 'th', { style: 'width:12%;', textContent: 'Pend' }),
+            el(doc, 'th', { style: 'width:18%;', textContent: 'W-L-P' }),
+            el(doc, 'th', { style: 'width:16%;', textContent: 'CLV%' }),
+            el(doc, 'th', { style: 'width:16%;', textContent: 'M_t' }),
+            el(doc, 'th', { style: 'width:18%;', textContent: 'State' }),
+          ]),
+        ]),
+        tbody,
+      ]);
+      leaderboardBox.replaceChildren(table);
 
       ledgerList.replaceChildren();
       if (scriptoriumRecords.length === 0) {
@@ -2706,6 +3112,7 @@ export function installChronosStudio(
         return;
       }
 
+      const nowMs = Date.now();
       for (const rec of scriptoriumRecords.slice(0, 40)) {
         const snap = normalizeTelemetrySnapshot(rec);
         const closeOddsIn = el(doc, 'input', {
@@ -2750,6 +3157,18 @@ export function installChronosStudio(
           dataset: { gradeId: rec.id, gradeOutcome: 'PUSH' },
           textContent: 'PUSH',
         });
+        const voidAllowed = canVoidForecast(rec, nowMs);
+        const voidBtn = el(doc, 'button', {
+          type: 'button',
+          className: 'ocs-btn ocs-btn-ghost',
+          disabled: !voidAllowed,
+          // i18n-ignore: O.L.I.V. Scriptorium void guard tooltip
+          title: voidAllowed
+            ? 'Void pending prediction before targetWindowStart'
+            : 'Permanently locked once target window starts or forecast is graded',
+          dataset: { voidId: rec.id, voidAllowed: String(voidAllowed) },
+          textContent: 'Void Pending',
+        });
         hitBtn.addEventListener(
           'click',
           () => void gradeForecast(rec.id, 'HIT', collectGradeOpts()),
@@ -2762,6 +3181,11 @@ export function installChronosStudio(
           'click',
           () => void gradeForecast(rec.id, 'PUSH', collectGradeOpts()),
         );
+        voidBtn.addEventListener('click', () => {
+          if (canVoidForecast(rec, Date.now())) {
+            void voidForecast(rec.id);
+          }
+        });
 
         const clvNote =
           snap.lineAdjustedClv !== null
@@ -2795,6 +3219,7 @@ export function installChronosStudio(
                 hitBtn,
                 missBtn,
                 pushBtn,
+                voidBtn,
               ]),
             ],
           ),
@@ -2912,6 +3337,7 @@ export function installChronosStudio(
             regBtn,
             syncUpstashBtn,
             exportScrBtn,
+            diagBtn,
           ]),
           scrStatusMsg,
           villeBox,
@@ -2940,6 +3366,244 @@ export function installChronosStudio(
     refs.renderScriptorium = renderScriptorium;
     refs.renderNecropolis = renderNecropolis;
   };
+
+  /* ── FLOATING 3D CSEP-532 TECTONIC STRESS DOSSIER CARD (BOOT-HIDDEN) ── */
+  let activeDossierState = null;
+
+  const ensureStressDossierDom = () => {
+    ensureStyle();
+    let card = doc.getElementById(DOSSIER_ID);
+    if (card) return card;
+    card = el(doc, 'aside', {
+      id: DOSSIER_ID,
+      role: 'dialog',
+      'aria-label': 'Tectonic Stress Dossier Card',
+      hidden: true,
+    });
+    doc.body.appendChild(card);
+    return card;
+  };
+
+  const closeStressDossier = () => {
+    activeDossierState = null;
+    const card = doc.getElementById(DOSSIER_ID);
+    if (card) card.hidden = true;
+  };
+
+  const renderStressDossier = (state) => {
+    if (!state?.cell || !doc.body) return false;
+    const card = ensureStressDossierDom();
+    const cell = state.cell;
+    const region = state.region || null;
+    const regionCells = Array.isArray(region?.cells) ? region.cells : [];
+    const tier = String(cell.tier || 'WATCH');
+    const riGain = Number.isFinite(Number(cell.riGain))
+      ? Number(cell.riGain)
+      : TIER_RI_GAIN_MAP[tier] || 1.66;
+    const bVal = Number(cell.bValue ?? cell.bShort ?? 0);
+    const etasVal = Number(
+      cell.etasScore ?? cell.etasIntensity ?? cell.etasLog ?? 0,
+    );
+    const bStr = Number.isFinite(bVal) ? bVal.toFixed(3) : '0.000';
+    const etasStr = Number.isFinite(etasVal) ? etasVal.toFixed(3) : '0.000';
+    const inf = cell.infra && typeof cell.infra === 'object' ? cell.infra : {};
+    const zoneLabel = inf.zoneLabel || 'Cell + Coastal Zone';
+    const regionName =
+      cell.regionName || region?.regionName || 'Active Tectonic Arc';
+    const latStr = Number.isFinite(cell.lat) ? cell.lat.toFixed(2) : '0.00';
+    const lonStr = Number.isFinite(cell.lon) ? cell.lon.toFixed(2) : '0.00';
+    const tierBadgeText = `${tier} · ${riGain.toFixed(2)}x RI Gain`;
+
+    const closeBtn = el(doc, 'button', {
+      id: 'oliv-dossier-close',
+      type: 'button',
+      className: 'osd-close',
+      'aria-label': 'Close Tectonic Stress Dossier',
+      textContent: '×',
+    });
+    closeBtn.addEventListener('click', () => closeStressDossier());
+
+    const zoomBtn = el(doc, 'button', {
+      id: 'oliv-dossier-zoom',
+      type: 'button',
+      className: 'ocs-btn',
+      textContent: 'Zoom to Cell',
+    });
+    zoomBtn.addEventListener('click', () => {
+      getRenderBridge()?.flyToDegrees?.({
+        lon: cell.lon,
+        lat: cell.lat,
+        height: 950_000,
+        headingDeg: 0,
+        pitchDeg: -72,
+        duration: 1.15,
+      });
+    });
+
+    const lockBtn = el(doc, 'button', {
+      id: 'oliv-dossier-lock',
+      type: 'button',
+      className: 'ocs-btn ocs-btn-gold',
+      textContent: 'Lock to Scriptorium (SHA-256)',
+    });
+    lockBtn.addEventListener('click', async () => {
+      const targetWindowStart = deriveFutureWindowIso(null, 72);
+      const rec = await registerForecast({
+        engineId: 'ENG_07_CSEP532_SEISMIC_ETAS_BDROP_LAIC',
+        targetLabel: `${regionName} · Cell #${cell.cellKey} (${tier})`,
+        targetWindowStart,
+        pMkt:
+          tier === 'CRITICAL_LAIC' ? 0.18 : tier === 'WARNING' ? 0.12 : 0.08,
+        deltaEta: 0.45,
+        killCriterion: `M>=5.5 inside 5°x5° Cell #${cell.cellKey} (${regionName}) within 72h · b(t)=${bStr}, ETAS=${etasStr}`,
+        telemetrySnapshot: {
+          bValue: Number.isFinite(bVal) ? bVal : null,
+          etasScore: Number.isFinite(etasVal) ? etasVal : null,
+          infraCounts: {
+            cables: Number(inf.cables) || 0,
+            dams: Number(inf.dams) || 0,
+            datacenters: Number(inf.datacenters) || 0,
+            military: Number(inf.military) || 0,
+          },
+          hurst126d: macroData?.macroDca?.hurst126?.h ?? null,
+        },
+      });
+      showOlivHudToast(
+        doc,
+        `LOCKED #${cell.cellKey} TO SCRIPTORIUM (${rec.sha256.slice(0, 10)}…)`,
+        { durationMs: 2800, tone: 'gold' },
+      );
+      lockBtn.textContent = 'Locked to Scriptorium ✓'; // i18n-ignore: O.L.I.V. stress dossier locked state
+    });
+
+    const openTab3Btn = el(doc, 'button', {
+      id: 'oliv-dossier-open-tab3',
+      type: 'button',
+      className: 'ocs-btn ocs-btn-ghost',
+      textContent: 'Open in Tab 3',
+    });
+    openTab3Btn.addEventListener('click', () => {
+      closeStressDossier();
+      void open('radar');
+    });
+
+    let pillsNode = null;
+    if (regionCells.length >= 2) {
+      const pillsWrap = el(doc, 'div', {
+        id: 'oliv-dossier-cell-pills',
+        className: 'osd-pills',
+      });
+      for (const rc of regionCells) {
+        const pill = el(doc, 'button', {
+          type: 'button',
+          className: 'osd-cell-pill',
+          dataset: {
+            dossierCell: rc.cellKey,
+            selected: String(String(rc.cellKey) === String(cell.cellKey)),
+          },
+          textContent: `#${rc.cellKey}`,
+        });
+        pill.addEventListener('click', () => {
+          activeDossierState = { ...state, cell: rc };
+          renderStressDossier(activeDossierState);
+        });
+        pillsWrap.appendChild(pill);
+      }
+      pillsNode = el(doc, 'div', {}, [
+        el(doc, 'div', {
+          className: 'osd-metric-label',
+          style: 'margin-bottom:4px;',
+          textContent: `Regional Cluster (${regionCells.length} active cells · tap cell to inspect)`,
+        }),
+        pillsWrap,
+      ]);
+    }
+
+    card.dataset.cellKey = String(cell.cellKey || '');
+    card.dataset.tier = tier;
+    card.replaceChildren(
+      el(doc, 'div', { className: 'osd-head' }, [
+        el(doc, 'div', {}, [
+          el(doc, 'div', {
+            className: 'osd-kicker',
+            textContent: `ENG_07 CSEP-532 · CELL #${cell.cellKey} (${latStr}°, ${lonStr}°)`,
+          }),
+          el(doc, 'h3', {
+            id: 'oliv-dossier-region-title',
+            className: 'osd-title',
+            textContent: regionName,
+          }),
+        ]),
+        closeBtn,
+      ]),
+      el(doc, 'div', { className: 'ocs-row' }, [
+        el(doc, 'span', {
+          id: 'oliv-dossier-tier-badge',
+          className: badgeClass(tier),
+          textContent: tierBadgeText,
+        }),
+      ]),
+      pillsNode,
+      el(doc, 'div', { className: 'osd-metrics' }, [
+        el(doc, 'div', { className: 'osd-metric-box' }, [
+          el(doc, 'div', {
+            className: 'osd-metric-label',
+            textContent: 'Gutenberg-Richter b(t)',
+          }),
+          el(doc, 'div', {
+            id: 'oliv-dossier-bval',
+            className: 'osd-metric-val',
+            textContent: bStr,
+          }),
+        ]),
+        el(doc, 'div', { className: 'osd-metric-box' }, [
+          el(doc, 'div', {
+            className: 'osd-metric-label',
+            textContent: 'Ogata ETAS Intensity',
+          }),
+          el(doc, 'div', {
+            id: 'oliv-dossier-etas',
+            className: 'osd-metric-val',
+            textContent: etasStr,
+          }),
+        ]),
+      ]),
+      el(doc, 'div', {
+        id: 'oliv-dossier-infra',
+        className: 'osd-infra',
+        textContent: `${zoneLabel}: ${Number(inf.cables) || 0} submarine cables · ${Number(inf.dams) || 0} dams · ${Number(inf.datacenters) || 0} data centers · ${Number(inf.military) || 0} military sites`,
+      }),
+      el(doc, 'div', { className: 'osd-actions' }, [
+        zoomBtn,
+        lockBtn,
+        openTab3Btn,
+      ]),
+    );
+    card.hidden = false;
+    return true;
+  };
+
+  const openStressDossier = (payload) => {
+    if (disposed || !payload) return false;
+    const cell = payload.cell || payload.region?.cells?.[0] || null;
+    if (!cell) return false;
+    activeDossierState = {
+      kind: payload.kind || (payload.region ? 'region' : 'cell'),
+      cell,
+      region: payload.region || null,
+    };
+    return renderStressDossier(activeDossierState);
+  };
+
+  const onChronosCellPicked = (ev) => {
+    if (ev?.detail) {
+      openStressDossier(ev.detail);
+    }
+  };
+  targetWindow.addEventListener?.(
+    'oliv:chronos-cell-picked',
+    onChronosCellPicked,
+  );
 
   const refreshManifest = async () => {
     try {
@@ -3006,9 +3670,14 @@ export function installChronosStudio(
   };
 
   const onKeyDown = (ev) => {
-    if (isOpen && ev.key === 'Escape') {
-      ev.preventDefault();
-      close();
+    if (ev.key === 'Escape') {
+      if (isOpen) {
+        ev.preventDefault();
+        close();
+      } else if (activeDossierState) {
+        ev.preventDefault();
+        closeStressDossier();
+      }
     }
   };
   targetWindow.addEventListener?.('keydown', onKeyDown);
@@ -3021,8 +3690,12 @@ export function installChronosStudio(
     isOpen: () => isOpen,
     refreshManifest,
     flyToStressCell,
+    openStressDossier,
+    closeStressDossier,
     registerForecast,
     gradeForecast,
+    voidForecast,
+    canVoidForecast,
     buildScriptoriumExportPayload,
     getMultiEngineLeaderboard: () =>
       computeMultiEngineLeaderboard(scriptoriumRecords),
@@ -3033,7 +3706,13 @@ export function installChronosStudio(
       if (disposed) return;
       disposed = true;
       close();
+      closeStressDossier();
       targetWindow.removeEventListener?.('keydown', onKeyDown);
+      targetWindow.removeEventListener?.(
+        'oliv:chronos-cell-picked',
+        onChronosCellPicked,
+      );
+      doc.getElementById(DOSSIER_ID)?.remove?.();
       doc.getElementById(ROOT_ID)?.remove?.();
       doc.getElementById(STYLE_ID)?.remove?.();
       delete targetWindow[STUDIO_SYMBOL];

@@ -560,20 +560,35 @@ body:is(.cockpit-mode, .scene-playback-mode, .ui-clean-view, .recording-mode, .o
 }
 
 .oliv-pin-cat-chip {
-  padding: 4px 8px;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 5px 10px;
   border-radius: 999px;
-  border: 1px solid rgba(0, 229, 255, 0.36);
-  background: rgba(0, 229, 255, 0.12);
-  color: #d9f6ff;
-  font: 600 10px/1.2 var(--font-mono, ui-monospace, monospace);
+  border: 1.5px solid #00E5FF;
+  background: rgba(0, 229, 255, 0.22);
+  color: #f0fdff;
+  box-shadow: 0 0 10px rgba(0, 229, 255, 0.26);
+  font: 700 10.5px/1.2 var(--font-mono, ui-monospace, monospace);
+  letter-spacing: 0.02em;
   cursor: pointer;
+  transition: background 140ms ease, border-color 140ms ease, color 140ms ease, opacity 140ms ease, box-shadow 140ms ease;
+}
+
+.oliv-pin-cat-chip[data-active='true'] {
+  border-style: solid;
+  border-color: #00E5FF;
+  background: rgba(0, 229, 255, 0.24);
+  color: #f0fdff;
+  opacity: 1;
 }
 
 .oliv-pin-cat-chip[data-active='false'] {
-  opacity: 0.44;
-  border-color: rgba(148, 163, 184, 0.28);
-  background: rgba(15, 23, 42, 0.65);
-  color: #94a3b8;
+  opacity: 0.58;
+  border: 1.5px dashed rgba(148, 163, 184, 0.48);
+  background: rgba(15, 23, 42, 0.85);
+  color: #64748b;
+  box-shadow: none;
   text-decoration: line-through;
 }
 
@@ -614,6 +629,13 @@ body:is(.cockpit-mode, .scene-playback-mode, .ui-clean-view, .recording-mode, .o
   display: flex;
   flex-direction: column;
   gap: 6px;
+  transition: opacity 140ms ease, border-color 140ms ease;
+}
+
+.oliv-pin-row[data-category-hidden='true'] {
+  opacity: 0.45;
+  border-style: dashed;
+  border-color: rgba(148, 163, 184, 0.25);
 }
 
 .oliv-pin-row-top {
@@ -1014,7 +1036,6 @@ export function installMyLocationBeacon(
 
   const setAllPinsVisible = async (nextVisible) => {
     pinsVisible = Boolean(nextVisible);
-    await persistPinVisibilityPrefs();
     renderWaypointsToScene(cachedWaypoints);
     syncUi();
     renderPinsDrawerList();
@@ -1028,6 +1049,11 @@ export function installMyLocationBeacon(
       pinsVisible ? 'FIELD PINS SHOWN' : 'FIELD PINS HIDDEN',
       { durationMs: 2000, tone: pinsVisible ? 'gold' : 'cyan' },
     );
+    try {
+      await persistPinVisibilityPrefs();
+    } catch {
+      /* non-fatal preference persistence error */
+    }
     return pinsVisible;
   };
 
@@ -1036,11 +1062,15 @@ export function installMyLocationBeacon(
   const setCategoryVisible = async (category, nextVisible) => {
     const cleanCat = normalizePinCategory(category);
     categoryVisibility[cleanCat] = Boolean(nextVisible);
-    await persistPinVisibilityPrefs();
     renderWaypointsToScene(cachedWaypoints);
     syncUi();
     renderPinsDrawerList();
     notifyWaypointsChanged();
+    try {
+      await persistPinVisibilityPrefs();
+    } catch {
+      /* non-fatal preference persistence error */
+    }
     return categoryVisibility[cleanCat];
   };
 
@@ -1531,7 +1561,7 @@ export function installMyLocationBeacon(
         const active = pinsVisible && categoryVisibility[cat] !== false;
         chip.setAttribute('data-active', String(active));
         chip.setAttribute('aria-pressed', String(active));
-        chip.textContent = `${cat} (${catCounts[cat] || 0})`;
+        chip.textContent = `${active ? '●' : '○'} ${cat} (${catCounts[cat] || 0})${active ? '' : ' · OFF'}`;
         chip.addEventListener('click', (ev) => {
           ev.preventDefault();
           ev.stopPropagation();
@@ -1562,10 +1592,12 @@ export function installMyLocationBeacon(
 
     for (const wp of cachedWaypoints) {
       const cat = normalizePinCategory(wp.category);
+      const isRowHidden = !pinsVisible || categoryVisibility[cat] === false;
       const row = doc.createElement('div');
       row.className = 'oliv-pin-row';
       row.setAttribute('data-waypoint-id', wp.id);
       row.setAttribute('data-pin-category', cat);
+      row.setAttribute('data-category-hidden', String(isRowHidden));
 
       const top = doc.createElement('div');
       top.className = 'oliv-pin-row-top';
@@ -1575,7 +1607,7 @@ export function installMyLocationBeacon(
       nameEl.textContent = wp.label || 'Field Pin'; // i18n-ignore: O.L.I.V. Field Pin default label
       const catBadge = doc.createElement('span');
       catBadge.className = 'oliv-pin-cat-badge';
-      catBadge.textContent = cat;
+      catBadge.textContent = isRowHidden ? `${cat} · HIDDEN` : cat; // i18n-ignore: O.L.I.V. hidden pin category badge
       nameEl.appendChild(catBadge);
       const coordsEl = doc.createElement('div');
       coordsEl.className = 'oliv-pin-coords';

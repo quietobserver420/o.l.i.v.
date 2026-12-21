@@ -32,6 +32,7 @@ import {
   createCraftTracksMiddleware,
   createRollingObservationBuffer,
 } from './craftTracks.mjs';
+import { createDiagnosticsMiddleware } from './diagnosticsRoutes.mjs';
 import {
   createUpstashStaleFeedMiddleware,
   createUsgsEarthquakesMiddleware,
@@ -66,10 +67,10 @@ const OLIV_MANIFEST_JSON = `${JSON.stringify(OLIV_MANIFEST, null, 2)}\n`;
  * SATCAT + warm bridge, Upstash 72h stale-on-error keyless feed caching,
  * keyless Open Waters AIS vessels, OpenAQ viewport-priority + Upstash cache,
  * TomTom env sanitizer, Gemini HUD summary fallback, Stage 3.0 Chronos & Ophis
- * authenticated API + zero-touch Chat grounding, Stage 3.0.1 on-demand craft
- * takeoff/departure track backfill, service worker, runtime config, and
- * capability endpoints ahead of upstream provider defaults (while still
- * running AFTER `api-response-headers` and `host-check`).
+ * authenticated API + zero-touch Chat grounding, Stage 3.0.2 multi-source craft
+ * takeoff/departure track recovery, built-in diagnostics ping, service worker,
+ * runtime config, and capability endpoints ahead of upstream provider defaults
+ * (while still running AFTER `api-response-headers` and `host-check`).
  */
 export function olivServerPlugin(options = {}) {
   const env = options.env || (() => process.env);
@@ -79,8 +80,10 @@ export function olivServerPlugin(options = {}) {
     : {};
 
   const rollingFlightBuffer = createRollingObservationBuffer({
-    maxEntries: 256,
-    maxPointsPerCraft: 160,
+    maxEntries: 512,
+    maxPointsPerCraft: 360,
+    maxBytes: 4 * 1024 * 1024,
+    ttlMs: 90 * 60_000,
   });
 
   const vessels = createOpenWatersVesselsMiddleware({ env, ...fetchOpt });
@@ -90,7 +93,7 @@ export function olivServerPlugin(options = {}) {
     ...cacheOpt,
     onFlightStates(states, timeSec, source) {
       if (!Array.isArray(states)) return;
-      const limit = Math.min(states.length, 256);
+      const limit = Math.min(states.length, 512);
       for (let i = 0; i < limit; i += 1) {
         const row = states[i];
         if (!Array.isArray(row) || !row[0]) continue;
@@ -104,6 +107,7 @@ export function olivServerPlugin(options = {}) {
           lat,
           lon,
           altMeters: Number(row[7]) || 0,
+          onGround: Boolean(row[8]),
           heading: Number.isFinite(Number(row[10])) ? Number(row[10]) : null,
           speed: Number.isFinite(Number(row[9])) ? Number(row[9]) : null,
           source: source || 'adsb_rolling',
@@ -118,6 +122,7 @@ export function olivServerPlugin(options = {}) {
     getFlightRollingTrack: (icao24) => rollingFlightBuffer.get(icao24),
     getVesselRollingTrack: (mmsi) => vessels.getRollingTrack?.(mmsi) || [],
   });
+  const diagnostics = createDiagnosticsMiddleware({ env, ...fetchOpt });
   const celestrak = createCelestrakBridgeMiddleware({
     env,
     ...fetchOpt,
@@ -186,6 +191,7 @@ export function olivServerPlugin(options = {}) {
     server.middlewares.use(staleFeedCache);
     server.middlewares.use('/api/oliv/chronos', chronosRoutes);
     server.middlewares.use('/api/oliv/tracks', craftTracks);
+    server.middlewares.use('/api/oliv/diagnostics', diagnostics);
     server.middlewares.use('/api/oliv/capabilities', capabilities);
     server.middlewares.use('/api/oliv/runtime-config', runtimeConfig);
     server.middlewares.use('/api/oliv/celestrak-warm', celestrak.warmHandler);

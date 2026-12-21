@@ -137,10 +137,12 @@ export function showOlivHudToast(
   }
   toast.style.borderColor =
     tone === 'gold' ? 'rgba(212, 175, 55, 0.72)' : 'rgba(0, 229, 255, 0.48)';
+  toast.replaceChildren?.();
   toast.textContent = String(message);
   toast.setAttribute('data-tone', tone);
   toast.hidden = false;
   toast.style.opacity = '1';
+  doc.body.setAttribute?.('data-oliv-toast-active', 'true');
 
   const win = doc.defaultView || globalThis;
   const clearT =
@@ -158,6 +160,7 @@ export function showOlivHudToast(
   toast._olivHideTimer = setT(() => {
     toast.style.opacity = '0';
     toast.hidden = true;
+    doc.body?.removeAttribute?.('data-oliv-toast-active');
     toast._olivHideTimer = null;
   }, durationMs);
   return toast;

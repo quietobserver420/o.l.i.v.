@@ -25,6 +25,7 @@ import {
   OLIV_CLOUD_AUTH_VERIFIED,
   isAuthGateEnabled,
 } from './cloudAuthGate.mjs';
+import { inspectCloudRunEnvKeys } from './diagnosticsRoutes.mjs';
 import { classifyMsrfSixFilters } from './ophis/msrf631Hierarchy.mjs';
 import { evaluateVilleEProcess } from './ophis/onlineRiskLaws.mjs';
 import {
@@ -404,41 +405,27 @@ export function createChronosRoutesMiddleware({
           return sendJson(res, 405, { error: 'Method not allowed' });
         }
         const manifest = loadSealedManifest();
+        const envKeys = inspectCloudRunEnvKeys(currentEnv);
         return sendJson(res, 200, {
           ok: true,
-          stage: '3.0.1',
+          stage: '3.0.2',
           canonicalProductionEngineCount:
             manifest.canonicalProductionEngineCount,
           stateless: true,
           gevCacheDependency: false,
+          envKeys,
           providerKeysConfigured: {
             openSkyOAuth: Boolean(
-              sanitizeEnvSecret(currentEnv?.OPENSKY_CLIENT_ID) &&
-              sanitizeEnvSecret(currentEnv?.OPENSKY_CLIENT_SECRET),
+              envKeys.OPENSKY_CLIENT_ID && envKeys.OPENSKY_CLIENT_SECRET,
             ),
-            openWatersApiKey: Boolean(
-              sanitizeEnvSecret(currentEnv?.OPENWATERS_API_KEY),
-            ),
-            geminiApiKey: Boolean(
-              sanitizeEnvSecret(currentEnv?.GEMINI_API_KEY),
-            ),
-            firmsMapKey: Boolean(sanitizeEnvSecret(currentEnv?.FIRMS_MAP_KEY)),
+            openWatersApiKey: envKeys.OPENWATERS_API_KEY,
+            geminiApiKey: envKeys.GEMINI_API_KEY,
+            firmsMapKey: envKeys.FIRMS_MAP_KEY,
             upstashRedis: isUpstashConfigured(currentEnv),
-            cesiumIonToken: Boolean(
-              sanitizeEnvSecret(
-                currentEnv?.CESIUM_ION_TOKEN ||
-                  currentEnv?.VITE_CESIUM_ION_TOKEN,
-              ),
-            ),
-            tomtomApiKey: Boolean(
-              sanitizeEnvSecret(currentEnv?.TOMTOM_API_KEY),
-            ),
-            mapillaryClientToken: Boolean(
-              sanitizeEnvSecret(currentEnv?.MAPILLARY_CLIENT_TOKEN),
-            ),
-            openAqApiKey: Boolean(
-              sanitizeEnvSecret(currentEnv?.OPENAQ_API_KEY),
-            ),
+            cesiumIonToken: envKeys.CESIUM_ION_TOKEN,
+            tomtomApiKey: envKeys.TOMTOM_API_KEY,
+            mapillaryClientToken: envKeys.MAPILLARY_CLIENT_TOKEN,
+            openAqApiKey: envKeys.OPENAQ_API_KEY,
           },
         });
       }

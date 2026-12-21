@@ -139,6 +139,8 @@ export const X_DATE_WINDOW_BOUNDS = Object.freeze({
 export const DORMANT_HYPOTHESIS_VAULT = Object.freeze([
   {
     id: 'NECRO_01_DAILY_MLB_BETTING',
+    dhvCode: 'DHV-01',
+    title: 'DHV-01 · Daily MLB Standalone Moneyline',
     domain: 'SPORTS_MLB',
     status: 'DORMANT_STANDALONE · AWAITING_COFACTORS',
     legacyStatus: 'PERMANENTLY_LOCKED_NECROPOLIS',
@@ -152,6 +154,8 @@ export const DORMANT_HYPOTHESIS_VAULT = Object.freeze([
   },
   {
     id: 'NECRO_02_RULE_54_2_3_XDATE_CAP',
+    dhvCode: 'DHV-02',
+    title: 'DHV-02 · Rule 54 (2–3 X-Date Cap)',
     domain: 'OPHIS_PROTOCOL',
     status: 'DORMANT_STANDALONE · AWAITING_COFACTORS',
     legacyStatus: 'FALSIFIED_PERMANENTLY_BLOCKED',
@@ -165,6 +169,8 @@ export const DORMANT_HYPOTHESIS_VAULT = Object.freeze([
   },
   {
     id: 'NECRO_03_LANDSCHEIDT_SSB_JERK',
+    dhvCode: 'DHV-03',
+    title: 'DHV-03 · Landscheidt SSB Jerk',
     domain: 'SPACE_WEATHER',
     status: 'DORMANT_STANDALONE · AWAITING_COFACTORS',
     legacyStatus: 'FALSIFIED_PERMANENTLY_BLOCKED',
@@ -178,6 +184,8 @@ export const DORMANT_HYPOTHESIS_VAULT = Object.freeze([
   },
   {
     id: 'NECRO_04_NELSON_PLANETARY_ASPECTS',
+    dhvCode: 'DHV-04',
+    title: 'DHV-04 · Nelson 8-Planet Aspects',
     domain: 'SPACE_WEATHER',
     status: 'DORMANT_STANDALONE · AWAITING_COFACTORS',
     legacyStatus: 'FALSIFIED_PERMANENTLY_BLOCKED',
@@ -191,6 +199,8 @@ export const DORMANT_HYPOTHESIS_VAULT = Object.freeze([
   },
   {
     id: 'NECRO_05_LOCAL_FAULT_DAY_COUNT',
+    dhvCode: 'DHV-05',
+    title: 'DHV-05 · Local-Fault Day-Count Overlay',
     domain: 'SEISMIC_PHYSICS',
     status: 'DORMANT_STANDALONE · AWAITING_COFACTORS',
     legacyStatus: 'FALSIFIED_PERMANENTLY_BLOCKED',
@@ -204,6 +214,8 @@ export const DORMANT_HYPOTHESIS_VAULT = Object.freeze([
   },
   {
     id: 'NECRO_06_STORM_TO_QUAKE_COUPLING',
+    dhvCode: 'DHV-06',
+    title: 'DHV-06 · Storm-to-Quake Direct Coupling',
     domain: 'GEOPHYSICS',
     status: 'DORMANT_STANDALONE · AWAITING_COFACTORS',
     legacyStatus: 'FALSIFIED_PERMANENTLY_BLOCKED',
@@ -217,6 +229,8 @@ export const DORMANT_HYPOTHESIS_VAULT = Object.freeze([
   },
   {
     id: 'NECRO_07_GANN_BENNER_ZIGZAG_SNIPING',
+    dhvCode: 'DHV-07',
+    title: 'DHV-07 · Gann / Benner / ZigZag Date-Sniping',
     domain: 'MACRO_MARKETS',
     status: 'DORMANT_STANDALONE · AWAITING_COFACTORS',
     legacyStatus: 'FALSIFIED_PERMANENTLY_BLOCKED',
@@ -230,6 +244,8 @@ export const DORMANT_HYPOTHESIS_VAULT = Object.freeze([
   },
   {
     id: 'NECRO_08_GFZ_BARTELS_HYDROGEN_PIGGYBACK',
+    dhvCode: 'DHV-08',
+    title: 'DHV-08 · Bartels 105° Hydrogen Piggyback',
     domain: 'SPACE_WEATHER',
     status: 'SUBSUMED_BY_BARTELS_27D',
     legacyStatus: 'PIGGYBACK_SUBSUMED_BY_BARTELS',
@@ -243,6 +259,8 @@ export const DORMANT_HYPOTHESIS_VAULT = Object.freeze([
   },
   {
     id: 'NECRO_09_CORRUPTED_OVERROUND_ROWS',
+    dhvCode: 'DHV-09',
+    title: 'DHV-09 · Corrupted Overround Data Guard',
     domain: 'SPORTS_DATA_HYGIENE',
     status: 'DATA_GUARD_ACTIVE',
     legacyStatus: 'SUPERSEDED_BY_OVERROUND_GUARD',

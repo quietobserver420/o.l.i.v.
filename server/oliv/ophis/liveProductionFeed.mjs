@@ -395,6 +395,15 @@ export function evaluateStatelessSeismicAlerts({
     const hazardScore =
       0.55 * zEtas + 0.3 * zBurst + 0.45 * bStress + tidalBoost;
 
+    const riGain =
+      tier === 'CRITICAL_LAIC'
+        ? 4.78
+        : tier === 'WARNING'
+          ? 4.14
+          : tier === 'WATCH'
+            ? 1.66
+            : 1.0;
+
     if (tier !== 'NOMINAL' || includeAllCells) {
       const bShortRounded = Number.isFinite(bShort)
         ? Math.round(bShort * 1000) / 1000
@@ -411,6 +420,7 @@ export function evaluateStatelessSeismicAlerts({
         lat,
         lon,
         tier,
+        riGain,
         discBoxCount,
         hazardScore: Math.round(hazardScore * 10000) / 10000,
         etasIntensity: etasIntensityRounded,

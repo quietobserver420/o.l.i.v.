@@ -24,6 +24,7 @@ import {
 } from './brandMotion.js';
 import { installChronosStudio } from './chronosStudio.js';
 import { installCraftTrails } from './craftTrails.mjs';
+import { installDiagnosticsModal } from './diagnosticsModal.mjs';
 import { createOlivNode } from './domKit.mjs';
 import {
   HIBERNATE_DELAY_MS,
@@ -42,6 +43,7 @@ export {
   HIBERNATE_DELAY_MS,
   installChronosStudio,
   installCraftTrails,
+  installDiagnosticsModal,
   installHibernateGuard,
   installMyLocationBeacon,
   installOlivBrandMotion,
@@ -1552,6 +1554,22 @@ export function installCrestQuickMenu(
       chronosBadge,
     );
 
+    const diagBadge = doc.createElement('span');
+    diagBadge.id = 'oliv-menu-diagnostics-badge';
+    diagBadge.className = 'oliv-menu-badge';
+    diagBadge.setAttribute('data-active', 'true');
+    diagBadge.textContent = '12 KEYS'; // i18n-ignore: O.L.I.V. Diagnostics badge
+    // i18n-ignore: O.L.I.V. Provider & Feed Diagnostics launcher
+    addItem(
+      'oliv-menu-diagnostics',
+      'Provider & Feed Diagnostics',
+      async () => {
+        close();
+        await targetWindow.olivDiagnostics?.open?.();
+      },
+      diagBadge,
+    );
+
     const pinsBadge = doc.createElement('span');
     pinsBadge.id = 'oliv-menu-pins-badge';
     pinsBadge.className = 'oliv-menu-badge';
@@ -1861,6 +1879,7 @@ export function bootOliv(targetWindow = globalThis) {
     hibernateGuard,
   });
   const craftTrails = installCraftTrails(targetWindow);
+  const diagnosticsModal = installDiagnosticsModal(targetWindow);
   const chronosStudio = installChronosStudio(targetWindow, { vault });
   const crestQuickMenu = installCrestQuickMenu(targetWindow, {
     vault,
@@ -1913,12 +1932,14 @@ export function bootOliv(targetWindow = globalThis) {
     hibernateGuard,
     myLocation,
     craftTrails,
+    diagnosticsModal,
     chronosStudio,
     crestQuickMenu,
     disconnect() {
       observer?.disconnect();
       crestQuickMenu?.disconnect();
       chronosStudio?.disconnect();
+      diagnosticsModal?.disconnect();
       craftTrails?.disconnect();
       myLocation?.disconnect();
       watchdog?.disconnect();
