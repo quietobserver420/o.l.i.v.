@@ -93,9 +93,108 @@ export function isVoiceHibernateBypassActive(doc) {
   return false;
 }
 
+const TOP_LEFT_STACK_ID = 'oliv-hud-toast-stack';
+const TOP_LEFT_BANNER_IDS = Object.freeze([
+  'toast',
+  'global-loading-status',
+  'traffic-sync-chip',
+  'cctv-sync-chip',
+]);
+
+function isVisibleTopLeftBanner(node, win) {
+  if (!node || node.hidden) return false;
+  const cs = win?.getComputedStyle?.(node);
+  if (cs && cs.display === 'none') return false;
+  if (node.id === 'toast') {
+    if (node.style?.display === 'none') return false;
+    const isMarkedVisible = Boolean(
+      node.classList?.contains?.('visible') || node.style?.opacity === '1',
+    );
+    // Treat `.visible` as active immediately even during `#toast`'s 300ms CSS
+    // `opacity` + `visibility` transition so GPS/status toasts never overlap it.
+    if (!isMarkedVisible) {
+      if (cs && (cs.visibility === 'hidden' || Number(cs.opacity) <= 0.05)) {
+        return false;
+      }
+      if (!cs) return false;
+    }
+  } else if (cs && (cs.visibility === 'hidden' || Number(cs.opacity) <= 0.05)) {
+    return false;
+  }
+  const rect = node.getBoundingClientRect?.();
+  if (!rect || !(rect.width > 0 && rect.height > 0)) return false;
+  const vw = Number(win?.innerWidth) || 1024;
+  // Only offset below banners actually occupying the top-left zone (not bottom toasts)
+  return (
+    rect.top >= 0 && rect.top < 260 && rect.left < Math.max(300, vw * 0.65)
+  );
+}
+
 /**
- * Show a brief, non-blocking O.L.I.V. HUD status toast (shared across Step 1E
- * modules for hibernate resume, GPS coarse fixes, and local vault pins).
+ * Recompute top offset of `#oliv-hud-toast-stack` so O.L.I.V. status/GPS
+ * toasts stack cleanly in a vertical flex column below any active stock
+ * `#toast` (`Undo` / District View) or top-left loading banner (zero overlap).
+ */
+export function syncOlivToastStackOffset(doc) {
+  if (!doc?.body) return 0;
+  const stack = doc.getElementById?.(TOP_LEFT_STACK_ID);
+  if (!stack) return 0;
+  const win = doc.defaultView || globalThis;
+  const isMobile =
+    doc.body.classList?.contains?.('oliv-mobile') ||
+    (Number(win?.innerWidth) > 0 && Number(win.innerWidth) < 768);
+  const baseTop = isMobile ? 104 : 72;
+  let clearTop = baseTop;
+  let hasActiveBanner = false;
+
+  for (const id of TOP_LEFT_BANNER_IDS) {
+    const el = doc.getElementById?.(id);
+    if (!isVisibleTopLeftBanner(el, win)) continue;
+    const rect = el.getBoundingClientRect?.();
+    if (rect && Number.isFinite(rect.bottom)) {
+      hasActiveBanner = true;
+      const needed = Math.ceil(rect.bottom) + 8;
+      if (needed > clearTop) clearTop = needed;
+    }
+  }
+
+  stack.style.top = hasActiveBanner
+    ? `${clearTop}px`
+    : isMobile
+      ? `calc(env(safe-area-inset-top, 0px) + ${baseTop}px)`
+      : `max(${baseTop}px, calc(env(safe-area-inset-top, 0px) + ${baseTop}px))`;
+  stack.setAttribute?.('data-clear-top', String(clearTop));
+  return clearTop;
+}
+
+function attachTopLeftBannerObserver(doc) {
+  const win = doc?.defaultView || globalThis;
+  const Observer = win?.MutationObserver || globalThis.MutationObserver;
+  if (!doc?.body || typeof Observer !== 'function' || doc._olivToastStackObs) {
+    return;
+  }
+  const obs = new Observer(() => {
+    syncOlivToastStackOffset(doc);
+  });
+  for (const id of TOP_LEFT_BANNER_IDS) {
+    const node = doc.getElementById?.(id);
+    if (node) {
+      try {
+        obs.observe(node, {
+          attributes: true,
+          attributeFilter: ['class', 'style', 'hidden'],
+        });
+      } catch {
+        /* mock DOM may omit observe */
+      }
+    }
+  }
+  doc._olivToastStackObs = obs;
+}
+
+/**
+ * Show a brief, non-blocking O.L.I.V. HUD status toast inside a top-left
+ * vertical flex stack clear of any active stock `Undo` / District View banner.
  */
 export function showOlivHudToast(
   doc,
@@ -103,6 +202,25 @@ export function showOlivHudToast(
   { durationMs = 3200, tone = 'cyan' } = {},
 ) {
   if (!doc?.body || !message) return null;
+  let stack = doc.getElementById?.(TOP_LEFT_STACK_ID);
+  if (!stack) {
+    stack = doc.createElement('div');
+    stack.id = TOP_LEFT_STACK_ID;
+    Object.assign(stack.style, {
+      position: 'fixed',
+      left: '12px',
+      top: 'max(72px, calc(env(safe-area-inset-top, 0px) + 72px))',
+      zIndex: '1400',
+      display: 'flex',
+      flexDirection: 'column',
+      alignItems: 'flex-start',
+      gap: '6px',
+      maxWidth: 'min(calc(100vw - 88px), 440px)',
+      pointerEvents: 'none',
+      boxSizing: 'border-box',
+    });
+    doc.body.appendChild(stack);
+  }
   let toast = doc.getElementById?.('oliv-hud-toast');
   if (!toast) {
     toast = doc.createElement('div');
@@ -111,14 +229,10 @@ export function showOlivHudToast(
     toast.setAttribute('aria-live', 'polite');
     toast.setAttribute('aria-atomic', 'true');
     Object.assign(toast.style, {
-      position: 'fixed',
-      left: '50%',
-      top: 'max(66px, calc(env(safe-area-inset-top, 0px) + 60px))',
-      transform: 'translateX(-50%)',
-      zIndex: '1400',
-      maxWidth: 'min(92vw, 440px)',
-      padding: '8px 14px',
-      borderRadius: '999px',
+      position: 'relative',
+      maxWidth: '100%',
+      padding: '8px 13px',
+      borderRadius: '14px',
       background: 'rgba(8, 12, 20, 0.94)',
       border: '1px solid rgba(0, 229, 255, 0.48)',
       boxShadow: '0 10px 28px rgba(0, 0, 0, 0.55)',
@@ -126,23 +240,35 @@ export function showOlivHudToast(
       fontFamily: "ui-monospace, 'JetBrains Mono', monospace",
       fontSize: '11px',
       fontWeight: '600',
-      letterSpacing: '0.09em',
-      textAlign: 'center',
+      letterSpacing: '0.07em',
+      lineHeight: '1.3',
+      textAlign: 'left',
+      whiteSpace: 'normal',
+      overflowWrap: 'anywhere',
       pointerEvents: 'none',
       backdropFilter: 'blur(12px)',
-      transition: 'opacity 220ms ease',
+      transition: 'opacity 220ms ease, top 160ms ease',
       opacity: '0',
+      boxSizing: 'border-box',
     });
-    doc.body.appendChild(toast);
+    stack.appendChild(toast);
+  } else if (
+    toast.parentElement !== stack &&
+    typeof stack.appendChild === 'function'
+  ) {
+    stack.appendChild(toast);
   }
+  attachTopLeftBannerObserver(doc);
   toast.style.borderColor =
     tone === 'gold' ? 'rgba(212, 175, 55, 0.72)' : 'rgba(0, 229, 255, 0.48)';
   toast.replaceChildren?.();
   toast.textContent = String(message);
   toast.setAttribute('data-tone', tone);
+  toast.setAttribute('data-duration-ms', String(durationMs));
   toast.hidden = false;
   toast.style.opacity = '1';
   doc.body.setAttribute?.('data-oliv-toast-active', 'true');
+  syncOlivToastStackOffset(doc);
 
   const win = doc.defaultView || globalThis;
   const clearT =

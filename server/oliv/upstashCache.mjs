@@ -336,3 +336,106 @@ export function createUpstashRateLimiter({
     },
   };
 }
+
+export const OLIV_FTRACK_KEY_PREFIX = 'oliv:ftrack:';
+export const OLIV_VTRACK_KEY_PREFIX = 'oliv:vtrack:';
+const MAX_TRACK_VALUE_BYTES = 32 * 1024;
+const MAX_PIPELINE_COMMANDS = 40;
+
+/**
+ * Create an optional Upstash Redis REST track store for regional aircraft
+ * (`oliv:ftrack:<icao24>`, 3h TTL) and vessel (`oliv:vtrack:<mmsi>`, 12h TTL)
+ * breadcrumb ring buffers, using Upstash `/pipeline` batching to stay well
+ * within free-tier command limits.
+ */
+export function createUpstashTrackStore({
+  env = () => process.env,
+  fetchImpl = (...args) => globalThis.fetch(...args),
+  timeoutMs = DEFAULT_TIMEOUT_MS,
+} = {}) {
+  const formatTrackKey = (kind, id) => {
+    const clean = String(id || '')
+      .trim()
+      .toLowerCase()
+      .replace(/[^a-z0-9_-]/g, '');
+    if (!clean) return '';
+    return kind === 'vessel'
+      ? `${OLIV_VTRACK_KEY_PREFIX}${clean}`
+      : `${OLIV_FTRACK_KEY_PREFIX}${clean}`;
+  };
+
+  return {
+    isEnabled() {
+      return resolveUpstashCredentials(env) !== null;
+    },
+
+    formatTrackKey,
+
+    async getTrack(kind, id) {
+      const creds = resolveUpstashCredentials(env);
+      const fullKey = formatTrackKey(kind, id);
+      if (!creds || !fullKey) return null;
+      try {
+        const response = await fetchImpl(
+          `${creds.url}/get/${encodeURIComponent(fullKey)}`,
+          {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${creds.token}`,
+              Accept: 'application/json',
+            },
+            signal: AbortSignal.timeout(timeoutMs),
+          },
+        );
+        if (!response?.ok) return null;
+        const payload = await response.json();
+        const raw = payload?.result;
+        if (typeof raw !== 'string' || !raw) return null;
+        return JSON.parse(raw);
+      } catch {
+        return null;
+      }
+    },
+
+    async batchSetTracks(entries = []) {
+      const creds = resolveUpstashCredentials(env);
+      if (!creds || !Array.isArray(entries) || entries.length === 0) {
+        return false;
+      }
+      const commands = [];
+      for (const entry of entries) {
+        if (commands.length >= MAX_PIPELINE_COMMANDS) break;
+        const fullKey = formatTrackKey(entry?.kind, entry?.id);
+        if (!fullKey || !entry?.value) continue;
+        const serialized = JSON.stringify(entry.value);
+        if (Buffer.byteLength(serialized, 'utf8') > MAX_TRACK_VALUE_BYTES) {
+          continue;
+        }
+        const defaultTtl = entry?.kind === 'vessel' ? 12 * 3600 : 3 * 3600;
+        const ttl = Math.max(
+          60,
+          Math.min(
+            24 * 3600,
+            Math.round(Number(entry.ttlSeconds) || defaultTtl),
+          ),
+        );
+        commands.push(['SET', fullKey, serialized, 'EX', String(ttl)]);
+      }
+      if (commands.length === 0) return false;
+      try {
+        const response = await fetchImpl(`${creds.url}/pipeline`, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${creds.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(commands),
+          signal: AbortSignal.timeout(Math.max(timeoutMs, 2500)),
+        });
+        return Boolean(response?.ok);
+      } catch {
+        return false;
+      }
+    },
+  };
+}

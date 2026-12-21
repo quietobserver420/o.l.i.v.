@@ -464,12 +464,18 @@ const STUDIO_CSS = `
   overflow-wrap: break-word;
   hyphens: none;
 }
-/* Compact 9-row responsive Multi-Engine Diagnostic Leaderboard table */
+/* Full-height 9-row responsive Multi-Engine Diagnostic Leaderboard table */
 #${ROOT_ID} .ocs-lb-table-wrap {
+  display: block;
+  flex: 0 0 auto;
+  flex-shrink: 0;
   width: 100%;
   max-width: 100%;
+  height: auto;
+  max-height: none;
+  overflow-y: visible;
   overflow-x: auto;
-  border: 1px solid rgba(0, 229, 255, 0.2);
+  border: 1px solid rgba(0, 229, 255, 0.22);
   border-radius: 8px;
   background: #060b14;
 }
@@ -477,22 +483,26 @@ const STUDIO_CSS = `
   width: 100%;
   border-collapse: collapse;
   table-layout: fixed;
-  font: 600 10.5px/1.3 var(--font-mono, ui-monospace, monospace);
+  font: 600 12px/1.35 var(--font-mono, ui-monospace, monospace);
   color: #cbd5e1;
 }
 #${ROOT_ID} .ocs-lb-table th {
   text-align: left;
-  padding: 6px 5px;
-  border-bottom: 1px solid rgba(0, 229, 255, 0.22);
+  padding: 8px 6px;
+  height: 34px;
+  vertical-align: middle;
+  border-bottom: 1px solid rgba(0, 229, 255, 0.24);
   color: #d4af37;
-  font-size: 9.5px;
-  letter-spacing: 0.05em;
+  font-size: 11px;
+  letter-spacing: 0.04em;
   text-transform: uppercase;
   background: #08101e;
 }
 #${ROOT_ID} .ocs-lb-table td {
-  padding: 5px 5px;
-  border-bottom: 1px solid rgba(148, 163, 184, 0.12);
+  padding: 7px 6px;
+  height: 34px;
+  vertical-align: middle;
+  border-bottom: 1px solid rgba(148, 163, 184, 0.14);
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
@@ -678,6 +688,16 @@ const STUDIO_CSS = `
     max-height: min(56dvh, 380px);
   }
 }
+#${ROOT_ID} .ocs-card > .ocs-field {
+  flex: 0 0 auto;
+  width: 100%;
+}
+#${ROOT_ID} .ocs-card > .ocs-lb-table-wrap,
+#${ROOT_ID} .ocs-card > .ocs-list,
+#${ROOT_ID} .ocs-card > .ocs-item {
+  flex: 0 0 auto;
+  flex-shrink: 0;
+}
 @media (max-width: 540px) {
   #${ROOT_ID} .ocs-header {
     padding: 10px 12px;
@@ -696,8 +716,13 @@ const STUDIO_CSS = `
   #${ROOT_ID} .ocs-grid {
     grid-template-columns: 1fr;
   }
-  #${ROOT_ID} .ocs-field {
+  #${ROOT_ID} .ocs-row > .ocs-field {
     flex: 1 1 100%;
+    width: 100%;
+    min-width: 0;
+  }
+  #${ROOT_ID} .ocs-card > .ocs-field {
+    flex: 0 0 auto;
     width: 100%;
     min-width: 0;
   }
@@ -705,12 +730,25 @@ const STUDIO_CSS = `
     width: 100% !important;
     flex: 1 1 100%;
   }
-  #${ROOT_ID} .ocs-lb-table {
-    font-size: 9.5px;
+  #${ROOT_ID} .ocs-lb-table-wrap {
+    flex: 0 0 auto;
+    flex-shrink: 0;
+    height: auto;
+    max-height: none;
+    overflow-y: visible;
+    overflow-x: auto;
   }
-  #${ROOT_ID} .ocs-lb-table th,
+  #${ROOT_ID} .ocs-lb-table {
+    font-size: 12px;
+  }
+  #${ROOT_ID} .ocs-lb-table th {
+    padding: 7px 4px;
+    height: 34px;
+    font-size: 10.5px;
+  }
   #${ROOT_ID} .ocs-lb-table td {
-    padding: 5px 3px;
+    padding: 7px 4px;
+    height: 34px;
   }
 }
 `;
@@ -732,6 +770,51 @@ function sigmoidFn(x) {
   }
   const z = Math.exp(x);
   return z / (1 + z);
+}
+
+/**
+ * Identify ungraded accidental `QUIET` / `0.00` ENG_08 baseline-check entries
+ * that may be cleaned up cleanly even after `targetWindowStart` passes.
+ */
+export function isQuietBaselineEntry(rec) {
+  if (!rec || typeof rec !== 'object') return false;
+  const eng = String(rec.engineId || '').toUpperCase();
+  if (!eng.startsWith('ENG_08')) return false;
+  const label = String(rec.targetLabel || rec.title || '');
+  const signalClass = String(rec.signalClass || '').toUpperCase();
+  const rawScore =
+    rec.telemetrySnapshot?.ophisScore ??
+    rec.telemetrySnapshot?.bartelsScore ??
+    rec.bartelsScore ??
+    rec.predictedValue;
+  const hasNumericScore =
+    rawScore !== null &&
+    rawScore !== undefined &&
+    rawScore !== '' &&
+    Number.isFinite(Number(rawScore));
+  const zeroScore = hasNumericScore && Number(rawScore) <= 0.0001;
+  const labelHasQuiet = signalClass === 'QUIET' || /\bQUIET\b/i.test(label);
+  const labelHasZero =
+    /(?:Bartels\s*0(?:\.0+)?|\(0(?:\.0+)?\)|score\s*0(?:\.0+)?)/i.test(label);
+  return (
+    labelHasQuiet || (zeroScore && (labelHasZero || !/\bALERT\b/i.test(label)))
+  );
+}
+
+/**
+ * Strict forward-ledger void rule:
+ *  - Real active forecasts are strictly locked once `targetWindowStart` passes
+ *    (`status === "PENDING" && nowMs < Date.parse(targetWindowStart)`).
+ *  - Ungraded (`PENDING`) ENG_08 `QUIET` / `0.00` baseline-check test entries
+ *    remain voidable cleanly even after `targetWindowStart` passes.
+ */
+export function canVoidForecastRecord(rec, nowMs = Date.now()) {
+  if (!rec) return false;
+  const status = String(rec.outcome ?? rec.status ?? 'PENDING').toUpperCase();
+  if (status !== 'PENDING') return false;
+  if (isQuietBaselineEntry(rec)) return true;
+  const startMs = Date.parse(rec.targetWindowStart);
+  return Number.isFinite(startMs) && nowMs < startMs;
 }
 
 /**
@@ -2787,17 +2870,13 @@ export function installChronosStudio(
     return rec;
   };
 
-  const canVoidForecast = (rec, nowMs = Date.now()) => {
-    if (!rec) return false;
-    const status = String(rec.outcome || 'PENDING').toUpperCase();
-    if (status !== 'PENDING') return false;
-    const startMs = Date.parse(rec.targetWindowStart);
-    return Number.isFinite(startMs) && nowMs < startMs;
-  };
+  const canVoidForecast = (rec, nowMs = Date.now()) =>
+    canVoidForecastRecord(rec, nowMs);
 
   const voidForecast = async (recordId, nowMs = Date.now()) => {
     const rec = scriptoriumRecords.find((r) => r.id === recordId);
     if (!rec || !canVoidForecast(rec, nowMs)) return null;
+    const wasQuietBaseline = isQuietBaselineEntry(rec);
     rec.outcome = 'VOID';
     rec.voidedAt = new Date(nowMs).toISOString();
     const snap = normalizeTelemetrySnapshot(rec);
@@ -2805,10 +2884,16 @@ export function installChronosStudio(
     rec.telemetrySnapshot = snap;
     await persistScriptorium();
     refs.renderScriptorium?.();
-    showOlivHudToast(doc, 'PENDING FORECAST VOIDED BEFORE WINDOW START', {
-      durationMs: 2400,
-      tone: 'cyan',
-    });
+    showOlivHudToast(
+      doc,
+      wasQuietBaseline
+        ? 'QUIET (0.00) BASELINE CHECK VOIDED'
+        : 'PENDING FORECAST VOIDED BEFORE WINDOW START',
+      {
+        durationMs: 2400,
+        tone: 'cyan',
+      },
+    );
     return rec;
   };
 
@@ -3487,6 +3572,21 @@ export function installChronosStudio(
       void open('radar');
     });
 
+    const hideOverlayBtn = el(doc, 'button', {
+      id: 'oliv-dossier-hide-overlay',
+      type: 'button',
+      className: 'ocs-btn ocs-btn-danger',
+      textContent: 'Hide 3D Overlay',
+    });
+    hideOverlayBtn.addEventListener('click', () => {
+      getRenderBridge()?.clearChronosOverlays?.();
+      closeStressDossier();
+      showOlivHudToast(doc, 'CSEP-532 3D OVERLAY HIDDEN', {
+        durationMs: 2400,
+        tone: 'cyan',
+      });
+    });
+
     let pillsNode = null;
     if (regionCells.length >= 2) {
       const pillsWrap = el(doc, 'div', {
@@ -3577,6 +3677,7 @@ export function installChronosStudio(
         zoomBtn,
         lockBtn,
         openTab3Btn,
+        hideOverlayBtn,
       ]),
     );
     card.hidden = false;

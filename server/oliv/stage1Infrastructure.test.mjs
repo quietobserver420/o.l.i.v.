@@ -657,7 +657,7 @@ test('Open Waters AIS adapter serves keyless Live Vessels GeoJSON snapshots, opt
   assert.equal(JSON.parse(coldRes.body).rows[0].mmsi, '503999000');
 });
 
-test('Step 1C LIVE FLIGHTS: Cloud Run OpenSky 2000ms timeout + 30-min breaker, >=1,000km multi-hub Oceania/global mesh, dedup, 15s Upstash cache, and nominal status', async () => {
+test('Step 1C LIVE FLIGHTS: Cloud Run OpenSky 1800ms timeout + 15-min shared breaker, >=1,000km multi-hub Oceania/global mesh, dedup, 15s Upstash cache, and nominal status', async () => {
   const { layerFeedState } = await import('../../src/data/feedState.js');
   const {
     OPENSKY_CONNECT_TIMEOUT_MS,
@@ -668,8 +668,8 @@ test('Step 1C LIVE FLIGHTS: Cloud Run OpenSky 2000ms timeout + 30-min breaker, >
     selectAdsbMeshHubs,
   } = await import('./resilientProxies.mjs');
 
-  assert.equal(OPENSKY_CONNECT_TIMEOUT_MS, 2000);
-  assert.equal(OPENSKY_DATACENTER_COOLDOWN_MS, 30 * 60_000);
+  assert.equal(OPENSKY_CONNECT_TIMEOUT_MS, 1800);
+  assert.equal(OPENSKY_DATACENTER_COOLDOWN_MS, 15 * 60_000);
   assert.equal(REGIONAL_MESH_CACHE_MS, 15_000);
   assert.equal(WIDE_AREA_MAX_CELLS, 6);
 

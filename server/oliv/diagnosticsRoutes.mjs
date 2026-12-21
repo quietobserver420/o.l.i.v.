@@ -48,16 +48,41 @@ export const CLOUDRUN_DIAGNOSTIC_KEYS = Object.freeze([
 
 const DIAG_USER_AGENT =
   'OLIV-Omni/3.3 (+https://oliv-omni-950765575257.australia-southeast1.run.app)';
-const ADSB_FI_TRACE_PROBE_URL =
-  'https://globe.adsb.fi/data/traces/00/trace_recent_7c0000.json';
-const OPENSKY_OAUTH_TOKEN_URL =
-  'https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token';
-const OPENSKY_OIDC_DISCOVERY_URL =
-  'https://auth.opensky-network.org/auth/realms/opensky-network/.well-known/openid-configuration';
+export const ADSB_FI_LIVE_PROBE_URL =
+  'https://opendata.adsb.fi/api/v2/lat/-34.93/lon/138.60/dist/50';
+export const ADSB_LOL_ROUTESET_PROBE_URL = 'https://api.adsb.lol/v2/routeset';
+export const ADSBDB_PROBE_URL = 'https://api.adsbdb.com/v0/callsign/QFA1';
+export const OPENWATERS_VALID_PROBE_URL = `${OPENWATERS_VESSELS_URL}?bbox=-36,137,-34,139&max_age_moving=30m`;
+const TOMTOM_LEGACY_PROBE_TILE = '12/3626/2478';
 const USGS_CSEP_PROBE_URL =
   'https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&limit=1';
 const NOAA_SCALES_PROBE_URL =
   'https://services.swpc.noaa.gov/products/noaa-scales.json';
+
+/**
+ * Honest HTTP status classification for live feed diagnostics:
+ *  - Only HTTP `2xx` (`200..299`) is marked `reachable: true` / `badge: 'OK'`.
+ *  - `403` is marked `reachable: false` / `badge: 'WAF_BLOCKED'`.
+ *  - `429` is marked `reachable: false` / `badge: 'RATE_LIMITED'`.
+ *  - Any other `>= 400` (`400`, `404`, `5xx`) is marked `reachable: false` /
+ *    `badge: 'ERROR'` (NEVER green `OK · 403` or `OK · 400`).
+ */
+export function classifyDiagnosticHttpStatus(status) {
+  const code = Number(status);
+  if (Number.isFinite(code) && code >= 200 && code < 300) {
+    return { reachable: true, badge: 'OK', severity: 'ok' };
+  }
+  if (code === 403) {
+    return { reachable: false, badge: 'WAF_BLOCKED', severity: 'blocked' };
+  }
+  if (code === 429) {
+    return { reachable: false, badge: 'RATE_LIMITED', severity: 'warn' };
+  }
+  if (Number.isFinite(code) && code >= 400) {
+    return { reachable: false, badge: 'ERROR', severity: 'error' };
+  }
+  return { reachable: false, badge: 'ERROR', severity: 'error' };
+}
 
 /**
  * Inspect all 12 Cloud Run environment keys and return strictly boolean
@@ -102,33 +127,71 @@ async function timedProbe(id, label, fn) {
   try {
     const out = await fn();
     const latencyMs = Math.max(0, Math.round(performance.now() - t0));
+    const status =
+      out?.status !== null &&
+      out?.status !== undefined &&
+      Number.isFinite(Number(out.status))
+        ? Number(out.status)
+        : null;
+    // Defense-in-depth: never permit status >= 400 to report reachable: true or OK
+    const classified =
+      status !== null
+        ? classifyDiagnosticHttpStatus(status)
+        : {
+            reachable: Boolean(out?.reachable),
+            badge: out?.badge || (out?.reachable ? 'OK' : 'ERROR'),
+            severity: out?.severity || (out?.reachable ? 'ok' : 'error'),
+          };
+    const reachable =
+      status !== null ? classified.reachable : Boolean(out?.reachable);
+    const badge =
+      out?.detail === 'MISSING_ENV'
+        ? 'MISSING_ENV'
+        : status !== null
+          ? classified.badge
+          : String(out?.badge || (reachable ? 'OK' : 'ERROR'));
+    const severity =
+      out?.detail === 'MISSING_ENV'
+        ? 'missing'
+        : status !== null
+          ? classified.severity
+          : String(out?.severity || (reachable ? 'ok' : 'error'));
     return {
       id,
       label,
-      reachable: Boolean(out?.reachable),
-      status: Number.isFinite(Number(out?.status)) ? Number(out.status) : null,
+      reachable,
+      status,
+      badge,
+      severity,
       latencyMs,
-      detail: String(out?.detail || (out?.reachable ? 'OK' : 'UNREACHABLE')),
+      detail: String(out?.detail || (reachable ? 'OK' : badge)),
     };
   } catch (err) {
     const latencyMs = Math.max(0, Math.round(performance.now() - t0));
-    const reason =
-      err?.name === 'TimeoutError' || err?.name === 'AbortError'
-        ? 'TIMEOUT'
-        : 'NETWORK_ERROR';
+    const isTimeout =
+      err?.name === 'TimeoutError' || err?.name === 'AbortError';
     return {
       id,
       label,
       reachable: false,
       status: null,
+      badge: isTimeout ? 'TIMEOUT' : 'ERROR',
+      severity: isTimeout ? 'warn' : 'error',
       latencyMs,
-      detail: reason,
+      detail: isTimeout ? 'TIMEOUT' : 'NETWORK_ERROR',
     };
   }
 }
 
 /**
- * Run bounded live probes across all 5 operational feeds.
+ * Run bounded live probes across all 6 operational feeds:
+ *  1. `opendata.adsb.fi/api/v2` live ADS-B JSON API
+ *  2. `api.adsb.lol/v2/routeset` / `api.adsbdb.com` callsign route lookup
+ *  3. Valid Open Waters `/v1/vessels?bbox=...` REST API
+ *  4. TomTom Live Traffic flow tile health (legacy -> Orbis fallback)
+ *  5. USGS / NOAA CSEP live delta feeds
+ *  6. Upstash Redis REST `/ping`
+ *
  * Never logs or returns secret credentials, tokens, or private Redis URLs.
  */
 export async function runLiveFeedDiagnostics({
@@ -151,37 +214,54 @@ export async function runLiveFeedDiagnostics({
       envKeys,
       feeds: [
         {
-          id: 'adsb_fi_traces',
-          label: 'adsb.fi Trace Shards',
+          id: 'adsb_fi_live',
+          label: 'adsb.fi Live API (v2)',
           reachable: false,
           status: null,
+          badge: 'OFFLINE',
+          severity: 'missing',
           latencyMs: 0,
           detail: 'STATELESS_OFFLINE_DRY_RUN',
         },
         {
-          id: 'opensky_oauth2',
-          label: 'OpenSky OAuth2',
+          id: 'flight_routes_api',
+          label: 'Flight Routes (adsb.lol / adsbdb)',
           reachable: false,
           status: null,
+          badge: 'OFFLINE',
+          severity: 'missing',
           latencyMs: 0,
-          detail:
-            envKeys.OPENSKY_CLIENT_ID && envKeys.OPENSKY_CLIENT_SECRET
-              ? 'STATELESS_OFFLINE_DRY_RUN'
-              : 'MISSING_ENV',
+          detail: 'STATELESS_OFFLINE_DRY_RUN',
         },
         {
           id: 'openwaters_ais',
-          label: 'Open Waters AIS REST',
+          label: 'Open Waters AIS (/v1/)',
           reachable: false,
           status: null,
+          badge: 'OFFLINE',
+          severity: 'missing',
           latencyMs: 0,
           detail: 'STATELESS_OFFLINE_DRY_RUN',
+        },
+        {
+          id: 'tomtom_traffic',
+          label: 'TomTom Live Traffic',
+          reachable: false,
+          status: null,
+          badge: envKeys.TOMTOM_API_KEY ? 'OFFLINE' : 'MISSING_ENV',
+          severity: 'missing',
+          latencyMs: 0,
+          detail: envKeys.TOMTOM_API_KEY
+            ? 'STATELESS_OFFLINE_DRY_RUN'
+            : 'MISSING_ENV',
         },
         {
           id: 'usgs_noaa_csep',
           label: 'USGS / NOAA CSEP Delta',
           reachable: false,
           status: null,
+          badge: 'OFFLINE',
+          severity: 'missing',
           latencyMs: 0,
           detail: 'STATELESS_OFFLINE_DRY_RUN',
         },
@@ -190,6 +270,11 @@ export async function runLiveFeedDiagnostics({
           label: 'Upstash Redis',
           reachable: false,
           status: null,
+          badge:
+            envKeys.UPSTASH_REDIS_REST_URL && envKeys.UPSTASH_REDIS_REST_TOKEN
+              ? 'OFFLINE'
+              : 'MISSING_ENV',
+          severity: 'missing',
           latencyMs: 0,
           detail:
             envKeys.UPSTASH_REDIS_REST_URL && envKeys.UPSTASH_REDIS_REST_TOKEN
@@ -201,9 +286,9 @@ export async function runLiveFeedDiagnostics({
   }
 
   const probes = await Promise.all([
-    // 1. adsb.fi tar1090 historical trace shard CDN
-    timedProbe('adsb_fi_traces', 'adsb.fi Trace Shards', async () => {
-      const resp = await activeFetch(ADSB_FI_TRACE_PROBE_URL, {
+    // 1. opendata.adsb.fi/api/v2 live ADS-B JSON API
+    timedProbe('adsb_fi_live', 'adsb.fi Live API (v2)', async () => {
+      const resp = await activeFetch(ADSB_FI_LIVE_PROBE_URL, {
         method: 'GET',
         headers: {
           Accept: 'application/json',
@@ -212,79 +297,184 @@ export async function runLiveFeedDiagnostics({
         signal: AbortSignal.timeout(timeoutMs),
       });
       void resp.body?.cancel?.().catch?.(() => {});
-      // 200 (trace exists) or 404 (valid CDN response for synthetic hex) confirms reachability
-      const reachable = resp.status >= 200 && resp.status < 500;
+      const cls = classifyDiagnosticHttpStatus(resp.status);
       return {
-        reachable,
+        reachable: cls.reachable,
         status: resp.status,
-        detail:
-          resp.status === 200
-            ? 'TRACE_CDN_OK'
-            : resp.status === 404
-              ? 'TRACE_CDN_REACHABLE'
-              : `HTTP_${resp.status}`,
+        badge: cls.badge,
+        severity: cls.severity,
+        detail: cls.reachable
+          ? 'ADSB_FI_V2_OK'
+          : resp.status === 403
+            ? 'WAF_BLOCKED'
+            : `HTTP_${resp.status}`,
       };
     }),
 
-    // 2. OpenSky OAuth2
-    timedProbe('opensky_oauth2', 'OpenSky OAuth2', async () => {
-      const clientId = sanitizeEnvSecret(currentEnv?.OPENSKY_CLIENT_ID);
-      const clientSecret = sanitizeEnvSecret(currentEnv?.OPENSKY_CLIENT_SECRET);
-      if (clientId && clientSecret) {
-        const resp = await activeFetch(OPENSKY_OAUTH_TOKEN_URL, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded',
-            'User-Agent': DIAG_USER_AGENT,
-          },
-          body: `grant_type=client_credentials&client_id=${encodeURIComponent(clientId)}&client_secret=${encodeURIComponent(clientSecret)}`,
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-        void resp.body?.cancel?.().catch?.(() => {});
-        return {
-          reachable: resp.ok,
-          status: resp.status,
-          detail: resp.ok ? 'OAUTH2_TOKEN_OK' : `OAUTH2_HTTP_${resp.status}`,
-        };
-      }
-      const resp = await activeFetch(OPENSKY_OIDC_DISCOVERY_URL, {
-        method: 'GET',
-        headers: { Accept: 'application/json', 'User-Agent': DIAG_USER_AGENT },
-        signal: AbortSignal.timeout(timeoutMs),
-      });
-      void resp.body?.cancel?.().catch?.(() => {});
-      return {
-        reachable: resp.ok,
-        status: resp.status,
-        detail: resp.ok ? 'ENDPOINT_OK_NO_KEYS' : `HTTP_${resp.status}_NO_KEYS`,
-      };
-    }),
+    // 2. Callsign route lookup (`api.adsb.lol/v2/routeset` -> `api.adsbdb.com`)
+    timedProbe(
+      'flight_routes_api',
+      'Flight Routes (adsb.lol / adsbdb)',
+      async () => {
+        try {
+          const resp = await activeFetch(ADSB_LOL_ROUTESET_PROBE_URL, {
+            method: 'POST',
+            headers: {
+              Accept: 'application/json',
+              'Content-Type': 'application/json',
+              'User-Agent': DIAG_USER_AGENT,
+            },
+            body: JSON.stringify({
+              planes: [{ callsign: 'QFA1', lat: -33.94, lng: 151.18 }],
+            }),
+            signal: AbortSignal.timeout(timeoutMs),
+          });
+          void resp.body?.cancel?.().catch?.(() => {});
+          if (resp.status >= 200 && resp.status < 300) {
+            return {
+              reachable: true,
+              status: resp.status,
+              badge: 'OK',
+              severity: 'ok',
+              detail: 'ROUTESET_OK',
+            };
+          }
+          // Fall back to adsbdb.com callsign probe if routeset returns 4xx/5xx
+          const fb = await activeFetch(ADSBDB_PROBE_URL, {
+            method: 'GET',
+            headers: {
+              Accept: 'application/json',
+              'User-Agent': DIAG_USER_AGENT,
+            },
+            signal: AbortSignal.timeout(timeoutMs),
+          });
+          void fb.body?.cancel?.().catch?.(() => {});
+          const cls = classifyDiagnosticHttpStatus(fb.status);
+          return {
+            reachable: cls.reachable,
+            status: fb.status,
+            badge: cls.badge,
+            severity: cls.severity,
+            detail: cls.reachable
+              ? 'ADSBDB_OK'
+              : fb.status === 403
+                ? 'WAF_BLOCKED'
+                : `HTTP_${fb.status}`,
+          };
+        } catch {
+          const fb = await activeFetch(ADSBDB_PROBE_URL, {
+            method: 'GET',
+            headers: {
+              Accept: 'application/json',
+              'User-Agent': DIAG_USER_AGENT,
+            },
+            signal: AbortSignal.timeout(timeoutMs),
+          });
+          void fb.body?.cancel?.().catch?.(() => {});
+          const cls = classifyDiagnosticHttpStatus(fb.status);
+          return {
+            reachable: cls.reachable,
+            status: fb.status,
+            badge: cls.badge,
+            severity: cls.severity,
+            detail: cls.reachable ? 'ADSBDB_OK' : `HTTP_${fb.status}`,
+          };
+        }
+      },
+    ),
 
-    // 3. Open Waters AIS REST
-    timedProbe('openwaters_ais', 'Open Waters AIS REST', async () => {
+    // 3. Open Waters AIS /v1/ REST with valid clamped bbox
+    timedProbe('openwaters_ais', 'Open Waters AIS (/v1/)', async () => {
       const apiKey = sanitizeEnvSecret(currentEnv?.OPENWATERS_API_KEY);
-      const resp = await activeFetch(`${OPENWATERS_VESSELS_URL}?limit=1`, {
+      const resp = await activeFetch(OPENWATERS_VALID_PROBE_URL, {
         method: 'GET',
         headers: {
-          Accept: 'application/json',
+          Accept: 'application/geo+json, application/json',
           'User-Agent': OPENWATERS_USER_AGENT,
           ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
         },
         signal: AbortSignal.timeout(timeoutMs),
       });
       void resp.body?.cancel?.().catch?.(() => {});
+      const cls = classifyDiagnosticHttpStatus(resp.status);
       return {
-        reachable: resp.status >= 200 && resp.status < 500,
+        reachable: cls.reachable,
         status: resp.status,
-        detail: resp.ok
+        badge: cls.badge,
+        severity: cls.severity,
+        detail: cls.reachable
           ? apiKey
-            ? 'KEYED_REST_OK'
-            : 'KEYLESS_REST_OK'
-          : `HTTP_${resp.status}`,
+            ? 'KEYED_V1_OK'
+            : 'KEYLESS_V1_OK'
+          : resp.status === 403
+            ? 'WAF_BLOCKED'
+            : `HTTP_${resp.status}`,
       };
     }),
 
-    // 4. USGS / NOAA CSEP delta
+    // 4. TomTom Live Traffic Flow tile health (legacy -> Orbis fallback)
+    timedProbe('tomtom_traffic', 'TomTom Live Traffic', async () => {
+      const apiKey = sanitizeEnvSecret(currentEnv?.TOMTOM_API_KEY);
+      if (!apiKey) {
+        return {
+          reachable: false,
+          status: null,
+          badge: 'MISSING_ENV',
+          severity: 'missing',
+          detail: 'MISSING_ENV',
+        };
+      }
+      const legacyUrl = `https://api.tomtom.com/traffic/map/4/tile/flow/relative/${TOMTOM_LEGACY_PROBE_TILE}.pbf?key=${encodeURIComponent(apiKey)}`;
+      const legacyResp = await activeFetch(legacyUrl, {
+        method: 'GET',
+        headers: { 'User-Agent': DIAG_USER_AGENT },
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      void legacyResp.body?.cancel?.().catch?.(() => {});
+      if (legacyResp.status >= 200 && legacyResp.status < 300) {
+        return {
+          reachable: true,
+          status: legacyResp.status,
+          badge: 'OK',
+          severity: 'ok',
+          detail: 'TOMTOM_LEGACY_FLOW_OK',
+        };
+      }
+      if (legacyResp.status === 403) {
+        const orbisUrl = `https://api.tomtom.com/maps/orbis/traffic/flow/vector/tile/${TOMTOM_LEGACY_PROBE_TILE}?apiVersion=2`;
+        const orbisResp = await activeFetch(orbisUrl, {
+          method: 'GET',
+          headers: {
+            'TomTom-Api-Key': apiKey,
+            'User-Agent': DIAG_USER_AGENT,
+          },
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        void orbisResp.body?.cancel?.().catch?.(() => {});
+        const cls = classifyDiagnosticHttpStatus(orbisResp.status);
+        return {
+          reachable: cls.reachable,
+          status: orbisResp.status,
+          badge: cls.badge,
+          severity: cls.severity,
+          detail: cls.reachable
+            ? 'TOMTOM_ORBIS_FLOW_OK'
+            : orbisResp.status === 403
+              ? 'KEY_REJECTED_403'
+              : `HTTP_${orbisResp.status}`,
+        };
+      }
+      const cls = classifyDiagnosticHttpStatus(legacyResp.status);
+      return {
+        reachable: cls.reachable,
+        status: legacyResp.status,
+        badge: cls.badge,
+        severity: cls.severity,
+        detail: `HTTP_${legacyResp.status}`,
+      };
+    }),
+
+    // 5. USGS / NOAA CSEP delta
     timedProbe('usgs_noaa_csep', 'USGS / NOAA CSEP Delta', async () => {
       const [usgsRes, noaaRes] = await Promise.allSettled([
         activeFetch(USGS_CSEP_PROBE_URL, {
@@ -318,14 +508,26 @@ export async function runLiveFeedDiagnostics({
         usgsStatus !== null && usgsStatus >= 200 && usgsStatus < 300;
       const noaaOk =
         noaaStatus !== null && noaaStatus >= 200 && noaaStatus < 300;
+      const anyOk = usgsOk || noaaOk;
+      const repStatus = usgsOk
+        ? usgsStatus
+        : noaaOk
+          ? noaaStatus
+          : (usgsStatus ?? noaaStatus);
+      const cls =
+        repStatus !== null
+          ? classifyDiagnosticHttpStatus(repStatus)
+          : { reachable: false, badge: 'ERROR', severity: 'error' };
       return {
-        reachable: usgsOk || noaaOk,
-        status: usgsStatus ?? noaaStatus,
+        reachable: anyOk,
+        status: repStatus,
+        badge: anyOk ? 'OK' : cls.badge,
+        severity: anyOk ? 'ok' : cls.severity,
         detail: `USGS:${usgsStatus ?? 'ERR'} · NOAA:${noaaStatus ?? 'ERR'}`,
       };
     }),
 
-    // 5. Upstash Redis REST
+    // 6. Upstash Redis REST
     timedProbe('upstash_redis', 'Upstash Redis', async () => {
       const rawUrl = sanitizeEnvSecret(currentEnv?.UPSTASH_REDIS_REST_URL);
       const token = sanitizeEnvSecret(currentEnv?.UPSTASH_REDIS_REST_TOKEN);
@@ -333,6 +535,8 @@ export async function runLiveFeedDiagnostics({
         return {
           reachable: false,
           status: null,
+          badge: 'MISSING_ENV',
+          severity: 'missing',
           detail: 'MISSING_ENV',
         };
       }
@@ -346,10 +550,13 @@ export async function runLiveFeedDiagnostics({
         signal: AbortSignal.timeout(timeoutMs),
       });
       void resp.body?.cancel?.().catch?.(() => {});
+      const cls = classifyDiagnosticHttpStatus(resp.status);
       return {
-        reachable: resp.ok,
+        reachable: cls.reachable,
         status: resp.status,
-        detail: resp.ok ? 'PONG' : `HTTP_${resp.status}`,
+        badge: cls.badge,
+        severity: cls.severity,
+        detail: cls.reachable ? 'PONG' : `HTTP_${resp.status}`,
       };
     }),
   ]);

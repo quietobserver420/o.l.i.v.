@@ -70,6 +70,7 @@ export const GPS_FLY_DEFAULT_ALTITUDE_M = 1_500;
 export const GPS_FLY_KEEP_THRESHOLD_M = 3_000;
 export const GPS_COARSE_ACCURACY_M = 5_000;
 export const GPS_LONG_PRESS_MS = 550;
+export const GPS_LIVE_TOAST_DURATION_MS = 3_500;
 
 const MY_LOCATION_SYMBOL = Symbol.for('oliv.myLocationInstalled');
 const WGS84_A = 6_378_137.0;
@@ -1972,7 +1973,7 @@ export function installMyLocationBeacon(
           ? 'GPS FOLLOW LOCK ACTIVE'
           : 'GPS LIVE (FREE-EXPLORE) — CAMERA UNLOCKED',
         {
-          durationMs: 2200,
+          durationMs: GPS_LIVE_TOAST_DURATION_MS,
           tone: 'cyan',
         },
       );
@@ -2083,7 +2084,7 @@ export function installMyLocationBeacon(
     syncUi();
     // i18n-ignore: O.L.I.V. GPS locating toast
     showOlivHudToast(doc, 'LOCATING GPS...', {
-      durationMs: GPS_HIGH_ACCURACY_TIMEOUT_MS,
+      durationMs: GPS_LIVE_TOAST_DURATION_MS,
       tone: 'cyan',
     });
     startLiveWatch(reqSeq, GPS_LOCATE_HIGH_ACCURACY_OPTIONS);
@@ -2108,7 +2109,7 @@ export function installMyLocationBeacon(
     syncUi();
     // i18n-ignore: O.L.I.V. GPS follow mode toast
     showOlivHudToast(doc, 'GPS FOLLOW LOCK ACTIVE', {
-      durationMs: 2200,
+      durationMs: GPS_LIVE_TOAST_DURATION_MS,
       tone: 'gold',
     });
     if (currentFix) {

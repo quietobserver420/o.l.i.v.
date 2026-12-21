@@ -346,12 +346,26 @@ export function buildOlivRenderBridgeSnippet() {
       const olivChronosEntityIds = new Set();
       const olivChronosRegionClusters = new Map();
       const olivChronosCellRecords = new Map();
+      const olivChronosCullItems = [];
+      const OLIV_CSEP_LOW_ALT_M = 400_000;
+      const OLIV_CSEP_LOW_ALT_MAX_DIST_M = 2_500_000;
+      const olivHorizonCamScratch =
+        typeof Cesium.Cartesian3 === 'function'
+          ? new Cesium.Cartesian3()
+          : { x: 0, y: 0, z: 0 };
+      const olivHorizonPtScratch =
+        typeof Cesium.Cartesian3 === 'function'
+          ? new Cesium.Cartesian3()
+          : { x: 0, y: 0, z: 0 };
+      let olivHorizonOccluder = null;
       let olivChronosOverlayStats = {
         totalCells: 0,
         regionClusterLabels: 0,
         singleCellLabels: 0,
         individualPinBadges: 0,
         arcCount: 0,
+        visibleEntities: 0,
+        culledEntities: 0,
       };
       const OLIV_MAX_TRAIL_POINTS = 1024;
       const olivAircraftScratch = new Array(OLIV_MAX_TRAIL_POINTS);
@@ -431,6 +445,152 @@ export function buildOlivRenderBridgeSnippet() {
       const olivLonGapDeg = (lonA, lonB) => {
         const raw = Math.abs(lonA - lonB);
         return Math.min(raw, Math.abs(360 - raw));
+      };
+      const olivEvaluateCsepCellVisibility = ({
+        cameraLat,
+        cameraLon,
+        cameraHeightM,
+        cameraCartesian = null,
+        cellLat,
+        cellLon,
+        cellCartesian = null,
+      } = {}) => {
+        if (
+          !Number.isFinite(cameraLat) ||
+          !Number.isFinite(cameraLon) ||
+          !Number.isFinite(cameraHeightM) ||
+          !Number.isFinite(cellLat) ||
+          !Number.isFinite(cellLon)
+        ) {
+          return { visible: true, reason: 'unknown-camera', surfaceDistM: 0 };
+        }
+        const surfaceDistM = olivHaversineM(cameraLat, cameraLon, cellLat, cellLon);
+        // Low-altitude distance fade: whenever camera altitude < 400 km, hide
+        // distant > 2,500 km stress cells so far-side Indonesian/Pacific trenches
+        // never float across tilted local views.
+        if (
+          cameraHeightM < OLIV_CSEP_LOW_ALT_M &&
+          surfaceDistM > OLIV_CSEP_LOW_ALT_MAX_DIST_M
+        ) {
+          return {
+            visible: false,
+            reason: 'low-alt-distance-fade',
+            surfaceDistM,
+          };
+        }
+        const camC =
+          cameraCartesian ||
+          Cesium.Cartesian3.fromDegrees(
+            cameraLon,
+            cameraLat,
+            Math.max(1, cameraHeightM),
+            undefined,
+            olivHorizonCamScratch,
+          );
+        const ptC =
+          cellCartesian ||
+          Cesium.Cartesian3.fromDegrees(
+            cellLon,
+            cellLat,
+            0,
+            undefined,
+            olivHorizonPtScratch,
+          );
+        // Exact surface-normal horizon dot-product test (zero allocation):
+        // point is above Earth's geometric horizon iff p · c > |p|^2.
+        const dot = ptC.x * camC.x + ptC.y * camC.y + ptC.z * camC.z;
+        const pSq = ptC.x * ptC.x + ptC.y * ptC.y + ptC.z * ptC.z;
+        if (!(dot > pSq)) {
+          return {
+            visible: false,
+            reason: 'horizon-occluded',
+            surfaceDistM,
+          };
+        }
+        // Authoritative Cesium EllipsoidalOccluder check when available.
+        if (
+          typeof Cesium.EllipsoidalOccluder === 'function' &&
+          Cesium.Ellipsoid?.WGS84
+        ) {
+          if (!olivHorizonOccluder) {
+            olivHorizonOccluder = new Cesium.EllipsoidalOccluder(
+              Cesium.Ellipsoid.WGS84,
+              camC,
+            );
+          } else {
+            olivHorizonOccluder.cameraPosition = camC;
+          }
+          if (!olivHorizonOccluder.isPointVisible(ptC)) {
+            return {
+              visible: false,
+              reason: 'ellipsoidal-occluded',
+              surfaceDistM,
+            };
+          }
+        }
+        return { visible: true, reason: 'visible', surfaceDistM };
+      };
+      const olivUpdateChronosHorizonCulling = () => {
+        if (!olivChronosCullItems.length) {
+          olivChronosOverlayStats.visibleEntities = 0;
+          olivChronosOverlayStats.culledEntities = 0;
+          return { visible: 0, culled: 0 };
+        }
+        const carto = viewer?.camera?.positionCartographic;
+        const camPos = viewer?.camera?.positionWC || viewer?.camera?.position;
+        if (!carto || !camPos || !Number.isFinite(carto.height)) {
+          return {
+            visible: olivChronosCullItems.length,
+            culled: 0,
+          };
+        }
+        const camLat = Cesium.Math.toDegrees(carto.latitude);
+        const camLon = Cesium.Math.toDegrees(carto.longitude);
+        const camHeightM = Math.max(1, carto.height);
+        const useOccluder =
+          typeof Cesium.EllipsoidalOccluder === 'function' &&
+          Boolean(Cesium.Ellipsoid?.WGS84);
+        if (useOccluder) {
+          if (!olivHorizonOccluder) {
+            olivHorizonOccluder = new Cesium.EllipsoidalOccluder(
+              Cesium.Ellipsoid.WGS84,
+              camPos,
+            );
+          } else {
+            olivHorizonOccluder.cameraPosition = camPos;
+          }
+        }
+        let visibleCount = 0;
+        let culledCount = 0;
+        for (let i = 0; i < olivChronosCullItems.length; i += 1) {
+          const item = olivChronosCullItems[i];
+          if (!item || !item.entity) continue;
+          let show = true;
+          if (camHeightM < OLIV_CSEP_LOW_ALT_M) {
+            const distM = olivHaversineM(camLat, camLon, item.lat, item.lon);
+            if (distM > OLIV_CSEP_LOW_ALT_MAX_DIST_M) show = false;
+          }
+          if (show && item.cartesian) {
+            const pt = item.cartesian;
+            const dot =
+              pt.x * camPos.x + pt.y * camPos.y + pt.z * camPos.z;
+            const pSq = pt.x * pt.x + pt.y * pt.y + pt.z * pt.z;
+            if (!(dot > pSq)) {
+              show = false;
+            } else if (
+              useOccluder &&
+              !olivHorizonOccluder.isPointVisible(pt)
+            ) {
+              show = false;
+            }
+          }
+          item.entity.show = show;
+          if (show) visibleCount += 1;
+          else culledCount += 1;
+        }
+        olivChronosOverlayStats.visibleEntities = visibleCount;
+        olivChronosOverlayStats.culledEntities = culledCount;
+        return { visible: visibleCount, culled: culledCount };
       };
       const dispatchWaypointPicked = (waypoint, screenPosition) => {
         if (!waypoint) return false;
@@ -1065,6 +1225,7 @@ export function buildOlivRenderBridgeSnippet() {
           olivChronosEntityIds.clear();
           olivChronosRegionClusters.clear();
           olivChronosCellRecords.clear();
+          olivChronosCullItems.length = 0;
           const clamp = Cesium.HeightReference.CLAMP_TO_GROUND;
           const depthOff = Number.POSITIVE_INFINITY;
           const tierColor = (tier) =>
@@ -1210,10 +1371,11 @@ export function buildOlivRenderBridgeSnippet() {
                 infra: aggInfra,
               });
               viewer.entities.removeById?.(regionId);
-              viewer.entities.add({
+              const regionPos = Cesium.Cartesian3.fromDegrees(avgLon, avgLat, 0);
+              const regionEnt = viewer.entities.add({
                 id: regionId,
                 name: \`\${groupRegion} (\${normalizedGroup.length} cells)\`,
-                position: Cesium.Cartesian3.fromDegrees(avgLon, avgLat, 0),
+                position: regionPos,
                 label: {
                   text: \`\${groupRegion} (\${normalizedGroup.length} · \${tierShort(groupTier)})\`,
                   font: '700 11px ui-monospace, monospace',
@@ -1234,6 +1396,14 @@ export function buildOlivRenderBridgeSnippet() {
                     : {}),
                 },
               });
+              if (regionEnt) {
+                olivChronosCullItems.push({
+                  entity: regionEnt,
+                  lat: avgLat,
+                  lon: avgLon,
+                  cartesian: regionPos,
+                });
+              }
             } else {
               singleCellLabels += 1;
             }
@@ -1247,13 +1417,14 @@ export function buildOlivRenderBridgeSnippet() {
               const east = Math.min(180, cell.lon + 2.5);
               const south = Math.max(-89, cell.lat - 2.5);
               const north = Math.min(89, cell.lat + 2.5);
+              const cellPos = Cesium.Cartesian3.fromDegrees(cell.lon, cell.lat, 0);
               viewer.entities.removeById?.(cellId);
               viewer.entities.removeById?.(pinId);
               olivChronosCellRecords.set(cellId, cell);
               olivChronosCellRecords.set(pinId, cell);
               if (typeof Cesium.Rectangle?.fromDegrees === 'function') {
                 olivChronosEntityIds.add(cellId);
-                viewer.entities.add({
+                const rectEnt = viewer.entities.add({
                   id: cellId,
                   name: \`CSEP-532 \${cellKeyStr} (\${cell.tier || 'WATCH'})\`,
                   rectangle: {
@@ -1265,6 +1436,14 @@ export function buildOlivRenderBridgeSnippet() {
                     heightReference: clamp,
                   },
                 });
+                if (rectEnt) {
+                  olivChronosCullItems.push({
+                    entity: rectEnt,
+                    lat: cell.lat,
+                    lon: cell.lon,
+                    cartesian: cellPos,
+                  });
+                }
               }
               olivChronosEntityIds.add(pinId);
               individualPinBadges += 1;
@@ -1274,10 +1453,10 @@ export function buildOlivRenderBridgeSnippet() {
                 : String(cell.label || \`\${cell.tier || 'WATCH'} \${cellKeyStr}\`);
               const labelDist = isMergedGroup ? zoomInCellDist : singleCellDist;
               const labelScale = isMergedGroup ? zoomInCellScale : singleCellScale;
-              viewer.entities.add({
+              const pinEnt = viewer.entities.add({
                 id: pinId,
                 name: badgeText,
-                position: Cesium.Cartesian3.fromDegrees(cell.lon, cell.lat, 0),
+                position: cellPos,
                 point: {
                   pixelSize: cell.tier === 'CRITICAL_LAIC' ? 10 : 7.5,
                   color: olivCssColor(hex, 1),
@@ -1303,6 +1482,14 @@ export function buildOlivRenderBridgeSnippet() {
                     : {}),
                 },
               });
+              if (pinEnt) {
+                olivChronosCullItems.push({
+                  entity: pinEnt,
+                  lat: cell.lat,
+                  lon: cell.lon,
+                  cartesian: cellPos,
+                });
+              }
             }
           }
 
@@ -1347,9 +1534,20 @@ export function buildOlivRenderBridgeSnippet() {
             singleCellLabels,
             individualPinBadges,
             arcCount,
+            visibleEntities: 0,
+            culledEntities: 0,
           };
+          olivUpdateChronosHorizonCulling();
           viewer.scene?.requestRender?.();
           return olivChronosEntityIds.size;
+        },
+        evaluateCsepCellVisibility(params) {
+          return olivEvaluateCsepCellVisibility(params);
+        },
+        updateChronosHorizonCulling() {
+          const res = olivUpdateChronosHorizonCulling();
+          viewer.scene?.requestRender?.();
+          return res;
         },
         getChronosOverlayStats() {
           return { ...olivChronosOverlayStats };
@@ -1415,12 +1613,15 @@ export function buildOlivRenderBridgeSnippet() {
           olivChronosEntityIds.clear();
           olivChronosRegionClusters.clear();
           olivChronosCellRecords.clear();
+          olivChronosCullItems.length = 0;
           olivChronosOverlayStats = {
             totalCells: 0,
             regionClusterLabels: 0,
             singleCellLabels: 0,
             individualPinBadges: 0,
             arcCount: 0,
+            visibleEntities: 0,
+            culledEntities: 0,
           };
           viewer.scene?.requestRender?.();
           return true;
@@ -1437,6 +1638,8 @@ export function buildOlivRenderBridgeSnippet() {
           anchoredOnly = false,
           statusBadge = '',
           anchorPosition = null,
+          suppressAnchoredBillboard = true,
+          omitTrackStartBanner = false,
         } = {}) {
           if (!olivBridge.isReady() || !viewer.entities) return 0;
           const isVessel = kind === 'vessel';
@@ -1453,43 +1656,49 @@ export function buildOlivRenderBridgeSnippet() {
 
           const trailHex = color || (isVessel ? '#22D3EE' : '#38BDF8');
 
-          // Anchored vessel mode: suppress hull jitter wake spike & render offset ANCHORED badge
+          // Anchored / stationary vessel mode (< 0.5 kt without > 1,200 m approach wake):
+          // strip circular hull swing loops and omit floating 3D ANCHORED/DEP billboards
+          // (status renders cleanly inside the vessel info card header instead).
           if (isVessel && anchoredOnly) {
-            const posPt =
-              anchorPosition &&
-              Number.isFinite(anchorPosition.lat) &&
-              Number.isFinite(anchorPosition.lon)
-                ? anchorPosition
-                : Array.isArray(points) && points.length > 0
-                  ? points[points.length - 1]
-                  : null;
-            if (posPt && Number.isFinite(posPt.lat) && Number.isFinite(posPt.lon)) {
-              const badgeText = String(statusBadge || originLabel || 'ANCHORED');
-              const originDist = olivDistanceCondition(0, 3_500_000);
-              const offX = Number.isFinite(originPixelOffset?.x)
-                ? originPixelOffset.x
-                : 28;
-              const offY = Number.isFinite(originPixelOffset?.y)
-                ? originPixelOffset.y
-                : -26;
-              viewer.entities.add({
-                id: originId,
-                name: badgeText,
-                position: Cesium.Cartesian3.fromDegrees(posPt.lon, posPt.lat, 0),
-                label: { // i18n-ignore: O.L.I.V. anchored vessel status badge
-                  text: badgeText, // i18n-ignore: O.L.I.V. anchored vessel status badge
-                  font: '700 10px ui-monospace, monospace',
-                  fillColor: olivCssColor('#F59E0B', 1),
-                  showBackground: true,
-                  backgroundColor: olivCssColor('#080C14', 0.9),
-                  heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
-                  disableDepthTestDistance: Number.POSITIVE_INFINITY,
-                  ...(originDist ? { distanceDisplayCondition: originDist } : {}),
-                  ...(typeof Cesium.Cartesian2 === 'function'
-                    ? { pixelOffset: new Cesium.Cartesian2(offX, offY) }
-                    : {}),
-                },
-              });
+            let hasAnchoredBillboard = false;
+            if (!suppressAnchoredBillboard) {
+              const posPt =
+                anchorPosition &&
+                Number.isFinite(anchorPosition.lat) &&
+                Number.isFinite(anchorPosition.lon)
+                  ? anchorPosition
+                  : Array.isArray(points) && points.length > 0
+                    ? points[points.length - 1]
+                    : null;
+              if (posPt && Number.isFinite(posPt.lat) && Number.isFinite(posPt.lon)) {
+                const badgeText = String(statusBadge || originLabel || 'ANCHORED');
+                const originDist = olivDistanceCondition(0, 3_500_000);
+                const offX = Number.isFinite(originPixelOffset?.x)
+                  ? originPixelOffset.x
+                  : 28;
+                const offY = Number.isFinite(originPixelOffset?.y)
+                  ? originPixelOffset.y
+                  : -26;
+                viewer.entities.add({
+                  id: originId,
+                  name: badgeText,
+                  position: Cesium.Cartesian3.fromDegrees(posPt.lon, posPt.lat, 0),
+                  label: { // i18n-ignore: O.L.I.V. anchored vessel status badge
+                    text: badgeText, // i18n-ignore: O.L.I.V. anchored vessel status badge
+                    font: '700 10px ui-monospace, monospace',
+                    fillColor: olivCssColor('#F59E0B', 1),
+                    showBackground: true,
+                    backgroundColor: olivCssColor('#080C14', 0.9),
+                    heightReference: Cesium.HeightReference.CLAMP_TO_GROUND,
+                    disableDepthTestDistance: Number.POSITIVE_INFINITY,
+                    ...(originDist ? { distanceDisplayCondition: originDist } : {}),
+                    ...(typeof Cesium.Cartesian2 === 'function'
+                      ? { pixelOffset: new Cesium.Cartesian2(offX, offY) }
+                      : {}),
+                  },
+                });
+                hasAnchoredBillboard = true;
+              }
             }
             olivCraftBackfillState.vessel = {
               kind: 'vessel',
@@ -1501,6 +1710,7 @@ export function buildOlivRenderBridgeSnippet() {
               hasOriginArc: false,
               originArcLabel: '',
               anchoredOnly: true,
+              hasAnchoredBillboard,
               statusBadge: String(statusBadge || 'ANCHORED'),
               updatedAt: Date.now(),
             };
@@ -1627,7 +1837,13 @@ export function buildOlivRenderBridgeSnippet() {
             });
           }
 
+          let hasTrackStartBanner = false;
           if (firstLat !== null && firstLon !== null) {
+            const hideBulkyBanner =
+              !isVessel &&
+              (omitTrackStartBanner ||
+                hasOriginArc ||
+                String(originLabel || '').includes('TRACK START'));
             const originDist = olivDistanceCondition(0, 6_000_000);
             const offX = Number.isFinite(originPixelOffset?.x)
               ? originPixelOffset.x
@@ -1637,31 +1853,48 @@ export function buildOlivRenderBridgeSnippet() {
             const offY = Number.isFinite(originPixelOffset?.y)
               ? originPixelOffset.y
               : -22;
-            viewer.entities.add({
-              id: originId,
-              name: originLabel || (isVessel ? 'Departure Origin' : 'Track Start'),
-              position: Cesium.Cartesian3.fromDegrees(firstLon, firstLat, firstAlt),
-              point: {
-                pixelSize: 7,
-                color: olivCssColor(trailHex, 1),
-                outlineColor: olivCssColor('#080C14', 1),
-                outlineWidth: 2,
-                ...(isVessel ? { heightReference: Cesium.HeightReference.CLAMP_TO_GROUND } : {}),
-                disableDepthTestDistance: Number.POSITIVE_INFINITY,
-              },
-              label: { // i18n-ignore: O.L.I.V. craft trail origin label
-                text: originLabel || (isVessel ? 'DEPARTURE' : 'TRACK START'), // i18n-ignore: O.L.I.V. craft trail origin label
-                font: '700 10px ui-monospace, monospace',
-                fillColor: olivCssColor(trailHex, 1),
-                showBackground: true,
-                backgroundColor: olivCssColor('#080C14', 0.88),
-                disableDepthTestDistance: Number.POSITIVE_INFINITY,
-                ...(originDist ? { distanceDisplayCondition: originDist } : {}),
-                ...(typeof Cesium.Cartesian2 === 'function'
-                  ? { pixelOffset: new Cesium.Cartesian2(offX, offY) }
-                  : {}),
-              },
-            });
+            if (hideBulkyBanner) {
+              // Subtle 6px breadcrumb start dot only — zero bulky wide TRACK START text banner
+              viewer.entities.add({
+                id: originId,
+                name: originLabel || 'Track Start',
+                position: Cesium.Cartesian3.fromDegrees(firstLon, firstLat, firstAlt),
+                point: {
+                  pixelSize: 6,
+                  color: olivCssColor(trailHex, 0.95),
+                  outlineColor: olivCssColor('#080C14', 1),
+                  outlineWidth: 1.5,
+                  disableDepthTestDistance: Number.POSITIVE_INFINITY,
+                },
+              });
+            } else {
+              hasTrackStartBanner = true;
+              viewer.entities.add({
+                id: originId,
+                name: originLabel || (isVessel ? 'Departure Origin' : 'Track Start'),
+                position: Cesium.Cartesian3.fromDegrees(firstLon, firstLat, firstAlt),
+                point: {
+                  pixelSize: 7,
+                  color: olivCssColor(trailHex, 1),
+                  outlineColor: olivCssColor('#080C14', 1),
+                  outlineWidth: 2,
+                  ...(isVessel ? { heightReference: Cesium.HeightReference.CLAMP_TO_GROUND } : {}),
+                  disableDepthTestDistance: Number.POSITIVE_INFINITY,
+                },
+                label: { // i18n-ignore: O.L.I.V. craft trail origin label
+                  text: originLabel || (isVessel ? 'DEPARTURE' : 'TRACK START'), // i18n-ignore: O.L.I.V. craft trail origin label
+                  font: '700 10px ui-monospace, monospace',
+                  fillColor: olivCssColor(trailHex, 1),
+                  showBackground: true,
+                  backgroundColor: olivCssColor('#080C14', 0.88),
+                  disableDepthTestDistance: Number.POSITIVE_INFINITY,
+                  ...(originDist ? { distanceDisplayCondition: originDist } : {}),
+                  ...(typeof Cesium.Cartesian2 === 'function'
+                    ? { pixelOffset: new Cesium.Cartesian2(offX, offY) }
+                    : {}),
+                },
+              });
+            }
           }
           olivCraftBackfillState[isVessel ? 'vessel' : 'aircraft'] = {
             kind: isVessel ? 'vessel' : 'aircraft',
@@ -1672,7 +1905,9 @@ export function buildOlivRenderBridgeSnippet() {
             originLabel: String(originLabel || ''),
             hasOriginArc,
             originArcLabel,
+            hasTrackStartBanner,
             anchoredOnly: false,
+            hasAnchoredBillboard: false,
             statusBadge: String(statusBadge || ''),
             updatedAt: Date.now(),
           };
@@ -1793,6 +2028,7 @@ export function buildOlivRenderBridgeSnippet() {
           olivChronosEntityIds.clear();
           olivChronosRegionClusters.clear();
           olivChronosCellRecords.clear();
+          olivChronosCullItems.length = 0;
           for (const prevId of olivVaultWaypointIds) {
             viewer.entities?.removeById?.(prevId);
           }
@@ -1823,6 +2059,7 @@ export function buildOlivRenderBridgeSnippet() {
           globalThis.__OLIV_CAMERA_ALTITUDE_M__ = h;
           globalThis.__OLIV_ON_EYE_HEIGHT__?.(h);
         }
+        olivUpdateChronosHorizonCulling();
       };
       viewer.camera?.changed?.addEventListener?.(olivNotifyBridgeAltitude);
       viewer.selectedEntityChanged?.addEventListener?.(olivNotifyBridgeAltitude);
@@ -1850,15 +2087,23 @@ export function buildOlivRenderBridgeSnippet() {
 /**
  * Inject minimal, zero-touch runtime hooks into upstream modules in memory so
  * O.L.I.V. never dirties tracked upstream `src/` files on disk:
- *  - `src/overlays/worldOverlay.js` + `src/render/cesium/applicationViewer.js`
- *    + `src/layers/cyclones/index.js`: high-altitude (`> 4,500 km`) mobile
- *    label & storm-callout decluttering while preserving explicit selections,
- *    plus `window.__olivRenderBridge` inside `applicationViewer.js`.
- *  - `src/layers/vessels/queries.js`: unlocks `Live Vessels` keyless via Open
- *    Waters AIS (`openwaters.io`) without requiring `AISSTREAM_API_KEY`.
+ *  - `src/overlays/worldOverlay.js` + `src/data/detection.js` +
+ *    `src/render/cesium/applicationViewer.js` + `src/layers/cyclones/index.js`:
+ *    high-altitude (`> 4,500 km`) mobile decluttering, zero-alloc selected
+ *    info-card vertical hysteresis lock (`60px` deadband + `600ms` cooldown +
+ *    integer pixel snap + `+12px` card occlusion priority), mobile (`<= 20`)
+ *    / desktop (`<= 40`) unselected pill budget, and `window.__olivRenderBridge`
+ *    with `CSEP-532` Earth-curvature horizon culling.
+ *  - `src/layers/vessels/queries.js` + `src/layers/vessels/cards.js`: unlocks
+ *    `Live Vessels` keyless via Open Waters AIS (`openwaters.io`), tracks
+ *    slant range for far unnamed MMSI / ATON suppression, and surfaces
+ *    `ANCHORED` / `STATIONARY` cleanly inside the vessel info card header.
+ *  - `src/data/trackedReadout.js`: surfaces resolved `ORIGIN → DEST` inside
+ *    the selected aircraft info card.
  *  - `src/layers/traffic/state.js` + `src/layers/traffic/flow.js`: reads
- *    synchronous `window.__OLIV_RUNTIME_CONFIG__.hasTomtomKey` so Street
- *    Traffic boots straight into live TomTom mode without cold-boot simulation flash.
+ *    synchronous `window.__OLIV_RUNTIME_CONFIG__.hasTomtomKey`, activates live
+ *    TomTom flow without stalling on missing status promises, and prioritizes
+ *    live `directFlow` TomTom roads over simulated OSM fill roads.
  *  - `src/main.js`: reads synchronous `window.__OLIV_RUNTIME_CONFIG__` and
  *    `<meta>` fallbacks for explicitly domain-restricted browser tile keys
  *    (`CESIUM_ION_TOKEN`, `GOOGLE_MAPS_API_KEY`).
@@ -1904,6 +2149,54 @@ export function injectOlivRuntimeHooks(code, id) {
         '_viewer = viewer;\n  globalThis.__OLIV_ON_CESIUM_VIEWER__?.(viewer);',
       );
     }
+    // Zero-allocation selected entity vertical hysteresis lock & background occlusion
+    if (
+      next.includes('placementVariants(input, record.placements);') &&
+      !next.includes('__OLIV_STABILIZE_SELECTED_PLACEMENT__')
+    ) {
+      next = next.replace(
+        '  input.preferred = preferred;\n  input.verticalOnly = entry.verticalOnly;\n  input.viewportMargin = entry.viewportMargin;\n  placementVariants(input, record.placements);',
+        '  let olivLockedSide = null;\n  if (globalThis.__OLIV_OVERLAY_STABILIZER_ACTIVE__ && isProtected(entry)) {\n    olivLockedSide = globalThis.__OLIV_STABILIZE_SELECTED_PLACEMENT__(\n      record.key,\n      input.anchorY,\n      input.viewportHeight,\n      performance.now(),\n    );\n    preferred = olivLockedSide;\n  }\n  input.preferred = preferred;\n  input.verticalOnly = olivLockedSide ? true : entry.verticalOnly;\n  input.viewportMargin = entry.viewportMargin;\n  placementVariants(input, record.placements);\n  if (olivLockedSide) {\n    globalThis.__OLIV_LOCK_SELECTED_PLACEMENTS__(record.placements, olivLockedSide);\n  }',
+      );
+      next = next.replace(
+        '    if (overlayRectIntersectsAny(placement.rect, _uiOcclusionRects)) continue;',
+        '    if (!olivLockedSide && overlayRectIntersectsAny(placement.rect, _uiOcclusionRects)) continue;',
+      );
+    }
+    if (
+      next.includes(
+        'function collectFrameCandidates(keyhole, viewProjection) {\n  resetFrameDomains();',
+      ) &&
+      !next.includes('__OLIV_CLEAR_SELECTED_CARD_RECT__')
+    ) {
+      next = next.replace(
+        'function collectFrameCandidates(keyhole, viewProjection) {\n  resetFrameDomains();',
+        'function collectFrameCandidates(keyhole, viewProjection) {\n  resetFrameDomains();\n  if (globalThis.__OLIV_OVERLAY_STABILIZER_ACTIVE__) {\n    globalThis.__OLIV_CLEAR_SELECTED_CARD_RECT__();\n  }',
+      );
+      next = next.replace(
+        "      domain.capacity =\n        domainId === 'ambient-card'\n          ? Math.min(\n              AMBIENT_CARD_COLLISION_CAPACITY,\n              domain.capacity + source.options.collisionCapacity,\n            )",
+        "      const olivAmbientCap = globalThis.__OLIV_OVERLAY_STABILIZER_ACTIVE__\n        ? Math.min(AMBIENT_CARD_COLLISION_CAPACITY, globalThis.__OLIV_PILL_BUDGET_FOR_WIDTH__(_canvasWidth))\n        : AMBIENT_CARD_COLLISION_CAPACITY;\n      domain.capacity =\n        domainId === 'ambient-card'\n          ? Math.min(\n              olivAmbientCap,\n              domain.capacity + source.options.collisionCapacity,\n            )",
+      );
+      next = next.replace(
+        '      if (placement)\n        domain.protectedRects[domain.protectedRectCount++] = placement.rect;',
+        "      if (placement) {\n        domain.protectedRects[domain.protectedRectCount++] = placement.rect;\n        if (globalThis.__OLIV_OVERLAY_STABILIZER_ACTIVE__) {\n          globalThis.__OLIV_SET_SELECTED_CARD_RECT__(\n            placement.rect.x,\n            placement.rect.y,\n            placement.rect.w,\n            placement.rect.h,\n            candidate.key || '',\n            12,\n            _frameStamp,\n          );\n        }\n      }",
+      );
+      next = next.replace(
+        '        if (\n          overlayRectIntersectsAny(\n            placement.rect,\n            domain.protectedRects,\n            domain.protectedRectCount,\n          )\n        )\n          continue;',
+        '        if (\n          overlayRectIntersectsAny(\n            placement.rect,\n            domain.protectedRects,\n            domain.protectedRectCount,\n          ) ||\n          (globalThis.__OLIV_OVERLAY_STABILIZER_ACTIVE__ &&\n            globalThis.__OLIV_OVERLAPS_SELECTED_CARD__(\n              placement.rect.x,\n              placement.rect.y,\n              placement.rect.w,\n              placement.rect.h,\n            ))\n        )\n          continue;',
+      );
+    }
+  }
+
+  // Zero-allocation screen-space background pill budget & selected-card occlusion
+  if (
+    normalized.endsWith('/src/data/detection.js') &&
+    !next.includes('__OLIV_BUDGET_DETECTION_CALLOUTS__')
+  ) {
+    next = next.replace(
+      '  // Sort active callout rows back-to-front by altitude stratum (zero-alloc\n  // insertion sort over bounded `_calloutCount <= 140`).\n  for (let i = 1; i < _calloutCount; i++) {',
+      '  if (globalThis.__OLIV_OVERLAY_STABILIZER_ACTIVE__ && _calloutCount > 0) {\n    _calloutCount = globalThis.__OLIV_BUDGET_DETECTION_CALLOUTS__(\n      _calloutPool,\n      _calloutCount,\n      frame.width,\n      frame.height,\n      globalThis.__OLIV_CAMERA_ALTITUDE_M__,\n    );\n  }\n  // Sort active callout rows back-to-front by altitude stratum (zero-alloc\n  // insertion sort over bounded `_calloutCount <= 140`).\n  for (let i = 1; i < _calloutCount; i++) {',
+    );
   }
 
   if (normalized.endsWith('/src/render/cesium/applicationViewer.js')) {
@@ -1939,12 +2232,40 @@ export function injectOlivRuntimeHooks(code, id) {
       /requiresKeyId:\s*'aisstream',/,
       'requiresKeyId: null,',
     );
+    if (!next.includes('_olivRangeM')) {
+      next = next.replace(
+        'const rangeM = eyePos ? distance(eyePos, position) : NaN;\n    object.position = position;',
+        'const rangeM = eyePos ? distance(eyePos, position) : NaN;\n    object._olivRangeM = rangeM;\n    object.position = position;',
+      );
+    }
     if (!next.includes('__OLIV_DECLUTTER_VESSEL_LABELS__')) {
       next = next.replace(
         'const object = detectableObject(record, camPos);\n        if (object) result.push(object);\n      }\n      return result;',
         'const object = detectableObject(record, camPos);\n        if (object) result.push(object);\n      }\n      globalThis.__OLIV_DECLUTTER_VESSEL_LABELS__?.(result, selected?.id ?? null, view.pose?.height ?? globalThis.__OLIV_CAMERA_ALTITUDE_M__);\n      return result;',
       );
     }
+  }
+
+  // Surface ANCHORED / STATIONARY badge directly inside the selected vessel card header
+  if (
+    normalized.endsWith('/src/layers/vessels/cards.js') &&
+    !next.includes('__OLIV_SELECTED_VESSEL_STATUS__')
+  ) {
+    next = next.replace(
+      '      title: trimHudValue(displayVesselName(record), 32),\n      details,\n      selected: true,',
+      "      title: trimHudValue(displayVesselName(record), 32),\n      ...(() => {\n        const st = isFixed(mark) || record.virtual === true ? 'STATIONARY' : facts.speedKn !== null && facts.speedKn < 0.5 ? 'ANCHORED' : globalThis.__OLIV_SELECTED_VESSEL_STATUS__?.mmsi === String(record.mmsi || record.id || '') && globalThis.__OLIV_SELECTED_VESSEL_STATUS__?.anchoredOnly ? globalThis.__OLIV_SELECTED_VESSEL_STATUS__?.badge || 'ANCHORED' : null;\n        return st ? { status: st } : {};\n      })(),\n      details,\n      selected: true,",
+    );
+  }
+
+  // Surface resolved ORIGIN → DEST route inside the selected aircraft info card
+  if (
+    normalized.endsWith('/src/data/trackedReadout.js') &&
+    !next.includes('__OLIV_SELECTED_FLIGHT_ROUTE__')
+  ) {
+    next = next.replace(
+      '    details: Array.isArray(model.details)\n      ? model.details.map((line) => String(line))\n      : [],',
+      "    details: (() => {\n      const baseDetails = Array.isArray(model.details) ? model.details.map((line) => String(line)) : [];\n      const routeInfo = globalThis.__OLIV_SELECTED_FLIGHT_ROUTE__;\n      if (routeInfo && routeInfo.routeLabel && !baseDetails.some((l) => l.includes('→'))) {\n        const keyUpper = String(id || '').toUpperCase();\n        const titleUpper = String(title || '').toUpperCase();\n        const matchIcao = routeInfo.icao24 && keyUpper.includes(String(routeInfo.icao24).toUpperCase());\n        const matchCall = routeInfo.callsign && titleUpper.includes(String(routeInfo.callsign).toUpperCase());\n        if (matchIcao || matchCall) {\n          baseDetails.unshift(String(routeInfo.routeLabel));\n        }\n      }\n      return baseDetails;\n    })(),",
+    );
   }
 
   // Seed Street Traffic live mode synchronously from `window.__OLIV_RUNTIME_CONFIG__.hasTomtomKey`
@@ -1969,7 +2290,15 @@ export function injectOlivRuntimeHooks(code, id) {
     );
     next = next.replace(
       'layerState._liveMode = false;\n          layerState._flowStatusUnavailable = true;',
-      'const olivBootHasTomtom = Boolean(globalThis.__OLIV_RUNTIME_CONFIG__?.hasTomtomKey);\n          layerState._liveMode = olivBootHasTomtom;\n          layerState._flowStatusUnavailable = !olivBootHasTomtom;\n          if (olivBootHasTomtom) registerDynamicCredit(layerState._viewer, TOMTOM_CREDIT);',
+      'const olivBootHasTomtom = Boolean(globalThis.__OLIV_RUNTIME_CONFIG__?.hasTomtomKey);\n          layerState._liveMode = olivBootHasTomtom;\n          layerState._flowStatusUnavailable = !olivBootHasTomtom;\n          if (olivBootHasTomtom) {\n            layerState._flowStatusPromise = null;\n            registerDynamicCredit(layerState._viewer, TOMTOM_CREDIT);\n          }',
+    );
+    next = next.replace(
+      'if (!layerState._flowStatusPromise) return; // status check not started — sim mode',
+      'if (!layerState._flowStatusPromise) {\n        if (layerState._liveMode || globalThis.__OLIV_RUNTIME_CONFIG__?.hasTomtomKey) {\n          ensureFlowStatus(signal);\n        } else {\n          return; // status check not started — sim mode\n        }\n      }',
+    );
+    next = next.replace(
+      '    if (camera)\n      admitted.sort(\n        (a, b) =>\n          distanceSquared(camera, a.waypoints[0]) -\n          distanceSquared(camera, b.waypoints[0]),\n      );',
+      '    if (camera)\n      admitted.sort(\n        (a, b) =>\n          (layerState._liveMode\n            ? (a.simulatedOnly ? 1 : 0) - (b.simulatedOnly ? 1 : 0)\n            : 0) ||\n          distanceSquared(camera, a.waypoints[0]) -\n            distanceSquared(camera, b.waypoints[0]),\n      );',
     );
   }
 

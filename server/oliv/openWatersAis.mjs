@@ -859,6 +859,7 @@ export function createOpenWatersVesselsMiddleware({
   timeoutMs = DEFAULT_TIMEOUT_MS,
   cooldownMs = DEFAULT_COOLDOWN_MS,
   upstashCache = null,
+  onVesselRows = null,
   sleep = (ms) =>
     new Promise((resolve) => {
       const t = setTimeout(resolve, ms);
@@ -879,6 +880,17 @@ export function createOpenWatersVesselsMiddleware({
   let streamIdleTimer = null;
 
   function recordTrackSamples(rows) {
+    if (
+      typeof onVesselRows === 'function' &&
+      Array.isArray(rows) &&
+      rows.length > 0
+    ) {
+      try {
+        onVesselRows(rows);
+      } catch {
+        /* non-fatal vessel ring recorder hook */
+      }
+    }
     const cutoffSec = Math.floor(now() / 1000) - TRACK_RETENTION_SEC;
     for (const row of rows) {
       if (!row?.mmsi || !Number.isFinite(row.lat) || !Number.isFinite(row.lon))
@@ -896,7 +908,12 @@ export function createOpenWatersVesselsMiddleware({
         last.lat !== row.lat ||
         last.lon !== row.lon
       ) {
-        list.push({ lat: row.lat, lon: row.lon, t });
+        list.push({
+          lat: row.lat,
+          lon: row.lon,
+          t,
+          ...(Number.isFinite(row.speed) ? { speed: row.speed } : {}),
+        });
       }
       while (
         list.length > MAX_TRACK_SAMPLES ||

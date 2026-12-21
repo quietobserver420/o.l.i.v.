@@ -26,18 +26,27 @@
  *    while preserving moving and selected vessels.
  */
 
+import {
+  isStationaryBeaconText,
+  shouldSuppressFarUnnamedOrBeaconPill,
+} from './overlayStabilizer.mjs';
+
 const CONTROLLER_SYMBOL = Symbol.for('oliv.craftTrails.v301');
 const MAX_CLIENT_CRAFTS = 64;
 const MAX_CLIENT_POINTS_PER_CRAFT = 120;
 const MAX_MERGED_CLIENT_POINTS = 1024;
 const FEET_PER_METER = 3.280839895;
 const EARTH_RADIUS_M = 6_378_137.0;
+const CLIENT_ROUTE_CACHE_TTL_MS = 6 * 3_600_000;
+const CLIENT_ROUTE_TIMEOUT_MS = 2_500;
 
 export const TAKEOFF_GROUND_ALT_FEET = 1_500;
 export const ORIGIN_ARC_MIN_DISTANCE_KM = 15;
 export const ANCHOR_SPEED_THRESHOLD_KT = 0.5;
+export const ANCHOR_LOW_SPEED_KT = 2.0;
 export const ANCHOR_JITTER_RADIUS_M = 80;
-export const ANCHOR_MIN_DISPLACEMENT_M = 300;
+export const ANCHOR_SWING_RADIUS_M = 1_200;
+export const ANCHOR_MIN_DISPLACEMENT_M = 1_200;
 
 // Reusable module-level numeric Set for zero-allocation per-frame vessel label declutter
 const _occupiedVesselCells = new Set();
@@ -229,16 +238,21 @@ export function classifyAircraftOrigin(
 }
 
 /**
- * Filter `< 80 m` stationary AIS anchor-swing jitter spikes on client-merged
- * vessel tracks and suppress wake spikes whenever total displacement is `< 300 m`.
+ * Filter trailing low-speed (`< 2.0 kt`) anchorage swing loops within a
+ * `1,200 m` radius on stationary/anchored vessels (`currentSpeed < 0.5 kt`)
+ * and stationary channel beacons while preserving genuine inbound approach
+ * wakes originating outside `1,200 m`.
  */
 export function filterClientVesselAnchorJitter(
   points = [],
   speedKt = null,
   {
     jitterRadiusM = ANCHOR_JITTER_RADIUS_M,
+    swingRadiusM = ANCHOR_SWING_RADIUS_M,
+    lowSpeedKt = ANCHOR_LOW_SPEED_KT,
     minDisplacementM = ANCHOR_MIN_DISPLACEMENT_M,
     anchorSpeedKt = ANCHOR_SPEED_THRESHOLD_KT,
+    isStationaryBeacon = false,
   } = {},
 ) {
   const sorted = Array.isArray(points)
@@ -252,24 +266,33 @@ export function filterClientVesselAnchorJitter(
       : sorted.length > 0 && Number.isFinite(sorted[sorted.length - 1].speed)
         ? sorted[sorted.length - 1].speed
         : null;
-  const isAnchored = latestSpeed !== null && latestSpeed < anchorSpeedKt;
+  const isAnchored =
+    Boolean(isStationaryBeacon) ||
+    (latestSpeed !== null && latestSpeed < anchorSpeedKt);
+  const badgeLabel = isAnchored
+    ? isStationaryBeacon
+      ? 'STATIONARY'
+      : 'ANCHORED'
+    : null;
   if (sorted.length === 0) {
     return {
       points: [],
       isAnchored,
       totalDisplacementMeters: 0,
       suppressWakeSpike: isAnchored,
-      statusBadge: isAnchored ? 'ANCHORED' : null,
+      hasExternalApproach: false,
+      statusBadge: badgeLabel,
     };
   }
-  const filtered = [];
+  const anchorRef = sorted[sorted.length - 1];
+  const microFiltered = [];
   for (let i = 0; i < sorted.length; i += 1) {
     const pt = sorted[i];
-    if (filtered.length === 0) {
-      filtered.push(pt);
+    if (microFiltered.length === 0) {
+      microFiltered.push(pt);
       continue;
     }
-    const prev = filtered[filtered.length - 1];
+    const prev = microFiltered[microFiltered.length - 1];
     const stepM = haversineMeters(prev.lat, prev.lon, pt.lat, pt.lon);
     const ptStationary =
       (pt.speed !== undefined &&
@@ -277,9 +300,45 @@ export function filterClientVesselAnchorJitter(
         pt.speed < anchorSpeedKt) ||
       (isAnchored && (pt.speed === undefined || pt.speed === null));
     if (ptStationary && stepM < jitterRadiusM) continue;
-    filtered.push(pt);
+    microFiltered.push(pt);
   }
-  const anchorRef = sorted[sorted.length - 1];
+  let filtered = microFiltered;
+  if (isAnchored && microFiltered.length > 1) {
+    let lastApproachIdx = microFiltered.length - 1;
+    for (let i = microFiltered.length - 1; i >= 0; i -= 1) {
+      const pt = microFiltered[i];
+      const distToAnchorM = haversineMeters(
+        pt.lat,
+        pt.lon,
+        anchorRef.lat,
+        anchorRef.lon,
+      );
+      const ptLowSpeed =
+        pt.speed === undefined ||
+        pt.speed === null ||
+        Number(pt.speed) < lowSpeedKt;
+      if (distToAnchorM <= swingRadiusM && ptLowSpeed) {
+        lastApproachIdx = i - 1;
+      } else {
+        break;
+      }
+    }
+    if (lastApproachIdx < 0) {
+      filtered = [anchorRef];
+    } else {
+      const approach = microFiltered.slice(0, lastApproachIdx + 1);
+      const tail = approach[approach.length - 1];
+      if (
+        !tail ||
+        tail.lat !== anchorRef.lat ||
+        tail.lon !== anchorRef.lon ||
+        tail.t !== anchorRef.t
+      ) {
+        approach.push(anchorRef);
+      }
+      filtered = approach;
+    }
+  }
   let maxDispM = 0;
   for (let i = 0; i < filtered.length; i += 1) {
     const d = haversineMeters(
@@ -291,24 +350,29 @@ export function filterClientVesselAnchorJitter(
     if (d > maxDispM) maxDispM = d;
   }
   const totalDisplacementMeters = Math.round(maxDispM);
-  const suppressWakeSpike =
-    isAnchored && totalDisplacementMeters < minDisplacementM;
+  const hasExternalApproach =
+    filtered.length >= 2 && totalDisplacementMeters >= minDisplacementM;
+  const suppressWakeSpike = isAnchored && !hasExternalApproach;
   return {
     points: suppressWakeSpike ? [anchorRef] : filtered,
     isAnchored,
     totalDisplacementMeters,
     suppressWakeSpike,
-    statusBadge: isAnchored ? 'ANCHORED' : null,
+    hasExternalApproach,
+    statusBadge: badgeLabel,
   };
 }
 
 /**
  * Zero-allocation in-place de-cluttering of overlapping stationary (`< 0.5 kt`)
- * port-berth vessel detection callouts (`P.T. KOTOR` harbor pile-ups).
+ * port-berth vessel detection callouts (`P.T. KOTOR` harbor pile-ups) plus
+ * far-slant (`> 90 km`) / high-altitude (`> 80 km`) suppression of raw unnamed
+ * `MMSI <digits>` and stationary beacon (`ATON`) text pills while keeping all
+ * icons interactive on tap.
  *
  * Always preserves:
  *  - The selected vessel (`obj.sourceId === selectedId`)
- *  - Every moving vessel (`speed >= 0.5 kt`)
+ *  - Moving vessels with real names (`speed >= 0.5 kt`)
  *  - Close dockside inspection (`cameraHeightM < 1_500 m`)
  *  - One representative stationary vessel per altitude-scaled harbor cell
  */
@@ -317,7 +381,7 @@ export function declutterStationaryVesselLabels(
   selectedId = null,
   cameraHeightM = 20_000,
 ) {
-  if (!Array.isArray(objects) || objects.length <= 1) return 0;
+  if (!Array.isArray(objects) || objects.length === 0) return 0;
   const altM =
     typeof cameraHeightM === 'number' && Number.isFinite(cameraHeightM)
       ? cameraHeightM
@@ -337,6 +401,30 @@ export function declutterStationaryVesselLabels(
     const obj = objects[i];
     if (!obj || obj.skipLabel) continue;
     if (selectedId != null && obj.sourceId === selectedId) continue;
+
+    // Suppress unnamed MMSI <digits> and stationary beacon (ATON) text pills
+    // at far slant distances (> 90 km) or high camera altitudes (> 80 km).
+    const labelText =
+      typeof obj.name === 'string' && obj.name.length > 0
+        ? obj.name
+        : typeof obj.id === 'string'
+          ? obj.id
+          : '';
+    const slantM = typeof obj._olivRangeM === 'number' ? obj._olivRangeM : NaN;
+    if (
+      shouldSuppressFarUnnamedOrBeaconPill(
+        labelText,
+        obj.shipType || obj.typeBroad || '',
+        obj.virtual === true,
+        slantM,
+        altM,
+      )
+    ) {
+      obj.skipLabel = true;
+      suppressed += 1;
+      continue;
+    }
+
     const spd = obj._labelSpeed;
     // Always preserve moving vessels (`>= 0.5 kt`)
     if (
@@ -533,6 +621,78 @@ export function installCraftTrails(
     return Array.isArray(list) ? [...list] : [];
   };
 
+  const clientRouteCache = new Map();
+
+  const fetchClientCallsignRoute = async (rawCallsign, signal) => {
+    const clean = String(rawCallsign || '')
+      .trim()
+      .toUpperCase()
+      .replace(/[^A-Z0-9]/g, '');
+    if (!clean || clean.length < 3 || clean.length > 10) return null;
+    const cached = clientRouteCache.get(clean);
+    if (cached && Date.now() - cached.at < CLIENT_ROUTE_CACHE_TTL_MS) {
+      return cached.value;
+    }
+    try {
+      const timeoutSignal =
+        typeof AbortSignal !== 'undefined' &&
+        typeof AbortSignal.timeout === 'function'
+          ? AbortSignal.timeout(CLIENT_ROUTE_TIMEOUT_MS)
+          : null;
+      const combinedSignal =
+        signal && timeoutSignal && typeof AbortSignal.any === 'function'
+          ? AbortSignal.any([signal, timeoutSignal])
+          : timeoutSignal || signal;
+      const resp = await doFetch(
+        `https://api.adsbdb.com/v0/callsign/${encodeURIComponent(clean)}`,
+        {
+          headers: { Accept: 'application/json' },
+          ...(combinedSignal ? { signal: combinedSignal } : {}),
+        },
+      );
+      if (!resp || !resp.ok) return null;
+      const data = await resp.json().catch(() => null);
+      const fr = data?.response?.flightroute || data?.flightroute || null;
+      if (!fr || typeof fr !== 'object') return null;
+      const mapAp = (ap) => {
+        if (!ap || typeof ap !== 'object') return null;
+        const iata = String(ap.iata_code || ap.iata || '')
+          .trim()
+          .toUpperCase();
+        const icao = String(ap.icao_code || ap.icao || '')
+          .trim()
+          .toUpperCase();
+        const code = iata || icao;
+        const lat = finiteNum(ap.latitude ?? ap.lat);
+        const lon = finiteNum(ap.longitude ?? ap.lon ?? ap.lng);
+        if (!code || lat === null || lon === null) return null;
+        return {
+          code,
+          iata: iata || null,
+          icao: icao || null,
+          name: String(ap.name || code).trim(),
+          lat,
+          lon,
+        };
+      };
+      const originAirport = mapAp(fr.origin);
+      const destinationAirport = mapAp(fr.destination);
+      if (!originAirport && !destinationAirport) return null;
+      const value = {
+        originAirport,
+        destinationAirport,
+        source: 'browser_adsbdb_cors',
+      };
+      clientRouteCache.set(clean, { at: Date.now(), value });
+      if (clientRouteCache.size > 128) {
+        clientRouteCache.delete(clientRouteCache.keys().next().value);
+      }
+      return value;
+    } catch {
+      return null;
+    }
+  };
+
   const renderBackfill = ({
     kind,
     id,
@@ -544,9 +704,13 @@ export function installCraftTrails(
     originPixelOffset = null,
     anchoredOnly = false,
     statusBadge = '',
+    cardStatusBadge = '',
+    routeLabel = '',
     anchorPosition = null,
     originStatus = null,
     lookbackHours = null,
+    omitTrackStartBanner = false,
+    suppressAnchoredBillboard = false,
   }) => {
     const bridge = getRenderBridge();
     const renderedCount =
@@ -562,7 +726,28 @@ export function installCraftTrails(
         anchoredOnly,
         statusBadge,
         anchorPosition,
+        omitTrackStartBanner,
+        suppressAnchoredBillboard,
       }) ?? 0;
+    if (kind === 'aircraft') {
+      if (routeLabel) {
+        targetWindow.__OLIV_SELECTED_FLIGHT_ROUTE__ = {
+          icao24: id,
+          routeLabel,
+        };
+      } else if (targetWindow.__OLIV_SELECTED_FLIGHT_ROUTE__?.icao24 === id) {
+        delete targetWindow.__OLIV_SELECTED_FLIGHT_ROUTE__;
+      }
+    } else if (kind === 'vessel') {
+      if (cardStatusBadge) {
+        targetWindow.__OLIV_SELECTED_VESSEL_STATUS__ = {
+          mmsi: id,
+          badge: cardStatusBadge,
+        };
+      } else if (targetWindow.__OLIV_SELECTED_VESSEL_STATUS__?.mmsi === id) {
+        delete targetWindow.__OLIV_SELECTED_VESSEL_STATUS__;
+      }
+    }
     state[kind] = {
       kind,
       id,
@@ -573,8 +758,12 @@ export function installCraftTrails(
       hasOriginArc: Boolean(originArc),
       originArc: originArc ? { ...originArc } : null,
       originStatus: originStatus ? { ...originStatus } : null,
+      routeLabel: routeLabel || '',
       anchoredOnly: Boolean(anchoredOnly),
       statusBadge: statusBadge || '',
+      cardStatusBadge: cardStatusBadge || '',
+      omitTrackStartBanner: Boolean(omitTrackStartBanner),
+      suppressAnchoredBillboard: Boolean(suppressAnchoredBillboard),
       lookbackHours,
       updatedAt: Date.now(),
     };
@@ -588,6 +777,8 @@ export function installCraftTrails(
     color,
     callsign = '',
     vesselLabel = '',
+    vesselType = '',
+    isVirtual = false,
     speedKt = null,
     livePoint = null,
     clientPoints = null,
@@ -614,7 +805,9 @@ export function installCraftTrails(
     let resolvedCallsign = String(callsign || '').trim();
     let resolvedVesselName = String(vesselLabel || '').trim();
     let serverOriginAirport = null;
+    let serverDestAirport = null;
     let serverOriginStatus = null;
+    let serverRouteLabel = '';
     let serverAnchoredSuppressed = false;
     let serverLookbackHours = null;
 
@@ -632,7 +825,11 @@ export function installCraftTrails(
           if (kind === 'aircraft') {
             if (data.callsign) resolvedCallsign = String(data.callsign).trim();
             if (data.originAirport) serverOriginAirport = data.originAirport;
+            if (data.destinationAirport) {
+              serverDestAirport = data.destinationAirport;
+            }
             if (data.originStatus) serverOriginStatus = data.originStatus;
+            if (data.route?.label) serverRouteLabel = String(data.route.label);
           } else if (kind === 'vessel') {
             if (data.vesselName) {
               resolvedVesselName = String(data.vesselName).trim();
@@ -660,12 +857,41 @@ export function installCraftTrails(
     );
 
     if (kind === 'aircraft') {
+      // Browser-side CORS try-first fallback from user's residential/5G IP when
+      // server route resolution did not find origin/destination.
+      if (!serverOriginAirport && resolvedCallsign) {
+        const clientRoute = await fetchClientCallsignRoute(
+          resolvedCallsign,
+          ac?.signal,
+        );
+        if (clientRoute) {
+          if (clientRoute.originAirport) {
+            serverOriginAirport = clientRoute.originAirport;
+          }
+          if (!serverDestAirport && clientRoute.destinationAirport) {
+            serverDestAirport = clientRoute.destinationAirport;
+          }
+        }
+      }
       const originMeta = classifyAircraftOrigin(merged, {
         callsign: resolvedCallsign,
         originAirport: serverOriginAirport,
         serverOriginStatus,
         arcColor: '#F59E0B',
       });
+      const origCode =
+        serverOriginAirport?.code ||
+        serverOriginAirport?.iata ||
+        originMeta.originArc?.fromCode ||
+        '';
+      const destCode = serverDestAirport?.code || serverDestAirport?.iata || '';
+      const routeLabel =
+        serverRouteLabel ||
+        (origCode && destCode
+          ? `${origCode} → ${destCode}`
+          : origCode
+            ? `${origCode} DEP`
+            : '');
       return renderBackfill({
         kind: 'aircraft',
         id,
@@ -676,11 +902,23 @@ export function installCraftTrails(
         originArc: originMeta.originArc,
         originPixelOffset: { x: 22, y: -26 },
         originStatus: originMeta,
+        routeLabel,
+        // Never clutter the 3D globe with a bulky floating `<CALLSIGN> TRACK START · FLxxx` banner;
+        // render at most a subtle 6px dot when airborne without a takeoff fix.
+        omitTrackStartBanner: !originMeta.startsOnGround,
       });
     }
 
-    // Vessel wake jitter filtering & anchored spike suppression
-    const jitter = filterClientVesselAnchorJitter(merged, speedKt);
+    // Vessel 1,200m anchorage swing filter & stationary buoy/beacon handling
+    const isBeacon = isStationaryBeaconText(
+      resolvedVesselName,
+      vesselType,
+      isVirtual,
+    );
+    const jitter = filterClientVesselAnchorJitter(merged, speedKt, {
+      isStationaryBeacon: isBeacon,
+    });
+    const cardBadge = jitter.statusBadge || (isBeacon ? 'STATIONARY' : '');
     const shouldSuppressSpike =
       jitter.suppressWakeSpike ||
       (serverAnchoredSuppressed &&
@@ -691,9 +929,10 @@ export function installCraftTrails(
         livePoint ||
         merged[merged.length - 1] ||
         null;
+      const badgeWord = isBeacon ? 'STATIONARY' : 'ANCHORED';
       const badge = resolvedVesselName
-        ? `${resolvedVesselName} · ANCHORED`
-        : 'ANCHORED';
+        ? `${resolvedVesselName} · ${badgeWord}`
+        : badgeWord;
       return renderBackfill({
         kind: 'vessel',
         id,
@@ -703,9 +942,13 @@ export function installCraftTrails(
         originLabel: badge,
         anchoredOnly: true,
         statusBadge: badge,
+        cardStatusBadge: badgeWord,
         anchorPosition: anchorPt,
         originPixelOffset: { x: 28, y: -26 },
         lookbackHours: serverLookbackHours,
+        // Render ANCHORED/STATIONARY directly inside the vessel info card header
+        // rather than floating a duplicate 3D billboard behind the hull.
+        suppressAnchoredBillboard: true,
       });
     }
 
@@ -721,7 +964,9 @@ export function installCraftTrails(
       originLabel: depLabel,
       originPixelOffset: { x: 22, y: -22 },
       statusBadge: jitter.statusBadge || '',
+      cardStatusBadge: cardBadge,
       lookbackHours: serverLookbackHours,
+      suppressAnchoredBillboard: false,
     });
   };
 
@@ -762,11 +1007,20 @@ export function installCraftTrails(
     const clean = extractMmsi({ mmsi });
     if (!clean) return Promise.resolve(null);
     const speedKt = finiteNum(opts.speedKt ?? opts.speed);
+    const vesselType = String(opts.type || opts.shipType || '');
+    const isVirtual = Boolean(opts.virtual);
+    const isBeacon =
+      Boolean(opts.isStationaryBeacon) ||
+      isStationaryBeaconText(opts.label || '', vesselType, isVirtual);
     const params = new URLSearchParams({ mmsi: clean });
     if (speedKt !== null) params.set('speed', String(speedKt));
+    if (isBeacon) params.set('beacon', '1');
     if (opts.hours && Number.isFinite(Number(opts.hours))) {
       params.set('hours', String(Math.round(Number(opts.hours))));
-    } else if (speedKt !== null && speedKt < ANCHOR_SPEED_THRESHOLD_KT) {
+    } else if (
+      isBeacon ||
+      (speedKt !== null && speedKt < ANCHOR_SPEED_THRESHOLD_KT)
+    ) {
       params.set('hours', '168');
     }
     return fetchAndRender({
@@ -775,6 +1029,8 @@ export function installCraftTrails(
       endpoint: `/api/oliv/tracks/vessel?${params.toString()}`,
       color: '#22D3EE',
       vesselLabel: opts.label || '',
+      vesselType,
+      isVirtual,
       speedKt,
       livePoint: opts.livePoint || null,
       clientPoints: opts.clientPoints || null,
@@ -786,10 +1042,13 @@ export function installCraftTrails(
     for (const k of kinds) {
       if (k === 'aircraft') {
         activeAircraftId = null;
+        delete targetWindow.__OLIV_SELECTED_FLIGHT_ROUTE__;
         if (routeRecheckTimer !== null) {
           clearTimeout(routeRecheckTimer);
           routeRecheckTimer = null;
         }
+      } else if (k === 'vessel') {
+        delete targetWindow.__OLIV_SELECTED_VESSEL_STATUS__;
       }
       try {
         activeControllers[k]?.abort?.();
@@ -893,6 +1152,9 @@ export function installCraftTrails(
       );
       void selectVessel(mmsi, {
         label: detail.name || detail.properties?.name || '',
+        type: detail.type || detail.properties?.type || '',
+        shipType: detail.shipType || detail.properties?.shipType || '',
+        virtual: Boolean(detail.virtual ?? detail.properties?.virtual),
         speedKt,
         livePoint:
           Number.isFinite(detail.latitude) && Number.isFinite(detail.longitude)

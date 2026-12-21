@@ -37,6 +37,7 @@ import {
   haversineDistanceKm,
   installMyLocationBeacon,
 } from './myLocation.mjs';
+import { installOverlayStabilizer } from './overlayStabilizer.mjs';
 import { installSovereignVault } from './storageVault.mjs';
 
 export {
@@ -47,6 +48,7 @@ export {
   installHibernateGuard,
   installMyLocationBeacon,
   installOlivBrandMotion,
+  installOverlayStabilizer,
   installSovereignVault,
   isFeedRefreshUrl,
   OLIV_BRAND_COLORS,
@@ -1874,6 +1876,7 @@ export function bootOliv(targetWindow = globalThis) {
       targetWindow.__OLIV_ON_CESIUM_VIEWER__;
   }
 
+  const overlayStabilizer = installOverlayStabilizer(targetWindow);
   const myLocation = installMyLocationBeacon(targetWindow, {
     vault,
     hibernateGuard,
@@ -1930,6 +1933,7 @@ export function bootOliv(targetWindow = globalThis) {
   return {
     vault,
     hibernateGuard,
+    overlayStabilizer,
     myLocation,
     craftTrails,
     diagnosticsModal,
@@ -1942,6 +1946,7 @@ export function bootOliv(targetWindow = globalThis) {
       diagnosticsModal?.disconnect();
       craftTrails?.disconnect();
       myLocation?.disconnect();
+      overlayStabilizer?.disconnect();
       watchdog?.disconnect();
       mobileUx?.disconnect();
       brandMotion?.disconnect();

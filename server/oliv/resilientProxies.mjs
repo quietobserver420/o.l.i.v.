@@ -41,11 +41,15 @@ import { fetchRegionalPlace } from '../providers/regional/place.js';
 import { validRegionalPoint } from '../providers/regional/query.js';
 import { fetchRegionalWeather } from '../providers/regional/weather.js';
 import { isCloudRunEnvironment } from './cloudAuthGate.mjs';
+import {
+  OPENSKY_FAST_TIMEOUT_MS,
+  OPENSKY_SHARED_COOLDOWN_MS,
+} from './openSkyCircuitBreaker.mjs';
 import { createUpstashCache, sanitizeEnvSecret } from './upstashCache.mjs';
 
 export const RESILIENT_UPSTREAM_TIMEOUT_MS = 3500;
-export const OPENSKY_CONNECT_TIMEOUT_MS = 2_000;
-export const OPENSKY_DATACENTER_COOLDOWN_MS = 30 * 60_000;
+export const OPENSKY_CONNECT_TIMEOUT_MS = OPENSKY_FAST_TIMEOUT_MS;
+export const OPENSKY_DATACENTER_COOLDOWN_MS = OPENSKY_SHARED_COOLDOWN_MS;
 const OPENSKY_STATES_URL =
   'https://opensky-network.org/api/states/all?extended=1';
 export const ADSB_FI_BASE = 'https://opendata.adsb.fi/api/v3';
@@ -356,6 +360,7 @@ export function createResilientFlightsMiddleware({
   adsbLolCooldownMs = ADSB_LOL_COOLDOWN_MS,
   upstashCache = null,
   onFlightStates = null,
+  openSkyBreaker = null,
   sleep = (ms) =>
     new Promise((resolve) => {
       const t = setTimeout(resolve, ms);
@@ -708,10 +713,25 @@ export function createResilientFlightsMiddleware({
     return true;
   }
 
+  function tripOpenSkyCooldown(reason, statusCode, waitMs, atMs = now()) {
+    cooldownStatus = statusCode;
+    cooldownUntil = Math.max(cooldownUntil, atMs + waitMs);
+    openSkyBreaker?.trip?.(reason, statusCode, waitMs, atMs);
+  }
+
+  function isOpenSkyCoolingDown(atMs = now()) {
+    return atMs < cooldownUntil || Boolean(openSkyBreaker?.isOpen?.(atMs));
+  }
+
   async function fetchOpenSkyFast() {
     return coalesceProxyRequest(globalInFlight, 'global', async () => {
       const currentEnv = env() || {};
       const datacenterMode = isCloudRunEnvironment(currentEnv);
+      const sharedWaitMs = openSkyBreaker
+        ? openSkyDatacenterCooldownMs
+        : datacenterMode
+          ? openSkyDatacenterCooldownMs
+          : DEFAULT_COOLDOWN_MS;
       const startedAt = now();
       const headers = {
         Accept: 'application/json',
@@ -737,12 +757,7 @@ export function createResilientFlightsMiddleware({
             ),
           ]);
           if (token === TIMED_OUT) {
-            cooldownStatus = 504;
-            cooldownUntil =
-              now() +
-              (datacenterMode
-                ? openSkyDatacenterCooldownMs
-                : DEFAULT_COOLDOWN_MS);
+            tripOpenSkyCooldown('opensky_oauth_timeout', 504, sharedWaitMs);
             return { ok: false, status: 504 };
           }
           if (token) headers.Authorization = `Bearer ${token}`;
@@ -756,13 +771,20 @@ export function createResilientFlightsMiddleware({
       const signal = withTimeoutSignal(remainingTimeoutMs);
       const upstream = await fetchImpl(OPENSKY_STATES_URL, { headers, signal });
       if (!upstream.ok) {
-        cooldownStatus = upstream.status;
-        if (datacenterMode && upstream.status === 403) {
-          cooldownUntil = now() + openSkyDatacenterCooldownMs;
+        if (upstream.status === 403) {
+          tripOpenSkyCooldown('opensky_http_403', 403, sharedWaitMs);
         } else if (upstream.status === 429) {
-          cooldownUntil = now() + openSkyRateLimitCooldownMs(upstream);
+          tripOpenSkyCooldown(
+            'opensky_http_429',
+            429,
+            openSkyRateLimitCooldownMs(upstream),
+          );
         } else {
-          cooldownUntil = now() + DEFAULT_COOLDOWN_MS;
+          tripOpenSkyCooldown(
+            `opensky_http_${upstream.status}`,
+            upstream.status,
+            DEFAULT_COOLDOWN_MS,
+          );
         }
         void upstream.body?.cancel?.().catch?.(() => {});
         return { ok: false, status: upstream.status };
@@ -772,11 +794,22 @@ export function createResilientFlightsMiddleware({
         MAX_FLIGHT_BYTES,
         signal,
       );
+      if (typeof onFlightStates === 'function') {
+        try {
+          const parsed = JSON.parse(body);
+          if (Array.isArray(parsed?.states) && parsed.states.length > 0) {
+            onFlightStates(parsed.states, parsed.time, 'opensky');
+          }
+        } catch {
+          /* non-fatal rolling observation hook */
+        }
+      }
       const gzip = await gzipBody(body);
       cacheBody = body;
       cacheGzip = gzip;
       cacheAt = now();
       cooldownUntil = 0;
+      openSkyBreaker?.recordSuccess?.();
       return { ok: true, status: 200, body, gzip };
     }).promise;
   }
@@ -809,7 +842,7 @@ export function createResilientFlightsMiddleware({
         return undefined;
       }
 
-      if (currentNow < cooldownUntil) {
+      if (isOpenSkyCoolingDown(currentNow)) {
         if (cacheBody) {
           const encoded = encodedBody(req, cacheBody, cacheGzip);
           res.writeHead(200, {
@@ -855,13 +888,13 @@ export function createResilientFlightsMiddleware({
           return undefined;
         }
       } catch {
-        cooldownStatus = 504;
         const currentEnv = env() || {};
-        cooldownUntil =
-          now() +
-          (isCloudRunEnvironment(currentEnv)
+        const waitMs = openSkyBreaker
+          ? openSkyDatacenterCooldownMs
+          : isCloudRunEnvironment(currentEnv)
             ? openSkyDatacenterCooldownMs
-            : DEFAULT_COOLDOWN_MS);
+            : DEFAULT_COOLDOWN_MS;
+        tripOpenSkyCooldown('opensky_timeout', 504, waitMs);
       }
 
       if (cacheBody) {

@@ -419,12 +419,16 @@ export function createOlivRuntimeConfigHandler({
 export function createTomTomEnvSanitizerMiddleware({
   env = () => process.env,
 } = {}) {
-  return (_req, _res, next) => {
+  const syncKey = () => {
     const currentEnv = env() || {};
     const cleaned = sanitizeEnvSecret(currentEnv.TOMTOM_API_KEY);
     if (cleaned && process.env.TOMTOM_API_KEY !== cleaned) {
       process.env.TOMTOM_API_KEY = cleaned;
     }
+  };
+  syncKey();
+  return (_req, _res, next) => {
+    syncKey();
     next();
   };
 }

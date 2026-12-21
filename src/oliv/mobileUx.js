@@ -332,7 +332,6 @@ body[data-oliv-toast-active='true'] #global-loading-status {
     top: calc(env(safe-area-inset-top, 0px) + 174px) !important;
   }
 
-  body.oliv-mobile #oliv-hud-toast,
   body.oliv-mobile #toast {
     top: calc(env(safe-area-inset-top, 0px) + 104px) !important;
     bottom: auto !important;
@@ -340,6 +339,29 @@ body[data-oliv-toast-active='true'] #global-loading-status {
     right: auto !important;
     transform: none !important;
     max-width: calc(100vw - 88px) !important;
+    box-sizing: border-box !important;
+    text-align: left !important;
+    white-space: normal !important;
+    overflow-wrap: anywhere !important;
+    line-height: 1.3 !important;
+  }
+
+  body.oliv-mobile #oliv-hud-toast-stack {
+    left: 12px !important;
+    right: auto !important;
+    transform: none !important;
+    max-width: calc(100vw - 88px) !important;
+    box-sizing: border-box !important;
+  }
+
+  body.oliv-mobile #oliv-hud-toast {
+    position: relative !important;
+    top: auto !important;
+    bottom: auto !important;
+    left: auto !important;
+    right: auto !important;
+    transform: none !important;
+    max-width: 100% !important;
     box-sizing: border-box !important;
     text-align: left !important;
     white-space: normal !important;

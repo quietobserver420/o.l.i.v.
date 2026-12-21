@@ -214,8 +214,12 @@ test('Stage 3.0.2 Gate 2: tar1090 current-leg splitting, honest TAKEOFF vs TRACK
       }
 
       // Anchored vessel (GLBS THALIA, mmsi 538009999, speed 0.1 kt): extended 168h lookback
-      // returns only < 50 m anchor-swing GPS jitter spikes -> must suppress wake spike & badge ANCHORED
-      if (u.includes('ais.openwaters.io/v1/vessels/538009999/track?hours=168')) {
+      // uses valid Open Waters /v1/ ?from=&to= ISO params and returns < 50 m swing jitter -> ANCHORED
+      if (
+        u.includes('ais.openwaters.io/v1/vessels/538009999/track?') &&
+        u.includes('from=') &&
+        u.includes('to=')
+      ) {
         return new Response(
           JSON.stringify({
             vessel: { name: 'GLBS THALIA', destination: 'PORT LINCOLN' },
@@ -307,22 +311,27 @@ test('Stage 3.0.2 Gate 2: tar1090 current-leg splitting, honest TAKEOFF vs TRACK
   assert.ok(ves.json.totalDisplacementMeters < 300);
   assert.equal(ves.json.points.length, 1, 'Anchored jitter spike polyline must be suppressed');
   assert.ok(
-    fetchLog.some((u) => u.includes('/vessels/538009999/track?hours=168')),
-    'Anchored vessel must query extended 168h Open Waters window',
+    fetchLog.some(
+      (u) =>
+        u.includes('/vessels/538009999/track?') &&
+        u.includes('from=') &&
+        u.includes('to='),
+    ),
+    'Anchored vessel must query extended 168h Open Waters window using valid from/to params',
   );
 
-  // Verify moving approach into anchorage (>300m) is preserved while dropping <80m anchor swings
+  // Verify moving approach into anchorage (> 1,200 m) is preserved while dropping < 1,200 m low-speed anchor swings
   const mixedApproach = filterVesselAnchorJitter(
     [
       { t: 1000, lat: -34.78, lon: 135.92, speed: 9.5 },
       { t: 2000, lat: -34.72, lon: 135.87, speed: 0.2 },
-      { t: 2300, lat: -34.7201, lon: 135.8701, speed: 0.1 }, // < 80 m jitter dropped
-      { t: 2600, lat: -34.7199, lon: 135.8699, speed: 0.0 }, // < 80 m jitter dropped
+      { t: 2300, lat: -34.7201, lon: 135.8701, speed: 0.1 }, // < 1,200 m swing jitter dropped
+      { t: 2600, lat: -34.7199, lon: 135.8699, speed: 0.0 }, // < 1,200 m swing jitter dropped
     ],
     0.0,
   );
   assert.equal(mixedApproach.suppressWakeSpike, false);
-  assert.equal(mixedApproach.points.length, 2, 'Inbound approach preserved, <80m swing jitter removed');
+  assert.equal(mixedApproach.points.length, 2, 'Inbound approach preserved, < 1,200 m swing jitter removed');
 
   const clientJitter = filterClientVesselAnchorJitter(
     [
@@ -354,13 +363,14 @@ test('Stage 3.0.2 Gate 2: tar1090 current-leg splitting, honest TAKEOFF vs TRACK
   assert.equal(portBerthObjects[3].skipLabel, true, 'Overlapping moored vessel suppressed');
   assert.equal(portBerthObjects[4].skipLabel, false, 'Moving vessel (>=0.5 kt) always stays legible');
 
-  // 5. Verify live diagnostics probe helper returns all 12 boolean envKeys (zero secrets) & 5 feeds
+  // 5. Verify live diagnostics probe helper returns all 12 boolean envKeys (zero secrets) & 6 live feeds
   const diagReport = await runLiveFeedDiagnostics({
     currentEnv: {
       GEMINI_API_KEY: 'super-secret-gemini-val',
       OLIV_ACCESS_KEY: 'super-secret-passcode-val',
       OPENSKY_CLIENT_ID: 'super-secret-os-id',
       OPENSKY_CLIENT_SECRET: 'super-secret-os-sec',
+      TOMTOM_API_KEY: 'super-secret-tomtom-key',
       UPSTASH_REDIS_REST_URL: 'https://secret-upstash.example.com',
       UPSTASH_REDIS_REST_TOKEN: 'super-secret-upstash-tok',
     },
@@ -373,7 +383,7 @@ test('Stage 3.0.2 Gate 2: tar1090 current-leg splitting, honest TAKEOFF vs TRACK
   for (const key of CLOUDRUN_DIAGNOSTIC_KEYS) {
     assert.equal(typeof diagReport.envKeys[key], 'boolean', `${key} must be boolean`);
   }
-  assert.equal(diagReport.feeds.length, 5);
+  assert.equal(diagReport.feeds.length, 6);
   assert.ok(diagReport.feeds.every((f) => f.reachable && typeof f.latencyMs === 'number'));
 });
 
@@ -421,7 +431,11 @@ test('Stage 3.0.2 Gate 3–5: Production Cloud Run + Headless Chrome 390x844 & 1
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
     }
-    if (u.includes('ais.openwaters.io/v1/vessels/538009999/track?hours=168')) {
+    if (
+      u.includes('ais.openwaters.io/v1/vessels/538009999/track?') &&
+      u.includes('from=') &&
+      u.includes('to=')
+    ) {
       return new Response(
         JSON.stringify({
           vessel: { name: 'GLBS THALIA', destination: 'PORT LINCOLN' },
@@ -433,7 +447,17 @@ test('Stage 3.0.2 Gate 3–5: Production Cloud Run + Headless Chrome 390x844 & 1
         { status: 200, headers: { 'Content-Type': 'application/json' } },
       );
     }
-    if (u.includes('globe.adsb.fi') || u.includes('opensky-network.org') || u.includes('ais.openwaters.io') || u.includes('usgs.gov') || u.includes('noaa.gov')) {
+    if (
+      u.includes('opendata.adsb.fi') ||
+      u.includes('adsb.lol') ||
+      u.includes('adsbdb.com') ||
+      u.includes('globe.adsb.fi') ||
+      u.includes('opensky-network.org') ||
+      u.includes('ais.openwaters.io') ||
+      u.includes('tomtom.com') ||
+      u.includes('usgs.gov') ||
+      u.includes('noaa.gov')
+    ) {
       return new Response(JSON.stringify({ ok: true, access_token: 'tok', expires_in: 1800 }), {
         status: 200,
         headers: { 'Content-Type': 'application/json' },
@@ -501,7 +525,7 @@ test('Stage 3.0.2 Gate 3–5: Production Cloud Run + Headless Chrome 390x844 & 1
   const pingBody = await pingRes.text();
   assert.equal(pingBody.includes('secret-'), false);
   const pingJson = JSON.parse(pingBody);
-  assert.equal(pingJson.feeds.length, 5);
+  assert.equal(pingJson.feeds.length, 6);
   assert.equal(Object.keys(pingJson.envKeys).length, 12);
 
   // Launch headless Chrome at 390x844 mobile viewport
@@ -1025,7 +1049,7 @@ test('Stage 3.0.2 Gate 3–5: Production Cloud Run + Headless Chrome 390x844 & 1
     await waitUntil(
       () =>
         document.querySelectorAll('#oliv-diag-feed-list .odm-feed-row')
-          .length === 5,
+          .length === 6,
       4000,
     );
     const diagFeedRows = document.querySelectorAll('#oliv-diag-feed-list .odm-feed-row').length;
@@ -1114,10 +1138,10 @@ test('Stage 3.0.2 Gate 3–5: Production Cloud Run + Headless Chrome 390x844 & 1
   }
   assert.equal(studioAndDiagAudit.tab4Overflow, true, 'Tab 4 must have zero horizontal overflow at 390x844');
 
-  // In-App Provider & Feed Diagnostics modal (12 boolean flags, 5 live feed probes, zero secrets)
+  // In-App Provider & Feed Diagnostics modal (12 boolean flags, 6 live feed probes, zero secrets)
   assert.equal(studioAndDiagAudit.diagVisible, true);
   assert.equal(studioAndDiagAudit.diagKeyCount, 12);
-  assert.equal(studioAndDiagAudit.diagFeedRows, 5);
+  assert.equal(studioAndDiagAudit.diagFeedRows, 6);
   assert.equal(studioAndDiagAudit.diagSecretLeak, false);
   assert.equal(studioAndDiagAudit.diagHasConfiguredPill, true);
   assert.equal(studioAndDiagAudit.diagHasMissingPill, true);

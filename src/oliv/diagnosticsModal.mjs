@@ -167,7 +167,8 @@ const DIAG_CSS = `
   background: rgba(16, 185, 129, 0.16);
   color: #6ee7b7;
 }
-#${MODAL_ID} .odm-pill-missing {
+#${MODAL_ID} .odm-pill-missing,
+#${MODAL_ID} .odm-pill-warn {
   border-color: rgba(245, 158, 11, 0.55);
   background: rgba(245, 158, 11, 0.14);
   color: #fcd34d;
@@ -242,6 +243,104 @@ function el(doc, tag, props = {}, children = []) {
     );
   }
   return node;
+}
+
+/**
+ * Honest feed probe badge classifier:
+ *  - Only HTTP `2xx` (`reachable === true` and `!(status >= 400)`) renders green `OK`.
+ *  - `403` renders red `WAF_BLOCKED`; `429` renders amber `RATE_LIMITED`;
+ *    `timeout` renders amber `TIMEOUT`; any other `>= 400` or unreachable
+ *    response renders red `ERROR` (never green `OK · 403` or `OK · 400`).
+ */
+export function classifyFeedRowBadge(feed = {}) {
+  const detail = String(feed?.detail || '')
+    .trim()
+    .toUpperCase();
+  const rawBadge = String(feed?.badge || '')
+    .trim()
+    .toUpperCase();
+  const statusNum =
+    feed?.status === null || feed?.status === undefined || feed?.status === ''
+      ? NaN
+      : Number(feed.status);
+  const latencyMs = Number.isFinite(Number(feed?.latencyMs))
+    ? Math.max(0, Math.round(Number(feed.latencyMs)))
+    : 0;
+
+  if (detail === 'MISSING_ENV' || rawBadge === 'MISSING_ENV') {
+    return {
+      ok: false,
+      badge: 'MISSING_ENV',
+      pillClass: 'odm-pill odm-pill-missing',
+      text: `MISSING_ENV · ${latencyMs}ms`,
+    };
+  }
+
+  const isHttpError = Number.isFinite(statusNum) && statusNum >= 400;
+  const isOk =
+    Boolean(feed?.reachable) &&
+    !isHttpError &&
+    rawBadge !== 'ERROR' &&
+    rawBadge !== 'WAF_BLOCKED' &&
+    rawBadge !== 'TIMEOUT' &&
+    rawBadge !== 'RATE_LIMITED';
+
+  if (isOk) {
+    const code = Number.isFinite(statusNum) ? statusNum : 200;
+    return {
+      ok: true,
+      badge: 'OK',
+      pillClass: 'odm-pill odm-pill-ok',
+      text: `OK · ${code} · ${latencyMs}ms`,
+    };
+  }
+
+  if (
+    statusNum === 403 ||
+    rawBadge === 'WAF_BLOCKED' ||
+    detail === 'WAF_BLOCKED'
+  ) {
+    return {
+      ok: false,
+      badge: 'WAF_BLOCKED',
+      pillClass: 'odm-pill odm-pill-err',
+      text: `WAF_BLOCKED${Number.isFinite(statusNum) ? ` (${statusNum})` : ' (403)'} · ${latencyMs}ms`,
+    };
+  }
+
+  if (
+    statusNum === 429 ||
+    rawBadge === 'RATE_LIMITED' ||
+    detail === 'RATE_LIMITED'
+  ) {
+    return {
+      ok: false,
+      badge: 'RATE_LIMITED',
+      pillClass: 'odm-pill odm-pill-warn',
+      text: `RATE_LIMITED (429) · ${latencyMs}ms`,
+    };
+  }
+
+  if (
+    rawBadge === 'TIMEOUT' ||
+    detail === 'TIMEOUT' ||
+    detail.includes('TIMEOUT')
+  ) {
+    return {
+      ok: false,
+      badge: 'TIMEOUT',
+      pillClass: 'odm-pill odm-pill-warn',
+      text: `TIMEOUT · ${latencyMs}ms`,
+    };
+  }
+
+  const codeSuffix = Number.isFinite(statusNum) ? ` (${statusNum})` : '';
+  return {
+    ok: false,
+    badge: 'ERROR',
+    pillClass: 'odm-pill odm-pill-err',
+    text: `ERROR${codeSuffix} · ${latencyMs}ms`,
+  };
 }
 
 /**
@@ -320,28 +419,25 @@ export function installDiagnosticsModal(
         el(doc, 'div', {
           className: 'odm-feed-meta',
           textContent:
-            'Tap "Run Live Feed Check" to probe adsb.fi trace shards, OpenSky OAuth2, Open Waters AIS, USGS/NOAA CSEP delta, and Upstash Redis.',
+            'Tap "Run Live Feed Check" to probe opendata.adsb.fi/api/v2, adsb.lol/adsbdb route lookup, Open Waters /v1/ AIS, TomTom live flow, USGS/NOAA CSEP, and Upstash Redis.',
         }),
       );
       return;
     }
     for (const feed of feeds) {
-      const ok = Boolean(feed.reachable);
-      const pillClass = ok
-        ? 'odm-pill odm-pill-ok'
-        : feed.detail === 'MISSING_ENV'
-          ? 'odm-pill odm-pill-missing'
-          : 'odm-pill odm-pill-err';
-      const statusText = ok
-        ? `OK · ${feed.status ?? '200'} · ${feed.latencyMs}ms`
-        : `${feed.detail || 'OFFLINE'}${feed.status ? ` (${feed.status})` : ''} · ${feed.latencyMs}ms`;
+      const classified = classifyFeedRowBadge(feed);
       refs.feedList.appendChild(
         el(
           doc,
           'div',
           {
             className: 'odm-feed-row',
-            dataset: { feedId: feed.id, reachable: String(ok) },
+            dataset: {
+              feedId: feed.id,
+              reachable: String(classified.ok),
+              badge: classified.badge,
+              status: feed.status ?? '',
+            },
           },
           [
             el(doc, 'div', {}, [
@@ -351,12 +447,12 @@ export function installDiagnosticsModal(
               }),
               el(doc, 'div', {
                 className: 'odm-feed-meta',
-                textContent: `${feed.detail || ''}${checkedAt ? ` · ${checkedAt.slice(11, 19)}Z` : ''}`,
+                textContent: `${feed.detail || classified.badge}${checkedAt ? ` · ${checkedAt.slice(11, 19)}Z` : ''}`,
               }),
             ]),
             el(doc, 'span', {
-              className: pillClass,
-              textContent: statusText,
+              className: classified.pillClass,
+              textContent: classified.text,
             }),
           ],
         ),
@@ -514,7 +610,7 @@ export function installDiagnosticsModal(
         keysGrid,
         el(doc, 'h3', {
           className: 'odm-section-title',
-          textContent: 'Live Upstream Feed Probes (5)',
+          textContent: 'Live Upstream Feed Probes (6)',
         }),
         el(doc, 'div', { className: 'odm-actions' }, [pingBtn]),
         feedList,

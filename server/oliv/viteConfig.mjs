@@ -43,6 +43,11 @@ import {
   createOpenAiHudSummaryFallbackMiddleware,
 } from './geminiHudSummary.mjs';
 import { createOpenAqBridgeMiddleware } from './openAqBridge.mjs';
+import {
+  createHostCooldownBreaker,
+  createServerTrackRecorder,
+  createSharedOpenSkyBreaker,
+} from './openSkyCircuitBreaker.mjs';
 import { createOpenWatersVesselsMiddleware } from './openWatersAis.mjs';
 import {
   createResilientFlightsMiddleware,
@@ -59,6 +64,7 @@ import {
   injectRuntimeClientMeta,
 } from './runtimeKeyBridge.mjs';
 import { createOlivServiceWorkerMiddleware } from './serviceWorker.mjs';
+import { createUpstashTrackStore } from './upstashCache.mjs';
 
 const OLIV_MANIFEST_JSON = `${JSON.stringify(OLIV_MANIFEST, null, 2)}\n`;
 
@@ -67,10 +73,12 @@ const OLIV_MANIFEST_JSON = `${JSON.stringify(OLIV_MANIFEST, null, 2)}\n`;
  * SATCAT + warm bridge, Upstash 72h stale-on-error keyless feed caching,
  * keyless Open Waters AIS vessels, OpenAQ viewport-priority + Upstash cache,
  * TomTom env sanitizer, Gemini HUD summary fallback, Stage 3.0 Chronos & Ophis
- * authenticated API + zero-touch Chat grounding, Stage 3.0.2 multi-source craft
- * takeoff/departure track recovery, built-in diagnostics ping, service worker,
- * runtime config, and capability endpoints ahead of upstream provider defaults
- * (while still running AFTER `api-response-headers` and `host-check`).
+ * authenticated API + zero-touch Chat grounding, Stage 3.0.3 multi-source craft
+ * takeoff/departure track recovery (shared 15m OpenSky circuit-breaker + Upstash
+ * flight/vessel ring buffers + 3-tier callsign route arcs), built-in diagnostics
+ * ping, service worker, runtime config, and capability endpoints ahead of
+ * upstream provider defaults (while still running AFTER `api-response-headers`
+ * and `host-check`).
  */
 export function olivServerPlugin(options = {}) {
   const env = options.env || (() => process.env);
@@ -79,6 +87,14 @@ export function olivServerPlugin(options = {}) {
     ? { upstashCache: options.upstashCache }
     : {};
 
+  const openSkyBreaker = options.openSkyBreaker || createSharedOpenSkyBreaker();
+  const traceHostBreaker =
+    options.traceHostBreaker || createHostCooldownBreaker();
+  const upstashTrackStore =
+    options.upstashTrackStore || createUpstashTrackStore({ env, ...fetchOpt });
+  const trackRecorder =
+    options.trackRecorder || createServerTrackRecorder({ upstashTrackStore });
+
   const rollingFlightBuffer = createRollingObservationBuffer({
     maxEntries: 512,
     maxPointsPerCraft: 360,
@@ -86,13 +102,21 @@ export function olivServerPlugin(options = {}) {
     ttlMs: 90 * 60_000,
   });
 
-  const vessels = createOpenWatersVesselsMiddleware({ env, ...fetchOpt });
+  const vessels = createOpenWatersVesselsMiddleware({
+    env,
+    ...fetchOpt,
+    onVesselRows(rows) {
+      trackRecorder.recordVesselRows(rows);
+    },
+  });
   const flights = createResilientFlightsMiddleware({
     env,
     ...fetchOpt,
     ...cacheOpt,
+    openSkyBreaker,
     onFlightStates(states, timeSec, source) {
       if (!Array.isArray(states)) return;
+      trackRecorder.recordFlightStates(states);
       const limit = Math.min(states.length, 512);
       for (let i = 0; i < limit; i += 1) {
         const row = states[i];
@@ -119,6 +143,9 @@ export function olivServerPlugin(options = {}) {
   const craftTracks = createCraftTracksMiddleware({
     env,
     ...fetchOpt,
+    openSkyBreaker,
+    traceHostBreaker,
+    trackRecorder,
     getFlightRollingTrack: (icao24) => rollingFlightBuffer.get(icao24),
     getVesselRollingTrack: (mmsi) => vessels.getRollingTrack?.(mmsi) || [],
   });
