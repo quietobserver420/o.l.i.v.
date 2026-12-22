@@ -30,6 +30,7 @@ import {
 import { sanitizeEnvSecret } from './upstashCache.mjs';
 
 export const DIAGNOSTIC_PING_TIMEOUT_MS = 3_500;
+export const TRACE_RELAY_PROBE_TIMEOUT_MS = 1_500;
 
 export const CLOUDRUN_DIAGNOSTIC_KEYS = Object.freeze([
   'GEMINI_API_KEY',
@@ -47,11 +48,13 @@ export const CLOUDRUN_DIAGNOSTIC_KEYS = Object.freeze([
 ]);
 
 const DIAG_USER_AGENT =
-  'OLIV-Omni/3.3 (+https://oliv-omni-950765575257.australia-southeast1.run.app)';
+  'OLIV-Omni/3.4 (+https://oliv-omni-950765575257.australia-southeast1.run.app)';
 export const ADSB_FI_LIVE_PROBE_URL =
   'https://opendata.adsb.fi/api/v2/lat/-34.93/lon/138.60/dist/50';
 export const ADSB_LOL_ROUTESET_PROBE_URL = 'https://api.adsb.lol/v2/routeset';
 export const ADSBDB_PROBE_URL = 'https://api.adsbdb.com/v0/callsign/QFA1';
+export const GLOBE_ADSB_LOL_TRACE_PROBE_URL =
+  'https://globe.adsb.lol/data/traces/00/000000.json';
 export const OPENWATERS_VALID_PROBE_URL = `${OPENWATERS_VESSELS_URL}?bbox=-36,137,-34,139&max_age_moving=30m`;
 const TOMTOM_LEGACY_PROBE_TILE = '12/3626/2478';
 const USGS_CSEP_PROBE_URL =
@@ -133,25 +136,35 @@ async function timedProbe(id, label, fn) {
       Number.isFinite(Number(out.status))
         ? Number(out.status)
         : null;
+    const allow404Reachable = Boolean(out?.allow404Reachable) && status === 404;
     // Defense-in-depth: never permit status >= 400 to report reachable: true or OK
-    const classified =
-      status !== null
+    // unless a synthetic-key shard probe explicitly marks 404 as non-WAF host reachability.
+    const classified = allow404Reachable
+      ? { reachable: true, badge: 'OK', severity: 'ok' }
+      : status !== null
         ? classifyDiagnosticHttpStatus(status)
         : {
             reachable: Boolean(out?.reachable),
             badge: out?.badge || (out?.reachable ? 'OK' : 'ERROR'),
             severity: out?.severity || (out?.reachable ? 'ok' : 'error'),
           };
-    const reachable =
-      status !== null ? classified.reachable : Boolean(out?.reachable);
+    const reachable = allow404Reachable
+      ? true
+      : status !== null
+        ? classified.reachable
+        : Boolean(out?.reachable);
     const badge =
       out?.detail === 'MISSING_ENV'
         ? 'MISSING_ENV'
-        : status !== null
-          ? classified.badge
-          : String(out?.badge || (reachable ? 'OK' : 'ERROR'));
+        : out?.badge === 'OPTIONAL_UNSET'
+          ? 'OPTIONAL_UNSET'
+          : allow404Reachable
+            ? String(out?.badge || 'HOST_OK')
+            : status !== null
+              ? classified.badge
+              : String(out?.badge || (reachable ? 'OK' : 'ERROR'));
     const severity =
-      out?.detail === 'MISSING_ENV'
+      out?.detail === 'MISSING_ENV' || out?.badge === 'OPTIONAL_UNSET'
         ? 'missing'
         : status !== null
           ? classified.severity
@@ -184,7 +197,9 @@ async function timedProbe(id, label, fn) {
 }
 
 /**
- * Run bounded live probes across all 6 operational feeds:
+ * Run bounded live probes across all 6 operational feeds plus the dedicated
+ * Flight Trace Relay section (`globe.adsb.lol` ODbL shards + optional
+ * `OLIV_EDGE_TRACE_RELAY_URL`):
  *  1. `opendata.adsb.fi/api/v2` live ADS-B JSON API
  *  2. `api.adsb.lol/v2/routeset` / `api.adsbdb.com` callsign route lookup
  *  3. Valid Open Waters `/v1/vessels?bbox=...` REST API
@@ -192,7 +207,7 @@ async function timedProbe(id, label, fn) {
  *  5. USGS / NOAA CSEP live delta feeds
  *  6. Upstash Redis REST `/ping`
  *
- * Never logs or returns secret credentials, tokens, or private Redis URLs.
+ * Never logs or returns secret credentials, tokens, or private relay/Redis URLs.
  */
 export async function runLiveFeedDiagnostics({
   currentEnv = process.env,
@@ -201,6 +216,13 @@ export async function runLiveFeedDiagnostics({
   allowNetwork = true,
 } = {}) {
   const envKeys = inspectCloudRunEnvKeys(currentEnv);
+  const edgeRelayUrl = sanitizeEnvSecret(currentEnv?.OLIV_EDGE_TRACE_RELAY_URL);
+  const hasEdgeTraceRelay = Boolean(
+    edgeRelayUrl && /^https?:\/\//i.test(edgeRelayUrl),
+  );
+  const optionalKeys = {
+    OLIV_EDGE_TRACE_RELAY_URL: hasEdgeTraceRelay,
+  };
   const activeFetch =
     typeof fetchImpl === 'function'
       ? fetchImpl
@@ -212,6 +234,7 @@ export async function runLiveFeedDiagnostics({
       checkedAt: new Date().toISOString(),
       statelessMode: true,
       envKeys,
+      optionalKeys,
       feeds: [
         {
           id: 'adsb_fi_live',
@@ -280,6 +303,30 @@ export async function runLiveFeedDiagnostics({
             envKeys.UPSTASH_REDIS_REST_URL && envKeys.UPSTASH_REDIS_REST_TOKEN
               ? 'STATELESS_OFFLINE_DRY_RUN'
               : 'MISSING_ENV',
+        },
+      ],
+      traceRelay: [
+        {
+          id: 'globe_adsb_lol_traces',
+          label: 'globe.adsb.lol ODbL Traces',
+          reachable: false,
+          status: null,
+          badge: 'OFFLINE',
+          severity: 'missing',
+          latencyMs: 0,
+          detail: 'STATELESS_OFFLINE_DRY_RUN',
+        },
+        {
+          id: 'edge_trace_relay',
+          label: 'Edge Trace Relay (OLIV_EDGE_TRACE_RELAY_URL)',
+          reachable: false,
+          status: null,
+          badge: hasEdgeTraceRelay ? 'OFFLINE' : 'OPTIONAL_UNSET',
+          severity: 'missing',
+          latencyMs: 0,
+          detail: hasEdgeTraceRelay
+            ? 'STATELESS_OFFLINE_DRY_RUN'
+            : 'OPTIONAL_NOT_CONFIGURED',
         },
       ],
     };
@@ -561,12 +608,103 @@ export async function runLiveFeedDiagnostics({
     }),
   ]);
 
+  const traceTimeoutMs = Math.min(timeoutMs, TRACE_RELAY_PROBE_TIMEOUT_MS);
+  const traceRelay = await Promise.all([
+    timedProbe(
+      'globe_adsb_lol_traces',
+      'globe.adsb.lol ODbL Traces',
+      async () => {
+        const resp = await activeFetch(GLOBE_ADSB_LOL_TRACE_PROBE_URL, {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': DIAG_USER_AGENT,
+          },
+          signal: AbortSignal.timeout(traceTimeoutMs),
+        });
+        void resp.body?.cancel?.().catch?.(() => {});
+        if (resp.status === 404) {
+          return {
+            reachable: true,
+            status: 404,
+            allow404Reachable: true,
+            badge: 'HOST_OK',
+            severity: 'ok',
+            detail: 'ODBL_TRACE_HOST_REACHABLE_404',
+          };
+        }
+        const cls = classifyDiagnosticHttpStatus(resp.status);
+        return {
+          reachable: cls.reachable,
+          status: resp.status,
+          badge: cls.badge,
+          severity: cls.severity,
+          detail: cls.reachable
+            ? 'ODBL_TRACES_OK'
+            : resp.status === 403
+              ? 'WAF_BLOCKED'
+              : `HTTP_${resp.status}`,
+        };
+      },
+    ),
+
+    timedProbe(
+      'edge_trace_relay',
+      'Edge Trace Relay (OLIV_EDGE_TRACE_RELAY_URL)',
+      async () => {
+        if (!hasEdgeTraceRelay) {
+          return {
+            reachable: false,
+            status: null,
+            badge: 'OPTIONAL_UNSET',
+            severity: 'missing',
+            detail: 'OPTIONAL_NOT_CONFIGURED',
+          };
+        }
+        const sep = edgeRelayUrl.includes('?') ? '&' : '?';
+        const resp = await activeFetch(`${edgeRelayUrl}${sep}icao=000000`, {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': DIAG_USER_AGENT,
+          },
+          signal: AbortSignal.timeout(traceTimeoutMs),
+        });
+        void resp.body?.cancel?.().catch?.(() => {});
+        if (resp.status === 404) {
+          return {
+            reachable: true,
+            status: 404,
+            allow404Reachable: true,
+            badge: 'HOST_OK',
+            severity: 'ok',
+            detail: 'EDGE_RELAY_REACHABLE_404',
+          };
+        }
+        const cls = classifyDiagnosticHttpStatus(resp.status);
+        return {
+          reachable: cls.reachable,
+          status: resp.status,
+          badge: cls.badge,
+          severity: cls.severity,
+          detail: cls.reachable
+            ? 'EDGE_RELAY_OK'
+            : resp.status === 403
+              ? 'WAF_BLOCKED'
+              : `HTTP_${resp.status}`,
+        };
+      },
+    ),
+  ]);
+
   return {
     ok: true,
     checkedAt: new Date().toISOString(),
     statelessMode: false,
     envKeys,
+    optionalKeys,
     feeds: probes,
+    traceRelay,
   };
 }
 

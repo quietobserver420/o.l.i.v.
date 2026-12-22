@@ -27,6 +27,7 @@
  */
 
 import {
+  isAmsaAtonContact,
   isStationaryBeaconText,
   shouldSuppressFarUnnamedOrBeaconPill,
 } from './overlayStabilizer.mjs';
@@ -37,16 +38,27 @@ const MAX_CLIENT_POINTS_PER_CRAFT = 120;
 const MAX_MERGED_CLIENT_POINTS = 1024;
 const FEET_PER_METER = 3.280839895;
 const EARTH_RADIUS_M = 6_378_137.0;
+const EARTH_RADIUS_KM = 6_371.0088;
 const CLIENT_ROUTE_CACHE_TTL_MS = 6 * 3_600_000;
-const CLIENT_ROUTE_TIMEOUT_MS = 2_500;
+const CLIENT_ROUTE_TIMEOUT_MS = 1_800;
+const CLIENT_TRACE_TIMEOUT_MS = 1_500;
+const CLIENT_TRACE_COOLDOWN_MS = 15 * 60_000;
+const ANCHOR_DEST_RE = /FOR\s*ORDER|ORDERS|ANCHOR/i;
 
 export const TAKEOFF_GROUND_ALT_FEET = 1_500;
 export const ORIGIN_ARC_MIN_DISTANCE_KM = 15;
+export const ROTORCRAFT_LOW_SPEED_KT = 25;
+export const ROTORCRAFT_HOVER_DEDUPE_M = 45;
 export const ANCHOR_SPEED_THRESHOLD_KT = 0.5;
-export const ANCHOR_LOW_SPEED_KT = 2.0;
+export const ANCHOR_SWELL_SPEED_KT = 1.8;
+export const ANCHOR_ORDER_SPEED_KT = 2.2;
+export const ANCHOR_LOW_SPEED_KT = 2.5;
 export const ANCHOR_JITTER_RADIUS_M = 80;
-export const ANCHOR_SWING_RADIUS_M = 1_200;
-export const ANCHOR_MIN_DISPLACEMENT_M = 1_200;
+export const ANCHOR_SWING_RADIUS_M = 1_800;
+export const ANCHOR_MIN_DISPLACEMENT_M = 1_800;
+export const ANCHOR_MIN_DWELL_SEC = 30 * 60;
+export const ANCHOR_PRE_HISTORY_MAX_SEC = 6 * 3_600;
+export const STALE_POS_THRESHOLD_SEC = 30 * 60;
 
 // Reusable module-level numeric Set for zero-allocation per-frame vessel label declutter
 const _occupiedVesselCells = new Set();
@@ -71,6 +83,387 @@ function haversineMeters(lat1, lon1, lat2, lon2) {
   );
 }
 
+function haversineKm(a, b) {
+  if (
+    !a ||
+    !b ||
+    !Number.isFinite(a.lat) ||
+    !Number.isFinite(a.lon) ||
+    !Number.isFinite(b.lat) ||
+    !Number.isFinite(b.lon)
+  ) {
+    return NaN;
+  }
+  return haversineMeters(a.lat, a.lon, b.lat, b.lon) / 1000;
+}
+
+function initialBearingDeg(a, b) {
+  if (
+    !a ||
+    !b ||
+    !Number.isFinite(a.lat) ||
+    !Number.isFinite(a.lon) ||
+    !Number.isFinite(b.lat) ||
+    !Number.isFinite(b.lon)
+  ) {
+    return NaN;
+  }
+  const toRad = Math.PI / 180;
+  const lat1 = a.lat * toRad;
+  const lat2 = b.lat * toRad;
+  const dLon = (b.lon - a.lon) * toRad;
+  const y = Math.sin(dLon) * Math.cos(lat2);
+  const x =
+    Math.cos(lat1) * Math.sin(lat2) -
+    Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+function angleDiffDeg(aDeg, bDeg) {
+  if (!Number.isFinite(aDeg) || !Number.isFinite(bDeg)) return NaN;
+  return Math.abs(((((aDeg - bDeg) % 360) + 540) % 360) - 180);
+}
+
+function crossTrackDistanceKm(point, origin, dest) {
+  const d13 = haversineKm(origin, point) / EARTH_RADIUS_KM;
+  const b13 = (initialBearingDeg(origin, point) * Math.PI) / 180;
+  const b12 = (initialBearingDeg(origin, dest) * Math.PI) / 180;
+  if (!Number.isFinite(d13) || !Number.isFinite(b13) || !Number.isFinite(b12)) {
+    return NaN;
+  }
+  const s = Math.max(-1, Math.min(1, Math.sin(d13) * Math.sin(b13 - b12)));
+  return Math.abs(Math.asin(s) * EARTH_RADIUS_KM);
+}
+
+/**
+ * Pure browser mirror of the 3-Invariant Kinematic Route Gate (Invariants A–C
+ * + Inbound Multi-Leg Recovery) so browser-side CORS fallbacks can never
+ * bypass stale-schedule rejection.
+ */
+export function validateClientRouteKinematics(
+  candidate,
+  { p0 = null, pNow = null, liveTrackDeg = null, points = [] } = {},
+) {
+  if (
+    !candidate ||
+    (!candidate.originAirport && !candidate.destinationAirport)
+  ) {
+    return {
+      valid: false,
+      reason: 'missing_airports',
+      inboundOnly: false,
+      inboundAirport: null,
+    };
+  }
+  const validPoints = Array.isArray(points)
+    ? points.filter(
+        (p) => p && Number.isFinite(p.lat) && Number.isFinite(p.lon),
+      )
+    : [];
+  const effPNow =
+    pNow && Number.isFinite(pNow.lat) && Number.isFinite(pNow.lon)
+      ? pNow
+      : validPoints.length > 0
+        ? validPoints[validPoints.length - 1]
+        : p0;
+  if (!effPNow) {
+    return {
+      valid: true,
+      reason: 'no_position_context',
+      inboundOnly: false,
+      inboundAirport: null,
+    };
+  }
+  const effP0 =
+    p0 && Number.isFinite(p0.lat) && Number.isFinite(p0.lon)
+      ? p0
+      : validPoints.length > 0
+        ? validPoints[0]
+        : effPNow;
+  const p0ToNowKm = haversineKm(effP0, effPNow);
+  let effLiveTrack = finiteNum(liveTrackDeg);
+  if (effLiveTrack !== null) effLiveTrack = ((effLiveTrack % 360) + 360) % 360;
+  if (effLiveTrack === null && Number.isFinite(effPNow.heading)) {
+    effLiveTrack = ((effPNow.heading % 360) + 360) % 360;
+  }
+  if (effLiveTrack === null && validPoints.length >= 2) {
+    const prev = validPoints[validPoints.length - 2];
+    if (haversineKm(prev, effPNow) >= 1) {
+      effLiveTrack = initialBearingDeg(prev, effPNow);
+    }
+  }
+  if (effLiveTrack === null && p0ToNowKm >= 1) {
+    effLiveTrack = initialBearingDeg(effP0, effPNow);
+  }
+  const trackDeg =
+    p0ToNowKm >= 15 ? initialBearingDeg(effP0, effPNow) : effLiveTrack;
+  const origin = candidate.originAirport || null;
+  const dest = candidate.destinationAirport || null;
+
+  const checkInbound = (reason) => {
+    if (!Number.isFinite(effLiveTrack)) {
+      return {
+        valid: false,
+        reason,
+        inboundOnly: false,
+        inboundAirport: null,
+        routeLabel: null,
+      };
+    }
+    for (const ap of [origin, dest]) {
+      if (!ap) continue;
+      const d = haversineKm(effPNow, ap);
+      const b = initialBearingDeg(effPNow, ap);
+      if (d > 5 && d < 2_200 && angleDiffDeg(effLiveTrack, b) <= 28) {
+        return {
+          valid: false,
+          reason,
+          inboundOnly: true,
+          inboundAirport: ap,
+          routeLabel: `→ ${ap.code}`,
+        };
+      }
+    }
+    return {
+      valid: false,
+      reason,
+      inboundOnly: false,
+      inboundAirport: null,
+      routeLabel: null,
+    };
+  };
+
+  if (origin) {
+    const dOP0 = haversineKm(origin, effP0);
+    const dON = haversineKm(origin, effPNow);
+    const p0AltFt =
+      finiteNum(effP0.altFt) ??
+      (finiteNum(effP0.altMeters) !== null
+        ? finiteNum(effP0.altMeters) * FEET_PER_METER
+        : null);
+    if (p0AltFt !== null && p0AltFt > 28_000 && dOP0 < 75) {
+      return checkInbound('invariant_c_high_cruise_overflight');
+    }
+    if (dOP0 > 45) {
+      if (dOP0 > dON + 25)
+        return checkInbound('invariant_a_distance_regression');
+      if (Number.isFinite(trackDeg)) {
+        const kink = angleDiffDeg(initialBearingDeg(origin, effP0), trackDeg);
+        if (kink > 55)
+          return checkInbound(`invariant_a_kink_${Math.round(kink)}deg`);
+      }
+      if (Number.isFinite(effLiveTrack)) {
+        const liveDiff = angleDiffDeg(
+          initialBearingDeg(origin, effPNow),
+          effLiveTrack,
+        );
+        if (liveDiff > 60)
+          return checkInbound(`invariant_a_live_${Math.round(liveDiff)}deg`);
+      }
+    }
+    if (dest) {
+      const dOD = haversineKm(origin, dest);
+      const dND = haversineKm(effPNow, dest);
+      if (dON > 60 && dOD > 1) {
+        const corridorDiff = angleDiffDeg(
+          initialBearingDeg(origin, effPNow),
+          initialBearingDeg(origin, dest),
+        );
+        if (corridorDiff > 40) {
+          return checkInbound(
+            `invariant_b_corridor_${Math.round(corridorDiff)}deg`,
+          );
+        }
+        const xTrack = crossTrackDistanceKm(effPNow, origin, dest);
+        if (Number.isFinite(xTrack) && xTrack > Math.max(140, 0.18 * dOD)) {
+          return checkInbound(`invariant_b_xtrack_${Math.round(xTrack)}km`);
+        }
+        if (dON + dND > Math.max(dOD * 1.3, dOD + 160)) {
+          return checkInbound('invariant_b_detour_sum');
+        }
+      }
+      if (dND > 50 && Number.isFinite(effLiveTrack)) {
+        const destDiff = angleDiffDeg(
+          effLiveTrack,
+          initialBearingDeg(effPNow, dest),
+        );
+        if (destDiff > 55)
+          return checkInbound(`invariant_b_dest_${Math.round(destDiff)}deg`);
+      }
+    }
+  }
+  return {
+    valid: true,
+    reason: 'kinematic_corridor_ok',
+    inboundOnly: false,
+    inboundAirport: null,
+    routeLabel:
+      origin?.code && dest?.code
+        ? `${origin.code} → ${dest.code}`
+        : origin?.code
+          ? `${origin.code} DEP`
+          : dest?.code
+            ? `→ ${dest.code}`
+            : null,
+  };
+}
+
+/**
+ * Pure browser mirror of low-speed rotorcraft / coastal helicopter orbit
+ * smoothing (`groundSpeed < 25 kts`, e.g., `LIFE30`): monotonic timestamp
+ * sorting, `< 45 m` hover deduplication, and single-sample vertical spike smoothing.
+ */
+export function smoothLowSpeedClientAircraftTrack(
+  points = [],
+  {
+    speedKt = null,
+    lowSpeedKt = ROTORCRAFT_LOW_SPEED_KT,
+    hoverDedupeM = ROTORCRAFT_HOVER_DEDUPE_M,
+  } = {},
+) {
+  const valid = Array.isArray(points)
+    ? points
+        .filter((p) => p && Number.isFinite(p.lat) && Number.isFinite(p.lon))
+        .sort((a, b) => (a.t || 0) - (b.t || 0))
+    : [];
+  if (valid.length <= 1) {
+    return {
+      points: valid,
+      isLowSpeed: finiteNum(speedKt) !== null && Number(speedKt) < lowSpeedKt,
+      removedHoverCount: 0,
+      smoothedVerticalSpikes: 0,
+    };
+  }
+  const monotonic = [];
+  for (let i = 0; i < valid.length; i += 1) {
+    const pt = valid[i];
+    const prev = monotonic[monotonic.length - 1];
+    if (prev && (pt.t || 0) <= (prev.t || 0)) {
+      if (prev.altMeters === undefined && pt.altMeters !== undefined) {
+        monotonic[monotonic.length - 1] = { ...prev, ...pt, t: prev.t };
+      }
+      continue;
+    }
+    monotonic.push(pt);
+  }
+  const knownSpeeds = [];
+  for (let i = 0; i < monotonic.length; i += 1) {
+    const s = finiteNum(monotonic[i].speed);
+    if (s !== null && s >= 0) knownSpeeds.push(s);
+  }
+  const explicitSpd = finiteNum(speedKt);
+  if (explicitSpd !== null && explicitSpd >= 0) knownSpeeds.push(explicitSpd);
+
+  let isLowSpeed = false;
+  if (explicitSpd !== null && explicitSpd < lowSpeedKt) {
+    isLowSpeed = true;
+  } else if (knownSpeeds.length > 0) {
+    knownSpeeds.sort((a, b) => a - b);
+    if (knownSpeeds[Math.floor(knownSpeeds.length / 2)] < lowSpeedKt) {
+      isLowSpeed = true;
+    }
+  }
+  if (!isLowSpeed) {
+    return {
+      points: monotonic,
+      isLowSpeed: false,
+      removedHoverCount: 0,
+      smoothedVerticalSpikes: 0,
+    };
+  }
+  const deduped = [monotonic[0]];
+  let removedHoverCount = 0;
+  for (let i = 1; i < monotonic.length; i += 1) {
+    const pt = monotonic[i];
+    const isLast = i === monotonic.length - 1;
+    const prev = deduped[deduped.length - 1];
+    if (
+      !isLast &&
+      haversineMeters(prev.lat, prev.lon, pt.lat, pt.lon) < hoverDedupeM
+    ) {
+      removedHoverCount += 1;
+      continue;
+    }
+    deduped.push(pt);
+  }
+  const smoothed = deduped.map((pt) => ({ ...pt }));
+  let smoothedVerticalSpikes = 0;
+  for (let i = 1; i < smoothed.length - 1; i += 1) {
+    const prev = smoothed[i - 1];
+    const cur = smoothed[i];
+    const next = smoothed[i + 1];
+    if (
+      !Number.isFinite(prev.altMeters) ||
+      !Number.isFinite(cur.altMeters) ||
+      !Number.isFinite(next.altMeters)
+    ) {
+      continue;
+    }
+    const dtSpan = (next.t || 0) - (prev.t || 0);
+    if (dtSpan <= 0 || dtSpan > 60) continue;
+    const frac = Math.max(
+      0,
+      Math.min(1, ((cur.t || 0) - (prev.t || 0)) / dtSpan),
+    );
+    const interpAlt = prev.altMeters + (next.altMeters - prev.altMeters) * frac;
+    const neighborDiff = Math.abs(next.altMeters - prev.altMeters);
+    const spikeDelta = Math.abs(cur.altMeters - interpAlt);
+    if (spikeDelta > 90 && spikeDelta > neighborDiff * 1.8) {
+      cur.altMeters = Math.max(0, Math.round(interpAlt));
+      smoothedVerticalSpikes += 1;
+    }
+  }
+  return {
+    points: smoothed,
+    isLowSpeed: true,
+    removedHoverCount,
+    smoothedVerticalSpikes,
+  };
+}
+
+/**
+ * Pure browser AMSA-style ATON classification helper.
+ */
+export function classifyClientVesselAton({
+  mmsi = '',
+  name = '',
+  shipType = '',
+  aisMsgType = null,
+  speedKt = null,
+  isVirtual = false,
+} = {}) {
+  const isAton = isAmsaAtonContact(
+    name,
+    shipType,
+    isVirtual,
+    mmsi,
+    speedKt !== null && speedKt !== undefined ? Number(speedKt) : NaN,
+    aisMsgType ?? 0,
+  );
+  return {
+    isAton,
+    cardStatusBadge: isAton ? 'NAVIGATION AID (ATON)' : null,
+  };
+}
+
+/**
+ * Pure browser in-card staleness pill formatter (`STALE · Xh` / `STALE · Xm`)
+ * when AIS `POS` age exceeds `30 minutes`.
+ */
+export function formatClientStalePill(
+  posEpochSec,
+  nowSec = Math.floor(Date.now() / 1000),
+) {
+  const rawPos = finiteNum(posEpochSec);
+  if (rawPos === null) return null;
+  const pos =
+    rawPos > 10_000_000_000 ? Math.floor(rawPos / 1000) : Math.floor(rawPos);
+  const ageSec = Math.floor(nowSec) - pos;
+  if (ageSec <= STALE_POS_THRESHOLD_SEC) return null;
+  if (ageSec >= 3_600) return `STALE · ${Math.floor(ageSec / 3_600)}h`;
+  return `STALE · ${Math.max(30, Math.floor(ageSec / 60))}m`;
+}
+
 function normalizeClientPoint(pt, defaultSource = 'client_live') {
   if (!pt || typeof pt !== 'object') return null;
   const lat = finiteNum(pt.lat ?? pt.latitude);
@@ -93,6 +486,7 @@ function normalizeClientPoint(pt, defaultSource = 'client_live') {
       : Math.floor(Date.now() / 1000);
   const altMeters = finiteNum(pt.altMeters ?? pt.alt ?? pt.altitude);
   const speed = finiteNum(pt.speed ?? pt.sog ?? pt.gs);
+  const heading = finiteNum(pt.heading ?? pt.track ?? pt.cog);
   const onGround = Boolean(pt.onGround ?? pt.on_ground ?? false);
   return {
     t,
@@ -101,6 +495,7 @@ function normalizeClientPoint(pt, defaultSource = 'client_live') {
     ...(altMeters !== null
       ? { altMeters: Math.max(0, Math.round(altMeters)) }
       : {}),
+    ...(heading !== null ? { heading: Math.round(heading * 10) / 10 } : {}),
     ...(speed !== null ? { speed: Math.round(speed * 10) / 10 } : {}),
     ...(onGround ? { onGround: true } : {}),
     source: String(pt.source || defaultSource),
@@ -238,10 +633,13 @@ export function classifyAircraftOrigin(
 }
 
 /**
- * Filter trailing low-speed (`< 2.0 kt`) anchorage swing loops within a
- * `1,200 m` radius on stationary/anchored vessels (`currentSpeed < 0.5 kt`)
- * and stationary channel beacons while preserving genuine inbound approach
- * wakes originating outside `1,200 m`.
+ * Geometry-based Anchorage, Swell-Drift, Stale Prior-Voyage & AMSA ATON filter:
+ *  - Detects AMSA ATON contacts -> `NAVIGATION AID (ATON)` card badge, wake suppressed.
+ *  - Classifies `ANCHORED` on `speed < 0.5 kt` OR trailing fixes over `>= 30 min`
+ *    within `1,800 m` with `speed <= 1.8 kt` / `navStatus in [1, 5]` / `FOR ORDER`
+ *    (`speed <= 2.2 kt`).
+ *  - Strips trailing `< 2.5 kt` swing hooks inside `1,800 m` and trims
+ *    pre-anchorage wakes older than `6 hours`.
  */
 export function filterClientVesselAnchorJitter(
   points = [],
@@ -252,7 +650,19 @@ export function filterClientVesselAnchorJitter(
     lowSpeedKt = ANCHOR_LOW_SPEED_KT,
     minDisplacementM = ANCHOR_MIN_DISPLACEMENT_M,
     anchorSpeedKt = ANCHOR_SPEED_THRESHOLD_KT,
+    swellSpeedKt = ANCHOR_SWELL_SPEED_KT,
+    orderSpeedKt = ANCHOR_ORDER_SPEED_KT,
+    minDwellSec = ANCHOR_MIN_DWELL_SEC,
+    preHistoryMaxSec = ANCHOR_PRE_HISTORY_MAX_SEC,
     isStationaryBeacon = false,
+    mmsi = '',
+    name = '',
+    destination = '',
+    navStatus = null,
+    shipType = '',
+    aisMsgType = null,
+    isVirtual = false,
+    nowSec = null,
   } = {},
 ) {
   const sorted = Array.isArray(points)
@@ -266,25 +676,92 @@ export function filterClientVesselAnchorJitter(
       : sorted.length > 0 && Number.isFinite(sorted[sorted.length - 1].speed)
         ? sorted[sorted.length - 1].speed
         : null;
+
+  const aton = classifyClientVesselAton({
+    mmsi,
+    name,
+    shipType,
+    aisMsgType,
+    speedKt: latestSpeed,
+    isVirtual,
+  });
+  if (aton.isAton) {
+    const anchorRef = sorted.length > 0 ? sorted[sorted.length - 1] : null;
+    return {
+      points: anchorRef ? [anchorRef] : [],
+      isAton: true,
+      isAnchored: true,
+      totalDisplacementMeters: 0,
+      suppressWakeSpike: true,
+      hasExternalApproach: false,
+      statusBadge: 'NAVIGATION AID (ATON)',
+      cardStatusBadge: 'NAVIGATION AID (ATON)',
+      suppressAnchoredBillboard: true,
+    };
+  }
+
+  const navStatusNum = finiteNum(navStatus);
+  const isNavAnchored = navStatusNum === 1 || navStatusNum === 5;
+  const isOrderDest = ANCHOR_DEST_RE.test(String(destination || ''));
+
+  let dwellSpanSec = 0;
+  let anchorClusterStartIdx = sorted.length > 0 ? sorted.length - 1 : 0;
+  if (sorted.length > 0) {
+    const ref = sorted[sorted.length - 1];
+    for (let i = sorted.length - 1; i >= 0; i -= 1) {
+      const pt = sorted[i];
+      const d = haversineMeters(pt.lat, pt.lon, ref.lat, ref.lon);
+      const ptLow =
+        pt.speed === undefined ||
+        pt.speed === null ||
+        Number(pt.speed) < lowSpeedKt;
+      if (d <= swingRadiusM && ptLow) {
+        anchorClusterStartIdx = i;
+      } else {
+        break;
+      }
+    }
+    dwellSpanSec = Math.max(
+      0,
+      (ref.t || 0) - (sorted[anchorClusterStartIdx]?.t || 0),
+    );
+  }
+
+  const speedQualifiesAnchor =
+    (latestSpeed !== null && latestSpeed <= swellSpeedKt) ||
+    isNavAnchored ||
+    (isOrderDest && (latestSpeed === null || latestSpeed <= orderSpeedKt));
+
   const isAnchored =
     Boolean(isStationaryBeacon) ||
-    (latestSpeed !== null && latestSpeed < anchorSpeedKt);
+    (latestSpeed !== null && latestSpeed < anchorSpeedKt) ||
+    (speedQualifiesAnchor && dwellSpanSec >= minDwellSec) ||
+    (sorted.length <= 1 &&
+      (isNavAnchored ||
+        (isOrderDest && latestSpeed !== null && latestSpeed <= orderSpeedKt)));
+
   const badgeLabel = isAnchored
     ? isStationaryBeacon
       ? 'STATIONARY'
       : 'ANCHORED'
     : null;
+
   if (sorted.length === 0) {
     return {
       points: [],
+      isAton: false,
       isAnchored,
       totalDisplacementMeters: 0,
       suppressWakeSpike: isAnchored,
       hasExternalApproach: false,
       statusBadge: badgeLabel,
+      cardStatusBadge: badgeLabel,
+      suppressAnchoredBillboard: isAnchored,
     };
   }
   const anchorRef = sorted[sorted.length - 1];
+  const anchorSetTime = sorted[anchorClusterStartIdx]?.t ?? anchorRef.t ?? 0;
+
   const microFiltered = [];
   for (let i = 0; i < sorted.length; i += 1) {
     const pt = sorted[i];
@@ -326,17 +803,44 @@ export function filterClientVesselAnchorJitter(
     if (lastApproachIdx < 0) {
       filtered = [anchorRef];
     } else {
-      const approach = microFiltered.slice(0, lastApproachIdx + 1);
-      const tail = approach[approach.length - 1];
-      if (
-        !tail ||
-        tail.lat !== anchorRef.lat ||
-        tail.lon !== anchorRef.lon ||
-        tail.t !== anchorRef.t
-      ) {
-        approach.push(anchorRef);
+      const rawApproach = microFiltered.slice(0, lastApproachIdx + 1);
+      const effNowSec = finiteNum(nowSec);
+      const anchorFixStaleOvernight =
+        effNowSec !== null &&
+        Number.isFinite(anchorRef.t) &&
+        effNowSec - anchorRef.t > preHistoryMaxSec;
+      const anchorSatOvernight =
+        Number.isFinite(anchorRef.t) &&
+        Number.isFinite(anchorSetTime) &&
+        anchorRef.t - anchorSetTime > preHistoryMaxSec;
+
+      const approach = [];
+      if (!anchorFixStaleOvernight && !anchorSatOvernight) {
+        for (let i = 0; i < rawApproach.length; i += 1) {
+          const pt = rawApproach[i];
+          if (
+            anchorSetTime - (pt.t || 0) > preHistoryMaxSec ||
+            (anchorRef.t || 0) - (pt.t || 0) > preHistoryMaxSec
+          ) {
+            continue;
+          }
+          approach.push(pt);
+        }
       }
-      filtered = approach;
+      if (approach.length === 0) {
+        filtered = [anchorRef];
+      } else {
+        const tail = approach[approach.length - 1];
+        if (
+          !tail ||
+          tail.lat !== anchorRef.lat ||
+          tail.lon !== anchorRef.lon ||
+          tail.t !== anchorRef.t
+        ) {
+          approach.push(anchorRef);
+        }
+        filtered = approach;
+      }
     }
   }
   let maxDispM = 0;
@@ -355,26 +859,23 @@ export function filterClientVesselAnchorJitter(
   const suppressWakeSpike = isAnchored && !hasExternalApproach;
   return {
     points: suppressWakeSpike ? [anchorRef] : filtered,
+    isAton: false,
     isAnchored,
     totalDisplacementMeters,
     suppressWakeSpike,
     hasExternalApproach,
     statusBadge: badgeLabel,
+    cardStatusBadge: badgeLabel,
+    suppressAnchoredBillboard: isAnchored,
   };
 }
 
 /**
  * Zero-allocation in-place de-cluttering of overlapping stationary (`< 0.5 kt`)
  * port-berth vessel detection callouts (`P.T. KOTOR` harbor pile-ups) plus
- * far-slant (`> 90 km`) / high-altitude (`> 80 km`) suppression of raw unnamed
- * `MMSI <digits>` and stationary beacon (`ATON`) text pills while keeping all
- * icons interactive on tap.
- *
- * Always preserves:
- *  - The selected vessel (`obj.sourceId === selectedId`)
- *  - Moving vessels with real names (`speed >= 0.5 kt`)
- *  - Close dockside inspection (`cameraHeightM < 1_500 m`)
- *  - One representative stationary vessel per altitude-scaled harbor cell
+ * AMSA ATON suppression above `25 km` slant range and far-slant (`> 90 km`)
+ * unnamed `MMSI <digits>` text pill suppression while keeping all icons
+ * interactive on tap.
  */
 export function declutterStationaryVesselLabels(
   objects,
@@ -402,8 +903,7 @@ export function declutterStationaryVesselLabels(
     if (!obj || obj.skipLabel) continue;
     if (selectedId != null && obj.sourceId === selectedId) continue;
 
-    // Suppress unnamed MMSI <digits> and stationary beacon (ATON) text pills
-    // at far slant distances (> 90 km) or high camera altitudes (> 80 km).
+    // Suppress AMSA ATON pills (> 25 km slant) and far unnamed MMSI pills (> 90 km slant)
     const labelText =
       typeof obj.name === 'string' && obj.name.length > 0
         ? obj.name
@@ -418,6 +918,8 @@ export function declutterStationaryVesselLabels(
         obj.virtual === true,
         slantM,
         altM,
+        obj.mmsi || obj.sourceId || '',
+        obj._labelSpeed,
       )
     ) {
       obj.skipLabel = true;
@@ -622,6 +1124,105 @@ export function installCraftTrails(
   };
 
   const clientRouteCache = new Map();
+  let clientTraceBreakerUntil = 0;
+
+  const parseTar1090BrowserTrace = (payload) => {
+    if (!payload || !Array.isArray(payload.trace))
+      return { callsign: '', points: [] };
+    const rawTs = finiteNum(payload.timestamp ?? payload.now);
+    const baseSec =
+      rawTs !== null
+        ? rawTs > 10_000_000_000
+          ? Math.floor(rawTs / 1000)
+          : Math.floor(rawTs)
+        : Math.floor(Date.now() / 1000);
+    let callsign = String(payload.flight || payload.r || '').trim();
+    const pts = [];
+    for (let i = 0; i < payload.trace.length; i += 1) {
+      const row = payload.trace[i];
+      if (!Array.isArray(row) || row.length < 3) continue;
+      const dt = finiteNum(row[0]);
+      const lat = finiteNum(row[1]);
+      const lon = finiteNum(row[2]);
+      if (lat === null || lon === null) continue;
+      const onGround = row[3] === 'ground';
+      const altFt = onGround ? 0 : finiteNum(row[3]);
+      const spd = finiteNum(row[4]);
+      const hdg = finiteNum(row[5]);
+      if (row[8] && typeof row[8] === 'object' && row[8].flight) {
+        callsign = String(row[8].flight).trim();
+      }
+      pts.push({
+        t: dt !== null ? Math.floor(baseSec + dt) : baseSec,
+        lat: Math.round(lat * 1e5) / 1e5,
+        lon: Math.round(lon * 1e5) / 1e5,
+        ...(altFt !== null
+          ? { altMeters: Math.max(0, Math.round(altFt * 0.3048)) }
+          : {}),
+        ...(spd !== null ? { speed: Math.round(spd * 10) / 10 } : {}),
+        ...(hdg !== null ? { heading: Math.round(hdg * 10) / 10 } : {}),
+        ...(onGround ? { onGround: true } : {}),
+        source: 'browser_globe_adsb_lol_cors',
+      });
+    }
+    return { callsign, points: pts };
+  };
+
+  /**
+   * Browser-side residential/5G CORS trace fetch for newly panned overseas
+   * flights (`QTR826`), with `1,500 ms` timeout + `15m` session circuit-breaker
+   * and completely silent fallback if CORS/WAF blocks.
+   */
+  const fetchClientBrowserTrace = async (icao24, signal) => {
+    if (!icao24 || Date.now() < clientTraceBreakerUntil) {
+      return { callsign: '', points: [] };
+    }
+    // Skip unsolicited external CORS fetch when running offline/file without injected fetch
+    if (!fetchImpl && targetWindow.location?.protocol === 'file:') {
+      return { callsign: '', points: [] };
+    }
+    const last2 = icao24.slice(-2);
+    const urls = [
+      `https://globe.adsb.lol/data/traces/${encodeURIComponent(last2)}/${encodeURIComponent(icao24)}.json`,
+      `https://globe.adsb.lol/data/traces/${encodeURIComponent(last2)}/trace_recent_${encodeURIComponent(icao24)}.json`,
+    ];
+    let hitBlock = false;
+    for (let i = 0; i < urls.length; i += 1) {
+      try {
+        const timeoutSignal =
+          typeof AbortSignal !== 'undefined' &&
+          typeof AbortSignal.timeout === 'function'
+            ? AbortSignal.timeout(CLIENT_TRACE_TIMEOUT_MS)
+            : null;
+        const combinedSignal =
+          signal && timeoutSignal && typeof AbortSignal.any === 'function'
+            ? AbortSignal.any([signal, timeoutSignal])
+            : timeoutSignal || signal;
+        const resp = await doFetch(urls[i], {
+          mode: 'cors',
+          headers: { Accept: 'application/json' },
+          ...(combinedSignal ? { signal: combinedSignal } : {}),
+        });
+        if (!resp || !resp.ok) {
+          if (resp?.status === 403 || resp?.status === 429) hitBlock = true;
+          continue;
+        }
+        const data = await resp.json().catch(() => null);
+        const parsed = parseTar1090BrowserTrace(data);
+        if (parsed.points.length > 0) return parsed;
+      } catch (err) {
+        if (err?.name === 'AbortError' && signal?.aborted) {
+          return { callsign: '', points: [] };
+        }
+        hitBlock = true;
+        break;
+      }
+    }
+    if (hitBlock) {
+      clientTraceBreakerUntil = Date.now() + CLIENT_TRACE_COOLDOWN_MS;
+    }
+    return { callsign: '', points: [] };
+  };
 
   const fetchClientCallsignRoute = async (rawCallsign, signal) => {
     const clean = String(rawCallsign || '')
@@ -696,21 +1297,34 @@ export function installCraftTrails(
   const renderBackfill = ({
     kind,
     id,
+    callsign = '',
     points,
+    segments = null,
     color,
     source,
     originLabel,
     originArc = null,
     originPixelOffset = null,
     anchoredOnly = false,
+    isAton = false,
     statusBadge = '',
     cardStatusBadge = '',
+    stalePill = '',
+    posEpochSec = null,
     routeLabel = '',
+    inboundOnly = false,
+    rejectedAll = false,
     anchorPosition = null,
     originStatus = null,
     lookbackHours = null,
     omitTrackStartBanner = false,
+    omitDepBanner = false,
     suppressAnchoredBillboard = false,
+    altitudeOffsetM = 0,
+    meshAltitudeM = null,
+    finalPosition = null,
+    landCrossingsSuppressed = 0,
+    estimatedChannelCount = 0,
   }) => {
     const bridge = getRenderBridge();
     const renderedCount =
@@ -718,31 +1332,45 @@ export function installCraftTrails(
         kind,
         id,
         points,
+        segments,
         color,
         source,
         originLabel,
         originArc,
         originPixelOffset,
         anchoredOnly,
+        isAton,
         statusBadge,
         anchorPosition,
         omitTrackStartBanner,
+        omitDepBanner,
         suppressAnchoredBillboard,
+        altitudeOffsetM,
+        meshAltitudeM,
+        finalPosition,
       }) ?? 0;
     if (kind === 'aircraft') {
-      if (routeLabel) {
+      if (routeLabel || rejectedAll) {
         targetWindow.__OLIV_SELECTED_FLIGHT_ROUTE__ = {
           icao24: id,
-          routeLabel,
+          callsign: callsign || '',
+          routeLabel: routeLabel || '',
+          inboundOnly: Boolean(inboundOnly),
+          rejectedAll: Boolean(rejectedAll),
         };
       } else if (targetWindow.__OLIV_SELECTED_FLIGHT_ROUTE__?.icao24 === id) {
         delete targetWindow.__OLIV_SELECTED_FLIGHT_ROUTE__;
       }
     } else if (kind === 'vessel') {
-      if (cardStatusBadge) {
+      if (cardStatusBadge || stalePill || isAton) {
         targetWindow.__OLIV_SELECTED_VESSEL_STATUS__ = {
           mmsi: id,
-          badge: cardStatusBadge,
+          badge: cardStatusBadge || '',
+          isAton: Boolean(isAton),
+          isAnchored: Boolean(anchoredOnly || cardStatusBadge === 'ANCHORED'),
+          anchoredOnly: Boolean(anchoredOnly),
+          stalePill: stalePill || '',
+          posEpochSec,
         };
       } else if (targetWindow.__OLIV_SELECTED_VESSEL_STATUS__?.mmsi === id) {
         delete targetWindow.__OLIV_SELECTED_VESSEL_STATUS__;
@@ -759,11 +1387,20 @@ export function installCraftTrails(
       originArc: originArc ? { ...originArc } : null,
       originStatus: originStatus ? { ...originStatus } : null,
       routeLabel: routeLabel || '',
+      inboundOnly: Boolean(inboundOnly),
+      rejectedAll: Boolean(rejectedAll),
       anchoredOnly: Boolean(anchoredOnly),
+      isAton: Boolean(isAton),
       statusBadge: statusBadge || '',
       cardStatusBadge: cardStatusBadge || '',
+      stalePill: stalePill || '',
+      posEpochSec,
       omitTrackStartBanner: Boolean(omitTrackStartBanner),
+      omitDepBanner: Boolean(omitDepBanner),
       suppressAnchoredBillboard: Boolean(suppressAnchoredBillboard),
+      segmentCount: Array.isArray(segments) ? segments.length : 0,
+      landCrossingsSuppressed: Number(landCrossingsSuppressed) || 0,
+      estimatedChannelCount: Number(estimatedChannelCount) || 0,
       lookbackHours,
       updatedAt: Date.now(),
     };
@@ -778,10 +1415,16 @@ export function installCraftTrails(
     callsign = '',
     vesselLabel = '',
     vesselType = '',
+    vesselDestination = '',
+    navStatus = null,
+    aisMsgType = null,
+    posEpochSec = null,
     isVirtual = false,
     speedKt = null,
+    liveTrackDeg = null,
     livePoint = null,
     clientPoints = null,
+    meshState = null,
   }) => {
     if (disposed || !id) return null;
     if (livePoint) recordLivePoint(kind, id, livePoint);
@@ -800,15 +1443,37 @@ export function installCraftTrails(
     activeControllers[kind] = ac;
     state.fetchCount += 1;
 
+    // For aircraft, start browser-side CORS trace fetch concurrently so newly
+    // panned overseas flights (`QTR826`) resolve fast from residential/5G IP
+    // without adding latency when server already has dense AU breadcrumbs.
+    const browserTracePromise =
+      kind === 'aircraft'
+        ? fetchClientBrowserTrace(id, ac?.signal).catch(() => ({
+            callsign: '',
+            points: [],
+          }))
+        : null;
+
     let serverPoints = [];
     let source = 'client_live_only';
     let resolvedCallsign = String(callsign || '').trim();
     let resolvedVesselName = String(vesselLabel || '').trim();
+    let resolvedDestination = String(vesselDestination || '').trim();
     let serverOriginAirport = null;
     let serverDestAirport = null;
     let serverOriginStatus = null;
     let serverRouteLabel = '';
+    let serverInboundOnly = false;
+    let serverRouteRejected = false;
     let serverAnchoredSuppressed = false;
+    let serverIsAton = false;
+    let serverCardStatusBadge = '';
+    let serverStalePill = '';
+    let serverPosEpochSec = posEpochSec;
+    let serverSegments = null;
+    let serverOmitDepBanner = null;
+    let serverLandCrossingsSuppressed = 0;
+    let serverEstimatedChannelCount = 0;
     let serverLookbackHours = null;
 
     try {
@@ -830,11 +1495,38 @@ export function installCraftTrails(
             }
             if (data.originStatus) serverOriginStatus = data.originStatus;
             if (data.route?.label) serverRouteLabel = String(data.route.label);
+            if (data.inboundOnly) serverInboundOnly = true;
+            if (data.routeRejected) serverRouteRejected = true;
           } else if (kind === 'vessel') {
             if (data.vesselName) {
               resolvedVesselName = String(data.vesselName).trim();
             }
+            if (data.destination) {
+              resolvedDestination = String(data.destination).trim();
+            }
             if (data.anchoredSuppressed) serverAnchoredSuppressed = true;
+            if (data.isAton) serverIsAton = true;
+            if (data.cardStatusBadge) {
+              serverCardStatusBadge = String(data.cardStatusBadge);
+            }
+            if (data.stalePill) serverStalePill = String(data.stalePill);
+            if (finiteNum(data.posEpochSec) !== null) {
+              serverPosEpochSec = finiteNum(data.posEpochSec);
+            }
+            if (Array.isArray(data.segments) && data.segments.length > 0) {
+              serverSegments = data.segments;
+            }
+            if (typeof data.omitDepBanner === 'boolean') {
+              serverOmitDepBanner = data.omitDepBanner;
+            }
+            if (Number.isFinite(Number(data.landCrossingsSuppressed))) {
+              serverLandCrossingsSuppressed = Number(
+                data.landCrossingsSuppressed,
+              );
+            }
+            if (Number.isFinite(Number(data.estimatedChannelCount))) {
+              serverEstimatedChannelCount = Number(data.estimatedChannelCount);
+            }
             if (Number.isFinite(Number(data.lookbackHours))) {
               serverLookbackHours = Number(data.lookbackHours);
             }
@@ -851,85 +1543,209 @@ export function installCraftTrails(
     }
 
     if (disposed) return null;
-    const merged = mergeClientAndServerTrackPoints(
-      serverPoints,
+
+    // If server had sparse points (< 4), await parallel browser CORS trace fetch
+    let browserTracePoints = [];
+    if (browserTracePromise && serverPoints.length < 4) {
+      const bTrace = await browserTracePromise;
+      if (disposed) return null;
+      if (bTrace?.points?.length > 0) {
+        browserTracePoints = bTrace.points;
+        if (!resolvedCallsign && bTrace.callsign) {
+          resolvedCallsign = bTrace.callsign;
+        }
+        if (source === 'client_live_only') {
+          source = 'browser_globe_adsb_lol_cors';
+        }
+      }
+    }
+
+    const mergedRaw = mergeClientAndServerTrackPoints(
+      browserTracePoints.length > 0
+        ? [...serverPoints, ...browserTracePoints]
+        : serverPoints,
       getLivePoints(kind, id),
     );
 
     if (kind === 'aircraft') {
-      // Browser-side CORS try-first fallback from user's residential/5G IP when
-      // server route resolution did not find origin/destination.
-      if (!serverOriginAirport && resolvedCallsign) {
+      const effSpeedKt = finiteNum(speedKt ?? meshState?.speedKt);
+      const smoothed = smoothLowSpeedClientAircraftTrack(mergedRaw, {
+        speedKt: effSpeedKt,
+      });
+      const merged = smoothed.points;
+
+      // Live mesh altitude matching (eliminates vertical V-splits between trail & 3D aircraft mesh)
+      const latestMesh =
+        targetWindow.__OLIV_GET_SELECTED_AIRCRAFT_STATE__?.() ||
+        meshState ||
+        null;
+      const meshMatches =
+        latestMesh &&
+        (!latestMesh.icao24 || String(latestMesh.icao24).toLowerCase() === id);
+      const renderAltM =
+        meshMatches && Number.isFinite(Number(latestMesh.renderAltitudeM))
+          ? Number(latestMesh.renderAltitudeM)
+          : null;
+      const baroAltM =
+        meshMatches && Number.isFinite(Number(latestMesh.baroAltitudeM))
+          ? Number(latestMesh.baroAltitudeM)
+          : merged.length > 0 &&
+              Number.isFinite(merged[merged.length - 1].altMeters)
+            ? merged[merged.length - 1].altMeters
+            : null;
+      const altitudeOffsetM =
+        renderAltM !== null && baroAltM !== null
+          ? Math.max(-800, Math.min(800, renderAltM - baroAltM))
+          : 0;
+      const finalPosition =
+        meshMatches &&
+        Number.isFinite(Number(latestMesh.lat)) &&
+        Number.isFinite(Number(latestMesh.lon)) &&
+        renderAltM !== null
+          ? {
+              lat: Number(latestMesh.lat),
+              lon: Number(latestMesh.lon),
+              altMeters: renderAltM,
+            }
+          : null;
+
+      // Browser-side CORS route fallback — strictly gated through the 3-Invariant Kinematic Gate!
+      if (!serverOriginAirport && !serverInboundOnly && resolvedCallsign) {
         const clientRoute = await fetchClientCallsignRoute(
           resolvedCallsign,
           ac?.signal,
         );
         if (clientRoute) {
-          if (clientRoute.originAirport) {
-            serverOriginAirport = clientRoute.originAirport;
-          }
-          if (!serverDestAirport && clientRoute.destinationAirport) {
-            serverDestAirport = clientRoute.destinationAirport;
+          const effTrack = finiteNum(
+            liveTrackDeg ??
+              latestMesh?.track ??
+              merged[merged.length - 1]?.heading,
+          );
+          const verdict = validateClientRouteKinematics(clientRoute, {
+            p0: merged[0] || livePoint || null,
+            pNow:
+              finalPosition || merged[merged.length - 1] || livePoint || null,
+            liveTrackDeg: effTrack,
+            points: merged,
+          });
+          if (verdict.valid) {
+            serverRouteRejected = false;
+            if (clientRoute.originAirport) {
+              serverOriginAirport = clientRoute.originAirport;
+            }
+            if (!serverDestAirport && clientRoute.destinationAirport) {
+              serverDestAirport = clientRoute.destinationAirport;
+            }
+          } else if (verdict.inboundOnly && verdict.inboundAirport) {
+            serverOriginAirport = null;
+            serverDestAirport = verdict.inboundAirport;
+            serverInboundOnly = true;
+            serverRouteRejected = false;
+            serverRouteLabel =
+              verdict.routeLabel || `→ ${verdict.inboundAirport.code}`;
+          } else {
+            serverRouteRejected = true;
           }
         }
       }
+
       const originMeta = classifyAircraftOrigin(merged, {
         callsign: resolvedCallsign,
-        originAirport: serverOriginAirport,
-        serverOriginStatus,
+        originAirport: serverInboundOnly ? null : serverOriginAirport,
+        serverOriginStatus: serverInboundOnly ? null : serverOriginStatus,
         arcColor: '#F59E0B',
       });
-      const origCode =
-        serverOriginAirport?.code ||
-        serverOriginAirport?.iata ||
-        originMeta.originArc?.fromCode ||
-        '';
+      const origCode = serverInboundOnly
+        ? ''
+        : serverOriginAirport?.code ||
+          serverOriginAirport?.iata ||
+          originMeta.originArc?.fromCode ||
+          '';
       const destCode = serverDestAirport?.code || serverDestAirport?.iata || '';
-      const routeLabel =
-        serverRouteLabel ||
-        (origCode && destCode
-          ? `${origCode} → ${destCode}`
-          : origCode
-            ? `${origCode} DEP`
-            : '');
+      const routeLabel = serverInboundOnly
+        ? serverRouteLabel || (destCode ? `→ ${destCode}` : '')
+        : serverRouteLabel ||
+          (origCode && destCode
+            ? `${origCode} → ${destCode}`
+            : origCode
+              ? `${origCode} DEP`
+              : destCode
+                ? `→ ${destCode}`
+                : '');
       return renderBackfill({
         kind: 'aircraft',
         id,
+        callsign: resolvedCallsign,
         points: merged,
         color,
         source,
         originLabel: originMeta.originLabel,
-        originArc: originMeta.originArc,
+        originArc: serverInboundOnly ? null : originMeta.originArc,
         originPixelOffset: { x: 22, y: -26 },
         originStatus: originMeta,
         routeLabel,
+        inboundOnly: serverInboundOnly,
+        rejectedAll: serverRouteRejected && !routeLabel,
+        altitudeOffsetM,
+        meshAltitudeM: renderAltM,
+        finalPosition,
         // Never clutter the 3D globe with a bulky floating `<CALLSIGN> TRACK START · FLxxx` banner;
         // render at most a subtle 6px dot when airborne without a takeoff fix.
         omitTrackStartBanner: !originMeta.startsOnGround,
       });
     }
 
-    // Vessel 1,200m anchorage swing filter & stationary buoy/beacon handling
+    // Vessel AMSA ATON, 1.8 kt / 1,800 m / 6h anchorage filter, stale pill & fairway wake
+    const nowSec = Math.floor(Date.now() / 1000);
     const isBeacon = isStationaryBeaconText(
       resolvedVesselName,
       vesselType,
       isVirtual,
+      id,
+      speedKt,
     );
-    const jitter = filterClientVesselAnchorJitter(merged, speedKt, {
+    const jitter = filterClientVesselAnchorJitter(mergedRaw, speedKt, {
       isStationaryBeacon: isBeacon,
+      mmsi: id,
+      name: resolvedVesselName,
+      destination: resolvedDestination,
+      navStatus,
+      shipType: vesselType,
+      aisMsgType,
+      isVirtual,
+      nowSec,
     });
-    const cardBadge = jitter.statusBadge || (isBeacon ? 'STATIONARY' : '');
+    const isAton = Boolean(serverIsAton || jitter.isAton);
+    const stalePill =
+      serverStalePill ||
+      formatClientStalePill(
+        serverPosEpochSec ??
+          (mergedRaw.length > 0 ? mergedRaw[mergedRaw.length - 1].t : null),
+        nowSec,
+      ) ||
+      '';
+    const cardBadge = isAton
+      ? 'NAVIGATION AID (ATON)'
+      : serverCardStatusBadge ||
+        jitter.cardStatusBadge ||
+        jitter.statusBadge ||
+        (isBeacon ? 'STATIONARY' : '');
+
     const shouldSuppressSpike =
+      isAton ||
       jitter.suppressWakeSpike ||
       (serverAnchoredSuppressed &&
         jitter.totalDisplacementMeters < ANCHOR_MIN_DISPLACEMENT_M);
+
     if (shouldSuppressSpike) {
       const anchorPt =
         jitter.points[jitter.points.length - 1] ||
         livePoint ||
-        merged[merged.length - 1] ||
+        mergedRaw[mergedRaw.length - 1] ||
         null;
-      const badgeWord = isBeacon ? 'STATIONARY' : 'ANCHORED';
+      const badgeWord = isAton
+        ? 'NAVIGATION AID (ATON)'
+        : cardBadge || (isBeacon ? 'STATIONARY' : 'ANCHORED');
       const badge = resolvedVesselName
         ? `${resolvedVesselName} · ${badgeWord}`
         : badgeWord;
@@ -937,16 +1753,21 @@ export function installCraftTrails(
         kind: 'vessel',
         id,
         points: [],
+        segments: [],
         color,
         source,
         originLabel: badge,
         anchoredOnly: true,
+        isAton,
         statusBadge: badge,
         cardStatusBadge: badgeWord,
+        stalePill,
+        posEpochSec: serverPosEpochSec,
         anchorPosition: anchorPt,
         originPixelOffset: { x: 28, y: -26 },
         lookbackHours: serverLookbackHours,
-        // Render ANCHORED/STATIONARY directly inside the vessel info card header
+        omitDepBanner: true,
+        // Render ANCHORED / NAVIGATION AID (ATON) directly inside the vessel info card header
         // rather than floating a duplicate 3D billboard behind the hull.
         suppressAnchoredBillboard: true,
       });
@@ -955,18 +1776,31 @@ export function installCraftTrails(
     const depLabel = resolvedVesselName
       ? `${resolvedVesselName} DEP`
       : 'DEPARTURE';
+    const omitDepBanner =
+      serverOmitDepBanner !== null
+        ? serverOmitDepBanner
+        : jitter.isAnchored ||
+          (finiteNum(speedKt) !== null && finiteNum(speedKt) <= 2.0);
+
     return renderBackfill({
       kind: 'vessel',
       id,
       points: jitter.points,
+      segments: serverSegments,
       color,
       source,
       originLabel: depLabel,
       originPixelOffset: { x: 22, y: -22 },
+      isAton: false,
       statusBadge: jitter.statusBadge || '',
       cardStatusBadge: cardBadge,
+      stalePill,
+      posEpochSec: serverPosEpochSec,
       lookbackHours: serverLookbackHours,
-      suppressAnchoredBillboard: false,
+      omitDepBanner,
+      landCrossingsSuppressed: serverLandCrossingsSuppressed,
+      estimatedChannelCount: serverEstimatedChannelCount,
+      suppressAnchoredBillboard: Boolean(jitter.isAnchored),
     });
   };
 
@@ -975,9 +1809,15 @@ export function installCraftTrails(
     if (!clean) return Promise.resolve(null);
     activeAircraftId = clean;
     const ctxMeta = readFlightContextRoute(targetWindow, clean);
+    const meshState =
+      targetWindow.__OLIV_GET_SELECTED_AIRCRAFT_STATE__?.() || null;
     const parsedRoute = parseRouteCodes(opts.route || '');
     const callsign = String(
-      opts.callsign || opts.label || ctxMeta.callsign || '',
+      opts.callsign ||
+        opts.label ||
+        meshState?.callsign ||
+        ctxMeta.callsign ||
+        '',
     ).trim();
     const origin = String(
       opts.origin || parsedRoute.origin || ctxMeta.origin || '',
@@ -987,10 +1827,39 @@ export function installCraftTrails(
     const dest = String(opts.dest || parsedRoute.dest || ctxMeta.dest || '')
       .trim()
       .toUpperCase();
+    const liveLat = finiteNum(
+      opts.lat ?? opts.livePoint?.lat ?? meshState?.lat,
+    );
+    const liveLon = finiteNum(
+      opts.lon ?? opts.livePoint?.lon ?? meshState?.lon,
+    );
+    const liveTrackDeg = finiteNum(
+      opts.track ?? opts.heading ?? opts.livePoint?.heading ?? meshState?.track,
+    );
+    const liveAltFt = finiteNum(
+      opts.altFt ??
+        meshState?.altFt ??
+        (finiteNum(opts.livePoint?.altMeters) !== null
+          ? Math.round(finiteNum(opts.livePoint.altMeters) * FEET_PER_METER)
+          : null),
+    );
+    const speedKt = finiteNum(
+      opts.speedKt ?? opts.speed ?? opts.livePoint?.speed ?? meshState?.speedKt,
+    );
+
     const params = new URLSearchParams({ icao24: clean });
     if (callsign) params.set('callsign', callsign);
     if (origin) params.set('origin', origin);
     if (dest) params.set('dest', dest);
+    if (liveLat !== null)
+      params.set('lat', String(Math.round(liveLat * 1e4) / 1e4));
+    if (liveLon !== null)
+      params.set('lon', String(Math.round(liveLon * 1e4) / 1e4));
+    if (liveTrackDeg !== null)
+      params.set('track', String(Math.round(liveTrackDeg)));
+    if (liveAltFt !== null) params.set('altFt', String(Math.round(liveAltFt)));
+    if (speedKt !== null)
+      params.set('speedKt', String(Math.round(speedKt * 10) / 10));
 
     return fetchAndRender({
       kind: 'aircraft',
@@ -998,28 +1867,69 @@ export function installCraftTrails(
       endpoint: `/api/oliv/tracks/aircraft?${params.toString()}`,
       color: opts.isMilitary ? '#F59E0B' : '#38BDF8',
       callsign,
+      speedKt,
+      liveTrackDeg,
       livePoint: opts.livePoint || null,
       clientPoints: opts.clientPoints || null,
+      meshState,
     });
   };
 
   const selectVessel = (mmsi, opts = {}) => {
     const clean = extractMmsi({ mmsi });
     if (!clean) return Promise.resolve(null);
-    const speedKt = finiteNum(opts.speedKt ?? opts.speed);
-    const vesselType = String(opts.type || opts.shipType || '');
-    const isVirtual = Boolean(opts.virtual);
+    const liveState =
+      targetWindow.__OLIV_GET_SELECTED_VESSEL_STATE__?.() || null;
+    const stateMatch =
+      liveState && String(liveState.mmsi || '').replace(/\D/g, '') === clean
+        ? liveState
+        : null;
+    const speedKt = finiteNum(
+      opts.speedKt ?? opts.speed ?? stateMatch?.speedKt,
+    );
+    const vesselLabel = String(
+      opts.label || opts.name || stateMatch?.name || '',
+    ).trim();
+    const vesselType = String(
+      opts.type ||
+        opts.shipType ||
+        stateMatch?.shipType ||
+        stateMatch?.type ||
+        '',
+    ).trim();
+    const vesselDestination = String(
+      opts.destination || opts.dest || stateMatch?.destination || '',
+    ).trim();
+    const navStatus = finiteNum(opts.navStatus ?? stateMatch?.navStatus);
+    const aisMsgType = finiteNum(opts.aisMsgType ?? stateMatch?.aisMsgType);
+    const posEpochSec = finiteNum(opts.posEpochSec ?? stateMatch?.posEpochSec);
+    const isVirtual = Boolean(opts.virtual ?? stateMatch?.virtual);
     const isBeacon =
       Boolean(opts.isStationaryBeacon) ||
-      isStationaryBeaconText(opts.label || '', vesselType, isVirtual);
+      isStationaryBeaconText(
+        vesselLabel,
+        vesselType,
+        isVirtual,
+        clean,
+        speedKt,
+      );
     const params = new URLSearchParams({ mmsi: clean });
     if (speedKt !== null) params.set('speed', String(speedKt));
     if (isBeacon) params.set('beacon', '1');
+    if (vesselLabel) params.set('name', vesselLabel.slice(0, 64));
+    if (vesselType) params.set('type', vesselType.slice(0, 32));
+    if (vesselDestination) params.set('dest', vesselDestination.slice(0, 64));
+    if (navStatus !== null) params.set('navStatus', String(navStatus));
+    if (aisMsgType !== null) params.set('msgType', String(aisMsgType));
+    if (posEpochSec !== null)
+      params.set('posEpoch', String(Math.floor(posEpochSec)));
     if (opts.hours && Number.isFinite(Number(opts.hours))) {
       params.set('hours', String(Math.round(Number(opts.hours))));
     } else if (
       isBeacon ||
-      (speedKt !== null && speedKt < ANCHOR_SPEED_THRESHOLD_KT)
+      navStatus === 1 ||
+      navStatus === 5 ||
+      (speedKt !== null && speedKt <= ANCHOR_SWELL_SPEED_KT)
     ) {
       params.set('hours', '168');
     }
@@ -1028,8 +1938,12 @@ export function installCraftTrails(
       id: clean,
       endpoint: `/api/oliv/tracks/vessel?${params.toString()}`,
       color: '#22D3EE',
-      vesselLabel: opts.label || '',
+      vesselLabel,
       vesselType,
+      vesselDestination,
+      navStatus,
+      aisMsgType,
+      posEpochSec,
       isVirtual,
       speedKt,
       livePoint: opts.livePoint || null,
@@ -1086,6 +2000,18 @@ export function installCraftTrails(
           lat: pos.lat ?? pos.latitude,
           lon: pos.lon ?? pos.longitude,
           altMeters: pos.altMeters ?? pos.altitude ?? 0,
+          heading:
+            detail.heading ??
+            detail.track ??
+            detail.properties?.heading ??
+            detail.properties?.track ??
+            undefined,
+          speed:
+            detail.speedKt ??
+            detail.speed ??
+            detail.properties?.speedKt ??
+            detail.properties?.gs ??
+            undefined,
         }
       : null;
 
@@ -1154,6 +2080,26 @@ export function installCraftTrails(
         label: detail.name || detail.properties?.name || '',
         type: detail.type || detail.properties?.type || '',
         shipType: detail.shipType || detail.properties?.shipType || '',
+        destination:
+          detail.destination ||
+          detail.properties?.destination ||
+          detail.properties?.dest ||
+          '',
+        navStatus:
+          detail.navStatus ??
+          detail.properties?.navStatus ??
+          detail.properties?.nav_status ??
+          null,
+        aisMsgType:
+          detail.aisMsgType ??
+          detail.properties?.aisMsgType ??
+          detail.properties?.msg_type ??
+          null,
+        posEpochSec:
+          detail.posEpochSec ??
+          detail.properties?.posEpochSec ??
+          detail.properties?.timestamp ??
+          null,
         virtual: Boolean(detail.virtual ?? detail.properties?.virtual),
         speedKt,
         livePoint:

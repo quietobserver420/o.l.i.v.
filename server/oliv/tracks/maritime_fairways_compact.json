@@ -1,0 +1,646 @@
+{
+  "version": "3.0.4",
+  "description": "Compact high-res peninsula coastal land-mask polygons (down to 1.5-2 km spits) and water-fairway routing graph for AU & global strategic straits.",
+  "landPolygons": [
+    {
+      "id": "mornington_peninsula",
+      "name": "Mornington Peninsula (Frankston to Point Nepean)",
+      "ring": [
+        [-38.148, 145.122],
+        [-38.215, 145.038],
+        [-38.272, 144.998],
+        [-38.334, 144.962],
+        [-38.366, 144.828],
+        [-38.344, 144.762],
+        [-38.337, 144.745],
+        [-38.318, 144.711],
+        [-38.308, 144.678],
+        [-38.303, 144.65],
+        [-38.315, 144.662],
+        [-38.326, 144.682],
+        [-38.356, 144.73],
+        [-38.404, 144.798],
+        [-38.494, 144.888],
+        [-38.477, 145.036],
+        [-38.395, 145.205],
+        [-38.318, 145.218],
+        [-38.23, 145.245],
+        [-38.155, 145.24]
+      ]
+    },
+    {
+      "id": "bellarine_peninsula",
+      "name": "Bellarine Peninsula (Geelong to Point Lonsdale)",
+      "ring": [
+        [-38.142, 144.365],
+        [-38.122, 144.505],
+        [-38.114, 144.654],
+        [-38.17, 144.716],
+        [-38.232, 144.702],
+        [-38.268, 144.666],
+        [-38.282, 144.638],
+        [-38.293, 144.614],
+        [-38.288, 144.56],
+        [-38.283, 144.496],
+        [-38.332, 144.326],
+        [-38.26, 144.28]
+      ]
+    },
+    {
+      "id": "phillip_island",
+      "name": "Phillip Island (Western Port)",
+      "ring": [
+        [-38.518, 145.115],
+        [-38.472, 145.165],
+        [-38.448, 145.238],
+        [-38.462, 145.31],
+        [-38.523, 145.358],
+        [-38.562, 145.357],
+        [-38.545, 145.275],
+        [-38.535, 145.225],
+        [-38.526, 145.155]
+      ]
+    },
+    {
+      "id": "french_island",
+      "name": "French Island (Western Port)",
+      "ring": [
+        [-38.414, 145.274],
+        [-38.382, 145.28],
+        [-38.318, 145.34],
+        [-38.325, 145.455],
+        [-38.385, 145.435],
+        [-38.415, 145.36]
+      ]
+    },
+    {
+      "id": "cape_otway_surfcoast",
+      "name": "Cape Otway & Surf Coast",
+      "ring": [
+        [-38.35, 144.28],
+        [-38.55, 143.98],
+        [-38.86, 143.51],
+        [-38.76, 143.28],
+        [-38.4, 143.4],
+        [-38.26, 144.15]
+      ]
+    },
+    {
+      "id": "wilsons_promontory",
+      "name": "Wilsons Promontory",
+      "ring": [
+        [-38.82, 146.28],
+        [-39.04, 146.32],
+        [-39.136, 146.424],
+        [-39.06, 146.48],
+        [-38.82, 146.46]
+      ]
+    },
+    {
+      "id": "lefevre_peninsula",
+      "name": "Lefevre Peninsula (Port Adelaide)",
+      "ring": [
+        [-34.765, 138.48],
+        [-34.805, 138.485],
+        [-34.84, 138.48],
+        [-34.864, 138.49],
+        [-34.848, 138.503],
+        [-34.828, 138.499],
+        [-34.795, 138.501],
+        [-34.764, 138.493]
+      ]
+    },
+    {
+      "id": "torrens_island",
+      "name": "Torrens & Garden Islands (Port Adelaide)",
+      "ring": [
+        [-34.762, 138.516],
+        [-34.792, 138.515],
+        [-34.812, 138.526],
+        [-34.782, 138.538],
+        [-34.762, 138.53]
+      ]
+    },
+    {
+      "id": "fleurieu_peninsula",
+      "name": "Fleurieu Peninsula (Cape Jervis)",
+      "ring": [
+        [-35.08, 138.498],
+        [-35.29, 138.445],
+        [-35.47, 138.275],
+        [-35.54, 138.165],
+        [-35.606, 138.095],
+        [-35.642, 138.195],
+        [-35.635, 138.48],
+        [-35.555, 138.625],
+        [-35.505, 138.795],
+        [-35.12, 138.78]
+      ]
+    },
+    {
+      "id": "kangaroo_island",
+      "name": "Kangaroo Island",
+      "ring": [
+        [-35.566, 137.63],
+        [-35.665, 137.82],
+        [-35.716, 137.943],
+        [-35.843, 138.133],
+        [-35.91, 137.95],
+        [-36.075, 137.46],
+        [-35.995, 137.185],
+        [-36.058, 136.705],
+        [-35.753, 136.593],
+        [-35.66, 137.15]
+      ]
+    },
+    {
+      "id": "yorke_peninsula",
+      "name": "Yorke Peninsula (Cape Spencer to Troubridge)",
+      "ring": [
+        [-34.185, 138.145],
+        [-34.425, 137.915],
+        [-34.78, 137.865],
+        [-35.085, 137.76],
+        [-35.172, 137.71],
+        [-35.265, 137.35],
+        [-35.298, 136.885],
+        [-35.18, 136.84],
+        [-34.9, 137.012],
+        [-34.55, 137.42],
+        [-33.925, 137.615],
+        [-33.6, 137.925],
+        [-33.75, 138.14]
+      ]
+    },
+    {
+      "id": "eyre_peninsula_south",
+      "name": "Eyre Peninsula South (Port Lincoln to Cape Catastrophe)",
+      "ring": [
+        [-34.45, 135.4],
+        [-34.62, 135.855],
+        [-34.74, 135.86],
+        [-34.81, 135.99],
+        [-34.985, 136.005],
+        [-34.96, 135.62]
+      ]
+    },
+    {
+      "id": "sydney_south_head_peninsula",
+      "name": "Sydney South Head & Eastern Suburbs Peninsula",
+      "ring": [
+        [-33.835, 151.281],
+        [-33.91, 151.275],
+        [-33.992, 151.25],
+        [-33.965, 151.212],
+        [-33.93, 151.18],
+        [-33.872, 151.218],
+        [-33.848, 151.262]
+      ]
+    },
+    {
+      "id": "sydney_north_head",
+      "name": "Sydney North Head & Manly",
+      "ring": [
+        [-33.822, 151.298],
+        [-33.76, 151.3],
+        [-33.78, 151.242],
+        [-33.816, 151.268]
+      ]
+    },
+    {
+      "id": "kurnell_peninsula",
+      "name": "Kurnell Peninsula (Botany Bay)",
+      "ring": [
+        [-34.006, 151.224],
+        [-34.045, 151.22],
+        [-34.06, 151.158],
+        [-34.018, 151.168]
+      ]
+    },
+    {
+      "id": "moreton_island",
+      "name": "Moreton Island (Moreton Bay)",
+      "ring": [
+        [-27.03, 153.465],
+        [-27.19, 153.455],
+        [-27.345, 153.445],
+        [-27.34, 153.392],
+        [-27.16, 153.368],
+        [-27.065, 153.368]
+      ]
+    },
+    {
+      "id": "north_stradbroke_island",
+      "name": "North Stradbroke Island (Moreton Bay)",
+      "ring": [
+        [-27.425, 153.545],
+        [-27.735, 153.455],
+        [-27.72, 153.402],
+        [-27.44, 153.405]
+      ]
+    },
+    {
+      "id": "garden_island_wa",
+      "name": "Garden Island (Fremantle)",
+      "ring": [
+        [-32.155, 115.665],
+        [-32.255, 115.695],
+        [-32.248, 115.672],
+        [-32.16, 115.65]
+      ]
+    },
+    {
+      "id": "rottnest_island_wa",
+      "name": "Rottnest Island (Fremantle)",
+      "ring": [
+        [-31.99, 115.555],
+        [-32.024, 115.545],
+        [-32.022, 115.452],
+        [-31.995, 115.465]
+      ]
+    },
+    {
+      "id": "musandam_peninsula",
+      "name": "Musandam Peninsula (Strait of Hormuz)",
+      "ring": [
+        [25.6, 56.1],
+        [26.24, 56.24],
+        [26.38, 56.42],
+        [26.15, 56.5],
+        [25.55, 56.38]
+      ]
+    },
+    {
+      "id": "qeshm_island",
+      "name": "Qeshm Island (Strait of Hormuz)",
+      "ring": [
+        [26.96, 56.28],
+        [26.86, 56.24],
+        [26.55, 55.28],
+        [26.74, 55.34],
+        [27.0, 56.1]
+      ]
+    },
+    {
+      "id": "yemen_ras_menheli",
+      "name": "Ras Menheli / Yemen Headland (Bab el-Mandeb)",
+      "ring": [
+        [12.66, 43.46],
+        [12.95, 43.42],
+        [13.3, 43.6],
+        [12.75, 44.1],
+        [12.58, 43.8]
+      ]
+    },
+    {
+      "id": "djibouti_horn",
+      "name": "Djibouti / Ras Siyan (Bab el-Mandeb)",
+      "ring": [
+        [12.48, 43.3],
+        [12.1, 43.1],
+        [11.9, 42.6],
+        [12.8, 42.75],
+        [12.62, 43.18]
+      ]
+    },
+    {
+      "id": "sinai_peninsula",
+      "name": "Sinai Peninsula (Suez East Bank)",
+      "ring": [
+        [31.26, 32.38],
+        [31.25, 33.4],
+        [28.0, 34.4],
+        [27.75, 34.24],
+        [29.88, 32.64],
+        [30.55, 32.42]
+      ]
+    },
+    {
+      "id": "suez_west_bank",
+      "name": "Egypt Suez West Bank",
+      "ring": [
+        [31.24, 32.26],
+        [30.55, 32.24],
+        [29.85, 32.45],
+        [28.6, 32.6],
+        [28.6, 31.6],
+        [31.3, 31.6]
+      ]
+    },
+    {
+      "id": "malay_johor_tip",
+      "name": "Malay Peninsula South (Johor / Pengerang)",
+      "ring": [
+        [2.6, 102.0],
+        [1.9, 102.9],
+        [1.36, 103.5],
+        [1.46, 103.85],
+        [1.35, 104.26],
+        [2.2, 104.05],
+        [2.9, 103.4]
+      ]
+    },
+    {
+      "id": "singapore_island",
+      "name": "Singapore Island",
+      "ring": [
+        [1.45, 103.72],
+        [1.42, 103.98],
+        [1.31, 104.01],
+        [1.255, 103.82],
+        [1.29, 103.64]
+      ]
+    },
+    {
+      "id": "batam_bintan_riau",
+      "name": "Batam & Bintan Islands (Singapore Strait South)",
+      "ring": [
+        [1.16, 103.92],
+        [1.2, 104.48],
+        [0.85, 104.65],
+        [0.85, 103.85]
+      ]
+    },
+    {
+      "id": "gibraltar_spain",
+      "name": "Tarifa / Gibraltar Iberian Tip",
+      "ring": [
+        [36.3, -6.1],
+        [36.02, -5.6],
+        [36.11, -5.34],
+        [36.35, -5.2]
+      ]
+    },
+    {
+      "id": "gibraltar_morocco",
+      "name": "Tangier / Ceuta Rif Headland",
+      "ring": [
+        [35.8, -5.85],
+        [35.9, -5.42],
+        [35.88, -5.28],
+        [35.55, -5.25],
+        [35.55, -6.0]
+      ]
+    },
+    {
+      "id": "dover_kent",
+      "name": "Kent / Dover Headland",
+      "ring": [
+        [51.4, 0.8],
+        [51.35, 1.44],
+        [51.12, 1.35],
+        [50.92, 0.96],
+        [51.05, 0.5]
+      ]
+    },
+    {
+      "id": "calais_gris_nez",
+      "name": "Pas-de-Calais / Cap Gris-Nez",
+      "ring": [
+        [51.02, 2.2],
+        [50.96, 1.82],
+        [50.86, 1.58],
+        [50.55, 1.58],
+        [50.55, 2.4]
+      ]
+    },
+    {
+      "id": "panama_west_isthmus",
+      "name": "Panama Isthmus West",
+      "ring": [
+        [9.3, -80.4],
+        [9.35, -79.97],
+        [9.02, -79.75],
+        [8.86, -79.6],
+        [8.7, -80.3]
+      ]
+    },
+    {
+      "id": "panama_east_isthmus",
+      "name": "Panama Isthmus East",
+      "ring": [
+        [9.42, -79.84],
+        [9.45, -79.2],
+        [8.95, -79.2],
+        [8.94, -79.48],
+        [9.18, -79.76]
+      ]
+    }
+  ],
+  "fairwayNodes": [
+    { "id": "pp_melb", "lat": -37.848, "lon": 144.925, "name": "Port Melbourne" },
+    { "id": "pp_fawkner", "lat": -37.95, "lon": 144.925, "name": "Fawkner Beacon" },
+    { "id": "pp_mid_e", "lat": -38.12, "lon": 144.88, "name": "Port Phillip Central" },
+    { "id": "pp_hovell", "lat": -38.322, "lon": 144.892, "name": "Hovell Pile" },
+    { "id": "pp_south_ch_e", "lat": -38.312, "lon": 144.82, "name": "South Channel East" },
+    { "id": "pp_south_ch_w", "lat": -38.3, "lon": 144.745, "name": "South Channel West" },
+    { "id": "pp_heads_in", "lat": -38.286, "lon": 144.676, "name": "Port Phillip Heads Inside" },
+    { "id": "pp_rip", "lat": -38.298, "lon": 144.632, "name": "Port Phillip Heads / The Rip" },
+    { "id": "pp_geelong_port", "lat": -38.11, "lon": 144.38, "name": "Geelong Corio Bay" },
+    { "id": "pp_hopetoun_w", "lat": -38.116, "lon": 144.445, "name": "Geelong Hopetoun Channel West" },
+    { "id": "pp_hopetoun_e", "lat": -38.078, "lon": 144.585, "name": "Geelong Hopetoun Channel East" },
+    { "id": "pp_west_ch_n", "lat": -38.082, "lon": 144.71, "name": "Port Phillip West Channel North" },
+    { "id": "pp_west_ch_s", "lat": -38.185, "lon": 144.775, "name": "Port Phillip West Channel South" },
+    { "id": "bs_heads_out", "lat": -38.342, "lon": 144.598, "name": "Bass Strait Heads Outer" },
+    { "id": "bs_heads_se", "lat": -38.42, "lon": 144.68, "name": "Bass Strait Off Portsea" },
+    { "id": "bs_schanck_w", "lat": -38.525, "lon": 144.81, "name": "Bass Strait Cape Schanck West" },
+    { "id": "bs_schanck_s", "lat": -38.565, "lon": 144.97, "name": "Bass Strait Off Cape Schanck" },
+    { "id": "wp_approach", "lat": -38.54, "lon": 145.095, "name": "Western Port Entrance" },
+    { "id": "wp_nobbies", "lat": -38.47, "lon": 145.12, "name": "Western Port West Channel" },
+    { "id": "wp_cowes", "lat": -38.422, "lon": 145.225, "name": "Western Port Off Cowes" },
+    { "id": "wp_hastings", "lat": -38.335, "lon": 145.248, "name": "Hastings / Crib Point" },
+    { "id": "bs_east_mid", "lat": -38.68, "lon": 145.55, "name": "Bass Strait East" },
+    { "id": "bs_prom_s", "lat": -39.22, "lon": 146.42, "name": "Bass Strait South of Wilsons Prom" },
+    { "id": "bs_sw", "lat": -38.5, "lon": 144.4, "name": "Bass Strait Surf Coast" },
+    { "id": "bs_otway", "lat": -38.94, "lon": 143.52, "name": "Bass Strait Cape Otway" },
+    { "id": "sa_portland", "lat": -38.45, "lon": 141.65, "name": "Portland / Southern Ocean" },
+    { "id": "sa_robe", "lat": -37.25, "lon": 139.55, "name": "Limestone Coast Offshore" },
+    { "id": "sa_backstairs_e", "lat": -35.86, "lon": 138.35, "name": "Backstairs Passage East" },
+    { "id": "sa_backstairs_mid", "lat": -35.675, "lon": 138.055, "name": "Backstairs Passage" },
+    { "id": "sa_gsv_s", "lat": -35.42, "lon": 137.98, "name": "Gulf St Vincent South" },
+    { "id": "sa_gsv_mid", "lat": -35.06, "lon": 138.22, "name": "Gulf St Vincent Central" },
+    { "id": "sa_adl_anch", "lat": -34.785, "lon": 138.36, "name": "Port Adelaide Anchorage" },
+    { "id": "sa_outer_harbor", "lat": -34.765, "lon": 138.468, "name": "Outer Harbor Entrance" },
+    { "id": "sa_port_river_n", "lat": -34.756, "lon": 138.504, "name": "Port Adelaide River North" },
+    { "id": "sa_port_river_mid", "lat": -34.805, "lon": 138.508, "name": "Port Adelaide River Osborne" },
+    { "id": "sa_port_river_s", "lat": -34.842, "lon": 138.508, "name": "Port Adelaide Inner Harbor" },
+    { "id": "sa_inv_e", "lat": -35.38, "lon": 137.65, "name": "Investigator Strait East" },
+    { "id": "sa_inv_mid", "lat": -35.44, "lon": 137.05, "name": "Investigator Strait Central" },
+    { "id": "sa_inv_w", "lat": -35.48, "lon": 136.45, "name": "Investigator Strait West" },
+    { "id": "sa_spencer_s", "lat": -35.12, "lon": 136.55, "name": "Spencer Gulf Entrance" },
+    { "id": "sa_lincoln", "lat": -34.725, "lon": 135.92, "name": "Port Lincoln Approach" },
+    { "id": "sa_spencer_mid", "lat": -34.4, "lon": 137.1, "name": "Spencer Gulf Central" },
+    { "id": "sa_spencer_n", "lat": -33.4, "lon": 137.65, "name": "Spencer Gulf North" },
+    { "id": "sa_ki_sw", "lat": -36.22, "lon": 136.65, "name": "South of Kangaroo Island West" },
+    { "id": "sa_ki_se", "lat": -36.22, "lon": 137.95, "name": "South of Kangaroo Island East" },
+    { "id": "syd_harbour", "lat": -33.854, "lon": 151.236, "name": "Sydney Harbour" },
+    { "id": "syd_heads", "lat": -33.829, "lon": 151.29, "name": "Sydney Heads" },
+    { "id": "syd_offshore", "lat": -33.88, "lon": 151.36, "name": "Offshore Sydney" },
+    { "id": "syd_botany_out", "lat": -34.005, "lon": 151.28, "name": "Botany Bay Approach" },
+    { "id": "syd_botany_heads", "lat": -34.0, "lon": 151.236, "name": "Botany Bay Heads" },
+    { "id": "syd_botany_port", "lat": -33.978, "lon": 151.198, "name": "Port Botany" },
+    { "id": "bne_port", "lat": -27.38, "lon": 153.175, "name": "Port of Brisbane" },
+    { "id": "bne_bay_mid", "lat": -27.22, "lon": 153.26, "name": "Moreton Bay Central" },
+    { "id": "bne_nw_ch", "lat": -26.97, "lon": 153.28, "name": "Moreton Bay North West Channel" },
+    { "id": "bne_cape_moreton", "lat": -26.99, "lon": 153.54, "name": "Off Cape Moreton" },
+    { "id": "bne_coral_sea", "lat": -27.45, "lon": 153.66, "name": "Coral Sea East of Stradbroke" },
+    { "id": "fre_inner", "lat": -32.045, "lon": 115.74, "name": "Fremantle Inner Harbor" },
+    { "id": "fre_gage", "lat": -32.045, "lon": 115.69, "name": "Gage Roads" },
+    { "id": "fre_north_ch", "lat": -31.94, "lon": 115.58, "name": "Rottnest North Channel" },
+    { "id": "fre_rottnest_nw", "lat": -31.95, "lon": 115.4, "name": "North-West of Rottnest Island" },
+    { "id": "fre_south_pass", "lat": -32.095, "lon": 115.62, "name": "Fremantle South Passage" },
+    { "id": "fre_cockburn", "lat": -32.19, "lon": 115.72, "name": "Cockburn Sound" },
+    { "id": "fre_ocean", "lat": -32.1, "lon": 115.36, "name": "Indian Ocean West of Rottnest" },
+    { "id": "hor_oman", "lat": 26.15, "lon": 56.68, "name": "Gulf of Oman" },
+    { "id": "hor_tss_e", "lat": 26.58, "lon": 56.46, "name": "Hormuz TSS East" },
+    { "id": "hor_tss_w", "lat": 26.42, "lon": 55.85, "name": "Hormuz TSS West" },
+    { "id": "hor_gulf", "lat": 25.9, "lon": 54.6, "name": "Persian Gulf" },
+    { "id": "bem_aden", "lat": 12.32, "lon": 43.75, "name": "Gulf of Aden" },
+    { "id": "bem_strait", "lat": 12.63, "lon": 43.33, "name": "Bab el-Mandeb" },
+    { "id": "bem_red", "lat": 13.15, "lon": 43.08, "name": "Southern Red Sea" },
+    { "id": "suez_s", "lat": 29.82, "lon": 32.56, "name": "Gulf of Suez" },
+    { "id": "suez_mid", "lat": 30.52, "lon": 32.33, "name": "Suez Canal Great Bitter Lake" },
+    { "id": "suez_n", "lat": 31.34, "lon": 32.33, "name": "Port Said Approach" },
+    { "id": "mal_n", "lat": 2.75, "lon": 100.9, "name": "Malacca Strait North" },
+    { "id": "mal_mid", "lat": 1.75, "lon": 102.45, "name": "Malacca Strait Central" },
+    { "id": "sg_west", "lat": 1.18, "lon": 103.56, "name": "Singapore Strait West" },
+    { "id": "sg_main", "lat": 1.22, "lon": 103.9, "name": "Singapore Main Strait" },
+    { "id": "sg_east", "lat": 1.3, "lon": 104.35, "name": "Singapore Strait East / Horsburgh" },
+    { "id": "scs_s", "lat": 1.85, "lon": 104.85, "name": "South China Sea Approach" },
+    { "id": "gib_w", "lat": 35.95, "lon": -6.05, "name": "Gibraltar West" },
+    { "id": "gib_mid", "lat": 35.96, "lon": -5.58, "name": "Strait of Gibraltar" },
+    { "id": "gib_e", "lat": 36.03, "lon": -5.18, "name": "Alboran Approach" },
+    { "id": "dov_w", "lat": 50.68, "lon": 0.92, "name": "English Channel West" },
+    { "id": "dov_mid", "lat": 51.0, "lon": 1.42, "name": "Strait of Dover" },
+    { "id": "dov_e", "lat": 51.32, "lon": 1.92, "name": "North Sea Approach" },
+    { "id": "pan_pac", "lat": 8.84, "lon": -79.52, "name": "Panama Pacific Approach" },
+    { "id": "pan_gatun", "lat": 9.1, "lon": -79.77, "name": "Panama Canal Gatun" },
+    { "id": "pan_atl", "lat": 9.42, "lon": -79.92, "name": "Panama Atlantic Approach" }
+  ],
+  "fairwayEdges": [
+    ["pp_melb", "pp_fawkner"],
+    ["pp_fawkner", "pp_mid_e"],
+    ["pp_mid_e", "pp_hovell"],
+    ["pp_mid_e", "pp_west_ch_n"],
+    ["pp_mid_e", "pp_west_ch_s"],
+    ["pp_hovell", "pp_south_ch_e"],
+    ["pp_south_ch_e", "pp_south_ch_w"],
+    ["pp_south_ch_w", "pp_heads_in"],
+    ["pp_west_ch_s", "pp_heads_in"],
+    ["pp_west_ch_s", "pp_south_ch_w"],
+    ["pp_west_ch_s", "pp_west_ch_n"],
+    ["pp_west_ch_n", "pp_hopetoun_e"],
+    ["pp_hopetoun_e", "pp_hopetoun_w"],
+    ["pp_hopetoun_w", "pp_geelong_port"],
+    ["pp_heads_in", "pp_rip"],
+    ["pp_rip", "bs_heads_out"],
+    ["bs_heads_out", "bs_heads_se"],
+    ["bs_heads_out", "bs_sw"],
+    ["bs_heads_se", "bs_schanck_w"],
+    ["bs_schanck_w", "bs_schanck_s"],
+    ["bs_schanck_s", "wp_approach"],
+    ["bs_schanck_s", "bs_east_mid"],
+    ["wp_approach", "wp_nobbies"],
+    ["wp_nobbies", "wp_cowes"],
+    ["wp_cowes", "wp_hastings"],
+    ["wp_approach", "bs_east_mid"],
+    ["bs_east_mid", "bs_prom_s"],
+    ["bs_sw", "bs_otway"],
+    ["bs_otway", "sa_portland"],
+    ["sa_portland", "sa_robe"],
+    ["sa_robe", "sa_backstairs_e"],
+    ["sa_robe", "sa_ki_se"],
+    ["sa_backstairs_e", "sa_backstairs_mid"],
+    ["sa_backstairs_e", "sa_ki_se"],
+    ["sa_backstairs_mid", "sa_gsv_s"],
+    ["sa_gsv_s", "sa_gsv_mid"],
+    ["sa_gsv_s", "sa_inv_e"],
+    ["sa_gsv_mid", "sa_adl_anch"],
+    ["sa_adl_anch", "sa_outer_harbor"],
+    ["sa_outer_harbor", "sa_port_river_n"],
+    ["sa_port_river_n", "sa_port_river_mid"],
+    ["sa_port_river_mid", "sa_port_river_s"],
+    ["sa_inv_e", "sa_inv_mid"],
+    ["sa_inv_mid", "sa_inv_w"],
+    ["sa_inv_w", "sa_spencer_s"],
+    ["sa_inv_w", "sa_ki_sw"],
+    ["sa_ki_sw", "sa_ki_se"],
+    ["sa_spencer_s", "sa_lincoln"],
+    ["sa_spencer_s", "sa_spencer_mid"],
+    ["sa_spencer_mid", "sa_spencer_n"],
+    ["syd_harbour", "syd_heads"],
+    ["syd_heads", "syd_offshore"],
+    ["syd_offshore", "syd_botany_out"],
+    ["syd_botany_out", "syd_botany_heads"],
+    ["syd_botany_heads", "syd_botany_port"],
+    ["bne_port", "bne_bay_mid"],
+    ["bne_bay_mid", "bne_nw_ch"],
+    ["bne_nw_ch", "bne_cape_moreton"],
+    ["bne_cape_moreton", "bne_coral_sea"],
+    ["fre_inner", "fre_gage"],
+    ["fre_gage", "fre_north_ch"],
+    ["fre_gage", "fre_south_pass"],
+    ["fre_gage", "fre_cockburn"],
+    ["fre_north_ch", "fre_rottnest_nw"],
+    ["fre_rottnest_nw", "fre_ocean"],
+    ["fre_south_pass", "fre_ocean"],
+    ["hor_oman", "hor_tss_e"],
+    ["hor_tss_e", "hor_tss_w"],
+    ["hor_tss_w", "hor_gulf"],
+    ["bem_aden", "bem_strait"],
+    ["bem_strait", "bem_red"],
+    ["suez_s", "suez_mid"],
+    ["suez_mid", "suez_n"],
+    ["mal_n", "mal_mid"],
+    ["mal_mid", "sg_west"],
+    ["sg_west", "sg_main"],
+    ["sg_main", "sg_east"],
+    ["sg_east", "scs_s"],
+    ["gib_w", "gib_mid"],
+    ["gib_mid", "gib_e"],
+    ["dov_w", "dov_mid"],
+    ["dov_mid", "dov_e"],
+    ["pan_pac", "pan_gatun"],
+    ["pan_gatun", "pan_atl"]
+  ],
+  "ports": [
+    ["Port Melbourne", -37.848, 144.925],
+    ["Geelong", -38.11, 144.38],
+    ["Hastings", -38.335, 145.248],
+    ["Queenscliff", -38.267, 144.668],
+    ["Sorrento", -38.337, 144.745],
+    ["Port Adelaide", -34.842, 138.508],
+    ["Outer Harbor", -34.775, 138.48],
+    ["Port Lincoln", -34.725, 135.87],
+    ["Whyalla", -33.035, 137.59],
+    ["Port Pirie", -33.18, 138.015],
+    ["Wallaroo", -33.925, 137.62],
+    ["Portland", -38.345, 141.615],
+    ["Devonport", -41.18, 146.365],
+    ["Burnie", -41.05, 145.915],
+    ["Hobart", -42.885, 147.335],
+    ["Sydney Harbour", -33.854, 151.236],
+    ["Port Botany", -33.978, 151.198],
+    ["Port Kembla", -34.47, 150.905],
+    ["Newcastle", -32.92, 151.79],
+    ["Port of Brisbane", -27.38, 153.175],
+    ["Fremantle", -32.045, 115.74],
+    ["Bunbury", -33.32, 115.645],
+    ["Geraldton", -28.775, 114.6],
+    ["Port Hedland", -20.31, 118.58],
+    ["Darwin", -12.47, 130.84],
+    ["Townsville", -19.25, 146.83],
+    ["Gladstone", -23.835, 151.265],
+    ["Singapore", 1.265, 103.82],
+    ["Port Klang", 3.0, 101.39],
+    ["Rotterdam", 51.92, 4.13],
+    ["Dover", 51.125, 1.32],
+    ["Calais", 50.965, 1.85],
+    ["Algeciras", 36.13, -5.43],
+    ["Port Said", 31.26, 32.31],
+    ["Suez", 29.96, 32.56],
+    ["Jebel Ali", 25.01, 55.06],
+    ["Balboa", 8.95, -79.57],
+    ["Cristobal", 9.35, -79.91]
+  ]
+}

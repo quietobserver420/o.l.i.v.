@@ -267,12 +267,28 @@ export function classifyFeedRowBadge(feed = {}) {
     ? Math.max(0, Math.round(Number(feed.latencyMs)))
     : 0;
 
-  if (detail === 'MISSING_ENV' || rawBadge === 'MISSING_ENV') {
+  if (
+    detail === 'MISSING_ENV' ||
+    rawBadge === 'MISSING_ENV' ||
+    rawBadge === 'OPTIONAL_UNSET' ||
+    detail === 'OPTIONAL_NOT_CONFIGURED'
+  ) {
+    const isOpt =
+      rawBadge === 'OPTIONAL_UNSET' || detail === 'OPTIONAL_NOT_CONFIGURED';
     return {
       ok: false,
-      badge: 'MISSING_ENV',
+      badge: isOpt ? 'OPTIONAL_UNSET' : 'MISSING_ENV',
       pillClass: 'odm-pill odm-pill-missing',
-      text: `MISSING_ENV · ${latencyMs}ms`,
+      text: isOpt ? 'OPTIONAL · UNSET' : `MISSING_ENV · ${latencyMs}ms`,
+    };
+  }
+
+  if (rawBadge === 'HOST_OK' && Boolean(feed?.reachable)) {
+    return {
+      ok: true,
+      badge: 'HOST_OK',
+      pillClass: 'odm-pill odm-pill-ok',
+      text: `HOST_OK${Number.isFinite(statusNum) ? ` · ${statusNum}` : ''} · ${latencyMs}ms`,
     };
   }
 
@@ -411,22 +427,28 @@ export function installDiagnosticsModal(
     }
   };
 
-  const renderFeeds = (feeds = [], checkedAt = null) => {
-    if (!refs.feedList) return;
-    refs.feedList.replaceChildren();
-    if (!Array.isArray(feeds) || feeds.length === 0) {
-      refs.feedList.appendChild(
-        el(doc, 'div', {
-          className: 'odm-feed-meta',
-          textContent:
-            'Tap "Run Live Feed Check" to probe opendata.adsb.fi/api/v2, adsb.lol/adsbdb route lookup, Open Waters /v1/ AIS, TomTom live flow, USGS/NOAA CSEP, and Upstash Redis.',
-        }),
-      );
+  const renderFeedRowsInto = (
+    container,
+    rows = [],
+    checkedAt = null,
+    emptyMsg = '',
+  ) => {
+    if (!container) return;
+    container.replaceChildren();
+    if (!Array.isArray(rows) || rows.length === 0) {
+      if (emptyMsg) {
+        container.appendChild(
+          el(doc, 'div', {
+            className: 'odm-feed-meta',
+            textContent: emptyMsg,
+          }),
+        );
+      }
       return;
     }
-    for (const feed of feeds) {
+    for (const feed of rows) {
       const classified = classifyFeedRowBadge(feed);
-      refs.feedList.appendChild(
+      container.appendChild(
         el(
           doc,
           'div',
@@ -458,6 +480,21 @@ export function installDiagnosticsModal(
         ),
       );
     }
+  };
+
+  const renderFeeds = (feeds = [], checkedAt = null, traceRelay = []) => {
+    renderFeedRowsInto(
+      refs.feedList,
+      feeds,
+      checkedAt,
+      'Tap "Run Live Feed Check" to probe opendata.adsb.fi/api/v2, adsb.lol/adsbdb route lookup, Open Waters /v1/ AIS, TomTom live flow, USGS/NOAA CSEP, and Upstash Redis.',
+    );
+    renderFeedRowsInto(
+      refs.traceRelayList,
+      traceRelay,
+      checkedAt,
+      'Tap "Run Live Feed Check" to probe globe.adsb.lol ODbL traces and optional OLIV_EDGE_TRACE_RELAY_URL.',
+    );
   };
 
   const fetchHealth = async () => {
@@ -498,7 +535,11 @@ export function installDiagnosticsModal(
         if (data?.ok) {
           lastPing = data;
           if (data.envKeys) renderEnvKeys(data.envKeys);
-          renderFeeds(data.feeds || [], data.checkedAt || null);
+          renderFeeds(
+            data.feeds || [],
+            data.checkedAt || null,
+            data.traceRelay || [],
+          );
           return data;
         }
       }
@@ -514,6 +555,7 @@ export function installDiagnosticsModal(
           },
         ],
         null,
+        [],
       );
     } catch {
       renderFeeds(
@@ -528,6 +570,7 @@ export function installDiagnosticsModal(
           },
         ],
         null,
+        [],
       );
     } finally {
       if (refs.pingBtn) {
@@ -585,6 +628,10 @@ export function installDiagnosticsModal(
       id: 'oliv-diag-feed-list',
       className: 'odm-feed-list',
     });
+    const traceRelayList = el(doc, 'div', {
+      id: 'oliv-diag-trace-relay-list',
+      className: 'odm-feed-list',
+    });
 
     const panel = el(doc, 'div', { className: 'odm-panel' }, [
       el(doc, 'div', { className: 'odm-header' }, [
@@ -614,6 +661,11 @@ export function installDiagnosticsModal(
         }),
         el(doc, 'div', { className: 'odm-actions' }, [pingBtn]),
         feedList,
+        el(doc, 'h3', {
+          className: 'odm-section-title',
+          textContent: 'Flight Trace Relay (globe.adsb.lol / Edge)',
+        }),
+        traceRelayList,
       ]),
     ]);
 
@@ -625,7 +677,8 @@ export function installDiagnosticsModal(
     refs.keysGrid = keysGrid;
     refs.pingBtn = pingBtn;
     refs.feedList = feedList;
-    renderFeeds([]);
+    refs.traceRelayList = traceRelayList;
+    renderFeeds([], null, []);
     return modal;
   };
 

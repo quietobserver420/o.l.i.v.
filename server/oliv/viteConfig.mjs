@@ -23,6 +23,7 @@ import {
   OLIV_MANIFEST,
   viteOlivPlugin,
 } from '../../src/oliv/viteOlivPlugin.mjs';
+import { createAustraliaAdsbSweeper } from './auAdsbSweeper.mjs';
 import { createCelestrakBridgeMiddleware } from './celestrakBridge.mjs';
 import {
   createChronosChatEnrichmentMiddleware,
@@ -73,9 +74,10 @@ const OLIV_MANIFEST_JSON = `${JSON.stringify(OLIV_MANIFEST, null, 2)}\n`;
  * SATCAT + warm bridge, Upstash 72h stale-on-error keyless feed caching,
  * keyless Open Waters AIS vessels, OpenAQ viewport-priority + Upstash cache,
  * TomTom env sanitizer, Gemini HUD summary fallback, Stage 3.0 Chronos & Ophis
- * authenticated API + zero-touch Chat grounding, Stage 3.0.3 multi-source craft
- * takeoff/departure track recovery (shared 15m OpenSky circuit-breaker + Upstash
- * flight/vessel ring buffers + 3-tier callsign route arcs), built-in diagnostics
+ * authenticated API + zero-touch Chat grounding, Stage 3.0.4 multi-source craft
+ * takeoff/departure track recovery (shared 15m OpenSky circuit-breaker + 6-hub
+ * 250nm AU ADS-B sweeper + Upstash flight/vessel ring buffers + 3-invariant
+ * callsign route race + high-res maritime fairway wakes), built-in diagnostics
  * ping, service worker, runtime config, and capability endpoints ahead of
  * upstream provider defaults (while still running AFTER `api-response-headers`
  * and `host-check`).
@@ -102,6 +104,37 @@ export function olivServerPlugin(options = {}) {
     ttlMs: 90 * 60_000,
   });
 
+  const recordFlightStatesToRolling = (states, timeSec, source) => {
+    if (!Array.isArray(states)) return;
+    const limit = Math.min(states.length, 512);
+    for (let i = 0; i < limit; i += 1) {
+      const row = states[i];
+      if (!Array.isArray(row) || !row[0]) continue;
+      const lon = Number(row[5]);
+      const lat = Number(row[6]);
+      if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+      rollingFlightBuffer.record(row[0], {
+        t: Number(row[4] ?? row[3] ?? timeSec) || Math.floor(Date.now() / 1000),
+        lat,
+        lon,
+        altMeters: Number(row[7]) || 0,
+        onGround: Boolean(row[8]),
+        heading: Number.isFinite(Number(row[10])) ? Number(row[10]) : null,
+        speed: Number.isFinite(Number(row[9])) ? Number(row[9]) : null,
+        source: source || 'adsb_rolling',
+      });
+    }
+  };
+
+  const auSweeper =
+    options.auSweeper ||
+    createAustraliaAdsbSweeper({
+      trackRecorder,
+      onStates: recordFlightStatesToRolling,
+      env,
+      ...fetchOpt,
+    });
+
   const vessels = createOpenWatersVesselsMiddleware({
     env,
     ...fetchOpt,
@@ -117,26 +150,7 @@ export function olivServerPlugin(options = {}) {
     onFlightStates(states, timeSec, source) {
       if (!Array.isArray(states)) return;
       trackRecorder.recordFlightStates(states);
-      const limit = Math.min(states.length, 512);
-      for (let i = 0; i < limit; i += 1) {
-        const row = states[i];
-        if (!Array.isArray(row) || !row[0]) continue;
-        const lon = Number(row[5]);
-        const lat = Number(row[6]);
-        if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
-        rollingFlightBuffer.record(row[0], {
-          t:
-            Number(row[4] ?? row[3] ?? timeSec) ||
-            Math.floor(Date.now() / 1000),
-          lat,
-          lon,
-          altMeters: Number(row[7]) || 0,
-          onGround: Boolean(row[8]),
-          heading: Number.isFinite(Number(row[10])) ? Number(row[10]) : null,
-          speed: Number.isFinite(Number(row[9])) ? Number(row[9]) : null,
-          source: source || 'adsb_rolling',
-        });
-      }
+      recordFlightStatesToRolling(states, timeSec, source);
     },
   });
   const military = createResilientMilitaryMiddleware({ ...fetchOpt });
@@ -146,8 +160,10 @@ export function olivServerPlugin(options = {}) {
     openSkyBreaker,
     traceHostBreaker,
     trackRecorder,
+    auSweeper,
     getFlightRollingTrack: (icao24) => rollingFlightBuffer.get(icao24),
     getVesselRollingTrack: (mmsi) => vessels.getRollingTrack?.(mmsi) || [],
+    getVesselRollingMeta: (mmsi) => vessels.getRollingMeta?.(mmsi) || null,
   });
   const diagnostics = createDiagnosticsMiddleware({ env, ...fetchOpt });
   const celestrak = createCelestrakBridgeMiddleware({
@@ -195,6 +211,11 @@ export function olivServerPlugin(options = {}) {
   let resolvedOutDir = 'dist';
   let isBuildCommand = false;
 
+  const touchSweeperActivity = (_req, _res, next) => {
+    auSweeper?.touchActivity?.();
+    next();
+  };
+
   const install = (server, hookName) => {
     server.middlewares.use(serviceWorker);
     // In Vite dev/preview (not Cloud Run static handler), whitelist the exact
@@ -229,7 +250,9 @@ export function olivServerPlugin(options = {}) {
     server.middlewares.use('/api/gemini/hud-summary', geminiHudSummary);
     server.middlewares.use('/api/openai/hud-summary', openAiHudFallback);
     server.middlewares.use('/api/vessels', vessels);
+    server.middlewares.use('/api/flights', touchSweeperActivity);
     server.middlewares.use('/api/flights', flights);
+    server.middlewares.use('/api/military', touchSweeperActivity);
     server.middlewares.use('/api/military', military);
     server.middlewares.use('/api/openaq', openAq);
     server.middlewares.use('/api/tomtom', tomTomSanitizer);

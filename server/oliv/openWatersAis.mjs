@@ -254,6 +254,24 @@ export function normalizeOpenWatersFeature(featureOrRow, nowMs = Date.now()) {
     nowMs,
   );
 
+  const rawNavStatus = finiteNum(
+    props.nav_status ??
+      props.navStatus ??
+      props.navigational_status ??
+      props.NavigationalStatus,
+  );
+  const navStatus =
+    rawNavStatus !== null && rawNavStatus >= 0 && rawNavStatus <= 15
+      ? Math.round(rawNavStatus)
+      : null;
+  const rawMsgType = finiteNum(
+    props.msg_type ?? props.msgType ?? props.message_type ?? props.ais_msg_type,
+  );
+  const msgType =
+    rawMsgType !== null && rawMsgType >= 1 && rawMsgType <= 27
+      ? Math.round(rawMsgType)
+      : null;
+
   const row = {
     lat,
     lon,
@@ -270,6 +288,8 @@ export function normalizeOpenWatersFeature(featureOrRow, nowMs = Date.now()) {
     ...(speed !== null ? { speed } : {}),
     ...(course !== null ? { course } : {}),
     ...(heading !== null ? { heading } : {}),
+    ...(navStatus !== null ? { nav_status: navStatus } : {}),
+    ...(msgType !== null ? { msg_type: msgType } : {}),
     ...(epochSec !== null
       ? {
           last_position_epoch: epochSec,
@@ -869,6 +889,7 @@ export function createOpenWatersVesselsMiddleware({
   const snapshotCache = new Map();
   const inFlight = new Map();
   const trackStore = new Map();
+  const vesselMetaStore = new Map();
   const trackFetchCache = new Map();
   const streamVessels = new Map();
   const redis = upstashCache || createUpstashCache({ env, fetchImpl });
@@ -896,6 +917,18 @@ export function createOpenWatersVesselsMiddleware({
       if (!row?.mmsi || !Number.isFinite(row.lat) || !Number.isFinite(row.lon))
         continue;
       const t = row.last_position_epoch || Math.floor(now() / 1000);
+      vesselMetaStore.delete(row.mmsi);
+      vesselMetaStore.set(row.mmsi, {
+        mmsi: row.mmsi,
+        name: row.name || '',
+        type: row.type || '',
+        destination: row.destination || '',
+        navStatus: row.nav_status ?? null,
+        msgType: row.msg_type ?? null,
+        virtual: row.virtual === true,
+        speed: Number.isFinite(row.speed) ? row.speed : null,
+        lastPositionEpoch: t,
+      });
       let list = trackStore.get(row.mmsi);
       if (!list) {
         list = [];
@@ -924,6 +957,9 @@ export function createOpenWatersVesselsMiddleware({
     }
     while (trackStore.size > MAX_TRACK_VESSELS) {
       trackStore.delete(trackStore.keys().next().value);
+    }
+    while (vesselMetaStore.size > MAX_TRACK_VESSELS) {
+      vesselMetaStore.delete(vesselMetaStore.keys().next().value);
     }
   }
 
@@ -1376,6 +1412,13 @@ export function createOpenWatersVesselsMiddleware({
       .trim();
     const list = key ? trackStore.get(key) : null;
     return Array.isArray(list) ? [...list] : [];
+  };
+  middleware.getRollingMeta = (mmsi) => {
+    const key = String(mmsi || '')
+      .replace(/\D/g, '')
+      .trim();
+    const meta = key ? vesselMetaStore.get(key) : null;
+    return meta ? { ...meta } : null;
   };
   return middleware;
 }

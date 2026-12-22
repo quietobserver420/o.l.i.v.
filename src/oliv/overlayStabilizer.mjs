@@ -39,7 +39,10 @@ export const MOBILE_UNSELECTED_PILL_BUDGET = 20;
 export const DESKTOP_UNSELECTED_PILL_BUDGET = 40;
 
 export const FAR_SLANT_SUPPRESS_METERS = 90_000;
+export const ATON_SLANT_SUPPRESS_METERS = 25_000;
 export const HIGH_ALTITUDE_SUPPRESS_METERS = 80_000;
+const AMSA_ATON_NAME_RE =
+  /\b(BEACON|BUOY|ATON|SG\d+|LIGHTHOUSE|CHANNEL\s*MARKER|PILE)\b/i;
 
 const MAX_CALLOUT_SCRATCH = 512;
 
@@ -313,13 +316,52 @@ export function isRawUnnamedMmsiText(raw) {
 }
 
 /**
- * Fast allocation-free check for stationary marine Aid to Navigation (`ATON`),
- * virtual beacon, buoy, or lighthouse labels.
+ * Fast allocation-free check for ITU-R M.585 ATON MMSI prefix (`99...`).
  */
-export function isStationaryBeaconText(text, shipType = '', isVirtual = false) {
+function hasAtonMmsiPrefix(mmsi) {
+  if (typeof mmsi === 'number') {
+    return mmsi >= 990_000_000 && mmsi <= 999_999_999;
+  }
+  if (typeof mmsi !== 'string') return false;
+  let i = 0;
+  const len = mmsi.length;
+  while (i < len && mmsi.charCodeAt(i) <= 32) i += 1;
+  return (
+    len - i >= 9 &&
+    mmsi.charCodeAt(i) === 57 && // '9'
+    mmsi.charCodeAt(i + 1) === 57 // '9'
+  );
+}
+
+/**
+ * Fast allocation-free check for AMSA-style Aid to Navigation (`ATON`),
+ * virtual beacon, buoy, lighthouse, or channel marker (`SG3`, `SG4`,
+ * `TOZ BEACON T1`, MMSI `99...`, AIS msg-21 ATON).
+ */
+export function isAmsaAtonContact(
+  text,
+  shipType = '',
+  isVirtual = false,
+  mmsi = '',
+  speedKt = NaN,
+  aisMsgType = 0,
+) {
+  if (text && typeof text === 'object') {
+    const o = text;
+    text = o.name ?? o.text ?? '';
+    shipType = o.shipType ?? o.type ?? '';
+    isVirtual = o.isVirtual === true || o.virtual === true;
+    mmsi = o.mmsi ?? '';
+    speedKt =
+      o.speedKt !== undefined && o.speedKt !== null ? Number(o.speedKt) : NaN;
+    aisMsgType = o.aisMsgType ?? o.msgType ?? 0;
+  }
   if (isVirtual === true) return true;
+  if (aisMsgType === 21 || aisMsgType === '21') return true;
+  if (hasAtonMmsiPrefix(mmsi)) return true;
   if (typeof shipType === 'string' && shipType.length > 0) {
     if (
+      shipType === '21' ||
       shipType.indexOf('ATON') !== -1 ||
       shipType.indexOf('AtoN') !== -1 ||
       shipType.indexOf('aton') !== -1 ||
@@ -337,12 +379,15 @@ export function isStationaryBeaconText(text, shipType = '', isVirtual = false) {
       return true;
     }
   }
+  const stationaryOrUnknown =
+    speedKt === null ||
+    speedKt === undefined ||
+    !Number.isFinite(speedKt) ||
+    speedKt <= 0.5;
   if (typeof text === 'string' && text.length > 0) {
     if (
       text.indexOf('ATON') !== -1 ||
       text.indexOf('AtoN') !== -1 ||
-      text.indexOf('BEACON') !== -1 ||
-      text.indexOf('BUOY') !== -1 ||
       text.indexOf('VIRTUAL') !== -1 ||
       text.indexOf('RACON') !== -1 ||
       text.indexOf('CARDINAL') !== -1 ||
@@ -350,13 +395,33 @@ export function isStationaryBeaconText(text, shipType = '', isVirtual = false) {
     ) {
       return true;
     }
+    if (stationaryOrUnknown && AMSA_ATON_NAME_RE.test(text)) {
+      return true;
+    }
   }
   return false;
 }
 
 /**
- * Determine if an unselected vessel/beacon text pill should be suppressed
- * due to far slant distance (`> 90 km`) or high camera altitude (`> 80 km`).
+ * Fast allocation-free check for stationary marine Aid to Navigation (`ATON`),
+ * virtual beacon, buoy, or lighthouse labels.
+ */
+export function isStationaryBeaconText(
+  text,
+  shipType = '',
+  isVirtual = false,
+  mmsi = '',
+  speedKt = NaN,
+) {
+  return isAmsaAtonContact(text, shipType, isVirtual, mmsi, speedKt, 0);
+}
+
+/**
+ * Determine if an unselected vessel/beacon text pill should be suppressed:
+ *  - Fixed `ATON` beacons (`99...` MMSI, AIS msg-21, `SG3`/`SG4`/`BEACON`/etc.)
+ *    are suppressed above `25 km` slant range or `> 80 km` camera altitude.
+ *  - Raw unnamed `MMSI <digits>` pills are suppressed above `90 km` slant range
+ *    or `> 80 km` camera altitude.
  * Icons remain interactive on tap. Zero heap allocations.
  */
 export function shouldSuppressFarUnnamedOrBeaconPill(
@@ -365,17 +430,22 @@ export function shouldSuppressFarUnnamedOrBeaconPill(
   isVirtual,
   slantRangeM,
   cameraAltitudeM,
+  mmsi = '',
+  speedKt = NaN,
 ) {
-  const isFarSlant =
-    Number.isFinite(slantRangeM) && slantRangeM > FAR_SLANT_SUPPRESS_METERS;
   const isHighAlt =
     Number.isFinite(cameraAltitudeM) &&
     cameraAltitudeM > HIGH_ALTITUDE_SUPPRESS_METERS;
+  if (isAmsaAtonContact(text, shipType, isVirtual, mmsi, speedKt, 0)) {
+    return (
+      isHighAlt ||
+      (Number.isFinite(slantRangeM) && slantRangeM > ATON_SLANT_SUPPRESS_METERS)
+    );
+  }
+  const isFarSlant =
+    Number.isFinite(slantRangeM) && slantRangeM > FAR_SLANT_SUPPRESS_METERS;
   if (!isFarSlant && !isHighAlt) return false;
-  return (
-    isRawUnnamedMmsiText(text) ||
-    isStationaryBeaconText(text, shipType, isVirtual)
-  );
+  return isRawUnnamedMmsiText(text);
 }
 
 /**
@@ -457,6 +527,8 @@ export function budgetDetectionCallouts(
         row.virtual === true,
         rowRangeM,
         cameraAltitudeM,
+        row.mmsi || row.sourceId || '',
+        typeof row.speedKt === 'number' ? row.speedKt : NaN,
       )
     ) {
       _scratchKeepFlags[i] = 0;
@@ -546,6 +618,7 @@ export function installOverlayStabilizer(targetWindow = globalThis) {
   targetWindow.__OLIV_PILL_BUDGET_FOR_WIDTH__ = backgroundPillBudgetForWidth;
   targetWindow.__OLIV_SHOULD_SUPPRESS_FAR_PILL__ =
     shouldSuppressFarUnnamedOrBeaconPill;
+  targetWindow.__OLIV_IS_AMSA_ATON__ = isAmsaAtonContact;
 
   const controller = {
     stabilizeSelectedPlacement,
@@ -557,6 +630,7 @@ export function installOverlayStabilizer(targetWindow = globalThis) {
     budgetDetectionCallouts,
     backgroundPillBudgetForWidth,
     shouldSuppressFarUnnamedOrBeaconPill,
+    isAmsaAtonContact,
     isRawUnnamedMmsiText,
     isStationaryBeaconText,
     getSnapshot: getSelectedCardRectSnapshot,
@@ -573,6 +647,7 @@ export function installOverlayStabilizer(targetWindow = globalThis) {
       delete targetWindow.__OLIV_BUDGET_DETECTION_CALLOUTS__;
       delete targetWindow.__OLIV_PILL_BUDGET_FOR_WIDTH__;
       delete targetWindow.__OLIV_SHOULD_SUPPRESS_FAR_PILL__;
+      delete targetWindow.__OLIV_IS_AMSA_ATON__;
       delete targetWindow[STABILIZER_SYMBOL];
       if (targetWindow.olivOverlayStabilizer === controller) {
         delete targetWindow.olivOverlayStabilizer;
