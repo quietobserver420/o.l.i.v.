@@ -1,28 +1,26 @@
 /**
- * Stage 3.0.4 — Rate-Limit & Idle-Safe 6-Hub (`250 nm`) Australian Corridor
- * ADS-B Breadcrumb Sweeper (`server/oliv/auAdsbSweeper.mjs`).
+ * Stage 3.0.5 — Background Active Sweeper Permanently Disabled
+ * (`server/oliv/auAdsbSweeper.mjs`).
  *
- * Respects strict upstream limits (`dist <= 250 nm`, `<= 1 req/sec`) on
- * `opendata.adsb.fi/api/v2` and `api.adsb.lol/v2/point`:
- *  - Round-robins 6 Australian aviation hubs (`ADL`, `MEL`, `SYD`, `BNE`,
- *    `PER`, `DRW`) at `dist = 250` nm each, polling **1 hub every 8 seconds**
- *    (`0.125 req/s`).
- *  - Uses a `.unref()` timer that runs ONLY while client requests have occurred
- *    within the past `5 minutes` (`300_000 ms`), auto-pausing on idle so Cloud
- *    Run scales to zero cleanly and Node unit tests exit immediately.
- *  - Appends quantized `[tsSec, lat, lon, altFt]` breadcrumbs into the bounded
- *    `<= 12 MB` server LRU and batched Upstash `3h` TTL ring buffer
- *    (`oliv:ftrack:<icao24>`).
+ * Replaced by zero-contention Passive Server Response Tap + Passive Client
+ * Session Tap so `server/oliv/` runs ZERO unsolicited background polling
+ * timers against `opendata.adsb.fi` or `api.adsb.lol`.
  */
 
 import { readResponseJsonCapped } from '../providers/common/http.js';
+import {
+  ADSB_FI_V3_BASE,
+  OLIV_PLANETARY_USER_AGENT,
+} from './adsbFeedShield.mjs';
 import { normalizeReadsbPointResponse } from './resilientProxies.mjs';
 
+export const AU_SWEEPER_ENABLED_DEFAULT = false;
 export const AU_SWEEPER_MAX_DIST_NM = 250;
-export const AU_SWEEPER_INTERVAL_MS = 8_000; // 1 hub every 8s = 0.125 req/s (<= 1 req/s)
+export const AU_SWEEPER_INTERVAL_MS = 8_000;
 export const AU_SWEEPER_IDLE_PAUSE_MS = 5 * 60_000; // 5 minutes
 export const AU_SWEEPER_TIMEOUT_MS = 3_500;
-export const AU_SWEEPER_ADSB_FI_V2_BASE = 'https://opendata.adsb.fi/api/v2';
+export const AU_SWEEPER_ADSB_FI_V3_BASE = ADSB_FI_V3_BASE;
+export const AU_SWEEPER_ADSB_FI_V2_BASE = ADSB_FI_V3_BASE;
 export const AU_SWEEPER_ADSB_LOL_POINT_BASE = 'https://api.adsb.lol/v2/point';
 
 export const AU_SWEEPER_HUBS = Object.freeze([
@@ -34,8 +32,7 @@ export const AU_SWEEPER_HUBS = Object.freeze([
   Object.freeze({ code: 'DRW', name: 'Darwin', lat: -12.41, lon: 130.88 }),
 ]);
 
-const SWEEPER_USER_AGENT =
-  'OLIV-Omni/3.4 (+https://oliv-omni-950765575257.australia-southeast1.run.app)';
+const SWEEPER_USER_AGENT = OLIV_PLANETARY_USER_AGENT;
 const MAX_SWEEP_BYTES = 6 * 1024 * 1024;
 const ADSB_FI_COOLDOWN_MS = 60_000;
 const ADSB_LOL_COOLDOWN_MS = 15_000;
@@ -50,7 +47,9 @@ export function clampSweeperDistNm(rawDistNm = AU_SWEEPER_MAX_DIST_NM) {
 }
 
 /**
- * Create the idle-safe, rate-limited 6-hub Australian ADS-B corridor sweeper.
+ * Create the disabled-by-default Australian ADS-B sweeper shim.
+ * Stage 3.0.5 disables all unsolicited background polling timers by default
+ * (`enabled = false`); zero timers are scheduled on boot or activity.
  */
 export function createAustraliaAdsbSweeper({
   trackRecorder = null,
@@ -63,11 +62,11 @@ export function createAustraliaAdsbSweeper({
   intervalMs = AU_SWEEPER_INTERVAL_MS,
   idlePauseMs = AU_SWEEPER_IDLE_PAUSE_MS,
   timeoutMs = AU_SWEEPER_TIMEOUT_MS,
-  enabled = true,
+  enabled = AU_SWEEPER_ENABLED_DEFAULT,
 } = {}) {
   const effectiveDistNm = clampSweeperDistNm(distNm);
   const effectiveIntervalMs = Math.max(
-    1_000,
+    1_100,
     Number(intervalMs) || AU_SWEEPER_INTERVAL_MS,
   );
   const effectiveIdleMs = Math.max(
@@ -177,10 +176,18 @@ export function createAustraliaAdsbSweeper({
   }
 
   /**
-   * Poll exactly one hub in round-robin order (`dist <= 250 nm`) and append
-   * quantized `[tsSec, lat, lon, altFt]` breadcrumbs into `trackRecorder`.
+   * Poll exactly one hub in round-robin order (`dist <= 250 nm`) — disabled by
+   * default in Stage 3.0.5 so zero unsolicited ADS-B sweeps occur.
    */
   async function sweepOnce() {
+    if (isDisabledByEnv()) {
+      return {
+        ok: false,
+        disabled: true,
+        reason: 'stage305_passive_tap_replaced_active_sweeper',
+        recorded: 0,
+      };
+    }
     if (inFlight) return { ok: false, skipped: 'in_flight' };
     const hub = hubList[nextHubIndex % hubList.length];
     nextHubIndex = (nextHubIndex + 1) % hubList.length;
@@ -230,7 +237,13 @@ export function createAustraliaAdsbSweeper({
     const nowMs = now();
     if (isDisabledByEnv() || nowMs - lastActivityAt > effectiveIdleMs) {
       stop({ idle: true });
-      return { paused: true, reason: 'idle_timeout' };
+      return {
+        paused: true,
+        disabled: isDisabledByEnv(),
+        reason: isDisabledByEnv()
+          ? 'stage305_passive_tap_replaced_active_sweeper'
+          : 'idle_timeout',
+      };
     }
     const outcome = await sweepOnce();
     if (active && now() - lastActivityAt <= effectiveIdleMs) {
@@ -242,8 +255,8 @@ export function createAustraliaAdsbSweeper({
   }
 
   /**
-   * Record live client activity and start/resume the `.unref()` round-robin
-   * sweeper timer if not already running (strictly skipped in stateless dry-run).
+   * Record live client activity. Strictly returns `false` with ZERO timers
+   * created when disabled (Stage 3.0.5 default).
    */
   function touchActivity(atMs = now()) {
     lastActivityAt = atMs;
@@ -262,6 +275,7 @@ export function createAustraliaAdsbSweeper({
       : Infinity;
     return {
       active,
+      disabled: isDisabledByEnv(),
       pausedByIdle,
       timerUnrefCalled,
       hubCount: hubList.length,

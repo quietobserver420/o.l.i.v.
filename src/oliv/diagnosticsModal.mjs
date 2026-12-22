@@ -283,12 +283,20 @@ export function classifyFeedRowBadge(feed = {}) {
     };
   }
 
-  if (rawBadge === 'HOST_OK' && Boolean(feed?.reachable)) {
+  if (
+    (rawBadge === 'HOST_OK' ||
+      rawBadge === 'READY' ||
+      rawBadge === 'STALE_CACHE') &&
+    Boolean(feed?.reachable)
+  ) {
     return {
       ok: true,
-      badge: 'HOST_OK',
-      pillClass: 'odm-pill odm-pill-ok',
-      text: `HOST_OK${Number.isFinite(statusNum) ? ` · ${statusNum}` : ''} · ${latencyMs}ms`,
+      badge: rawBadge,
+      pillClass:
+        rawBadge === 'STALE_CACHE'
+          ? 'odm-pill odm-pill-warn'
+          : 'odm-pill odm-pill-ok',
+      text: `${rawBadge}${Number.isFinite(statusNum) ? ` · ${statusNum}` : ''} · ${latencyMs}ms`,
     };
   }
 
@@ -299,7 +307,8 @@ export function classifyFeedRowBadge(feed = {}) {
     rawBadge !== 'ERROR' &&
     rawBadge !== 'WAF_BLOCKED' &&
     rawBadge !== 'TIMEOUT' &&
-    rawBadge !== 'RATE_LIMITED';
+    rawBadge !== 'RATE_LIMITED' &&
+    rawBadge !== 'DEGRADED';
 
   if (isOk) {
     const code = Number.isFinite(statusNum) ? statusNum : 200;
@@ -353,9 +362,12 @@ export function classifyFeedRowBadge(feed = {}) {
   const codeSuffix = Number.isFinite(statusNum) ? ` (${statusNum})` : '';
   return {
     ok: false,
-    badge: 'ERROR',
-    pillClass: 'odm-pill odm-pill-err',
-    text: `ERROR${codeSuffix} · ${latencyMs}ms`,
+    badge: rawBadge === 'DEGRADED' ? 'DEGRADED' : 'ERROR',
+    pillClass:
+      rawBadge === 'DEGRADED'
+        ? 'odm-pill odm-pill-warn'
+        : 'odm-pill odm-pill-err',
+    text: `${rawBadge === 'DEGRADED' ? 'DEGRADED' : 'ERROR'}${codeSuffix} · ${latencyMs}ms`,
   };
 }
 
@@ -487,7 +499,7 @@ export function installDiagnosticsModal(
       refs.feedList,
       feeds,
       checkedAt,
-      'Tap "Run Live Feed Check" to probe opendata.adsb.fi/api/v2, adsb.lol/adsbdb route lookup, Open Waters /v1/ AIS, TomTom live flow, USGS/NOAA CSEP, and Upstash Redis.',
+      'Tap "Run Live Feed Check" to probe opendata.adsb.fi/api/v3, /api/military coalesced shield, adsbdb/adsb.lol routes, Open Waters /v1/ AIS, TomTom live flow, USGS/NOAA CSEP, and Upstash Redis.',
     );
     renderFeedRowsInto(
       refs.traceRelayList,
@@ -657,7 +669,7 @@ export function installDiagnosticsModal(
         keysGrid,
         el(doc, 'h3', {
           className: 'odm-section-title',
-          textContent: 'Live Upstream Feed Probes (6)',
+          textContent: 'Live Upstream Feed Probes (7)',
         }),
         el(doc, 'div', { className: 'odm-actions' }, [pingBtn]),
         feedList,

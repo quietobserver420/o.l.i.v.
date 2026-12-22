@@ -23,7 +23,13 @@ import {
   OLIV_MANIFEST,
   viteOlivPlugin,
 } from '../../src/oliv/viteOlivPlugin.mjs';
-import { createAustraliaAdsbSweeper } from './auAdsbSweeper.mjs';
+import {
+  createAdsbFiSerializer,
+  createMilitaryShieldMiddleware,
+  createOpenWatersTrackGuard,
+  createPassiveResponseTapMiddleware,
+  readsbAircraftToStateRows,
+} from './adsbFeedShield.mjs';
 import { createCelestrakBridgeMiddleware } from './celestrakBridge.mjs';
 import {
   createChronosChatEnrichmentMiddleware,
@@ -52,7 +58,6 @@ import {
 import { createOpenWatersVesselsMiddleware } from './openWatersAis.mjs';
 import {
   createResilientFlightsMiddleware,
-  createResilientMilitaryMiddleware,
   createResilientNewsPlugin,
   createResilientRegionalBriefMiddleware,
 } from './resilientProxies.mjs';
@@ -72,15 +77,16 @@ const OLIV_MANIFEST_JSON = `${JSON.stringify(OLIV_MANIFEST, null, 2)}\n`;
 /**
  * Vite plugin installing O.L.I.V. resilient proxies, hardened CelesTrak GP +
  * SATCAT + warm bridge, Upstash 72h stale-on-error keyless feed caching,
- * keyless Open Waters AIS vessels, OpenAQ viewport-priority + Upstash cache,
- * TomTom env sanitizer, Gemini HUD summary fallback, Stage 3.0 Chronos & Ophis
- * authenticated API + zero-touch Chat grounding, Stage 3.0.4 multi-source craft
- * takeoff/departure track recovery (shared 15m OpenSky circuit-breaker + 6-hub
- * 250nm AU ADS-B sweeper + Upstash flight/vessel ring buffers + 3-invariant
- * callsign route race + high-res maritime fairway wakes), built-in diagnostics
- * ping, service worker, runtime config, and capability endpoints ahead of
- * upstream provider defaults (while still running AFTER `api-response-headers`
- * and `host-check`).
+ * keyless Open Waters AIS vessels (zero competing WebSockets, 8/min track guard),
+ * OpenAQ viewport-priority + Upstash cache, TomTom env sanitizer, Gemini HUD
+ * summary fallback, Stage 3.0 Chronos & Ophis authenticated API + zero-touch
+ * Chat grounding, Stage 3.0.5 zero-contention feed shields (global 1.1s
+ * `adsb.fi` serializer, coalesced `/api/military` shield defeating Upstream
+ * Issue #2589 `adsb.lol` UA hang, passive Express response tap into bounded
+ * `<= 12 MB` LRU + 15s Upstash flush, zero unsolicited background sweeper
+ * timers), built-in diagnostics ping, service worker, runtime config, and
+ * capability endpoints ahead of upstream provider defaults (while still
+ * running AFTER `api-response-headers` and `host-check`).
  */
 export function olivServerPlugin(options = {}) {
   const env = options.env || (() => process.env);
@@ -92,6 +98,10 @@ export function olivServerPlugin(options = {}) {
   const openSkyBreaker = options.openSkyBreaker || createSharedOpenSkyBreaker();
   const traceHostBreaker =
     options.traceHostBreaker || createHostCooldownBreaker();
+  const adsbFiSerializer =
+    options.adsbFiSerializer || createAdsbFiSerializer({ ...fetchOpt });
+  const openWatersTrackGuard =
+    options.openWatersTrackGuard || createOpenWatersTrackGuard();
   const upstashTrackStore =
     options.upstashTrackStore || createUpstashTrackStore({ env, ...fetchOpt });
   const trackRecorder =
@@ -126,18 +136,10 @@ export function olivServerPlugin(options = {}) {
     }
   };
 
-  const auSweeper =
-    options.auSweeper ||
-    createAustraliaAdsbSweeper({
-      trackRecorder,
-      onStates: recordFlightStatesToRolling,
-      env,
-      ...fetchOpt,
-    });
-
   const vessels = createOpenWatersVesselsMiddleware({
     env,
     ...fetchOpt,
+    openWatersTrackGuard,
     onVesselRows(rows) {
       trackRecorder.recordVesselRows(rows);
     },
@@ -147,25 +149,47 @@ export function olivServerPlugin(options = {}) {
     ...fetchOpt,
     ...cacheOpt,
     openSkyBreaker,
+    adsbFiSerializer,
     onFlightStates(states, timeSec, source) {
       if (!Array.isArray(states)) return;
       trackRecorder.recordFlightStates(states);
       recordFlightStatesToRolling(states, timeSec, source);
     },
   });
-  const military = createResilientMilitaryMiddleware({ ...fetchOpt });
+  const militaryShield = createMilitaryShieldMiddleware({
+    env,
+    ...fetchOpt,
+    ...cacheOpt,
+    adsbFiSerializer,
+    onMilitaryAircraft(acList, nowSec, source) {
+      const rows = readsbAircraftToStateRows(acList, nowSec);
+      if (rows.length === 0) return;
+      trackRecorder.recordFlightStates(rows);
+      recordFlightStatesToRolling(rows, nowSec, `military_${source}`);
+    },
+  });
+  const passiveResponseTap = createPassiveResponseTapMiddleware({
+    trackRecorder,
+    onFlightStates: recordFlightStatesToRolling,
+  });
   const craftTracks = createCraftTracksMiddleware({
     env,
     ...fetchOpt,
     openSkyBreaker,
     traceHostBreaker,
+    adsbFiSerializer,
+    openWatersTrackGuard,
     trackRecorder,
-    auSweeper,
     getFlightRollingTrack: (icao24) => rollingFlightBuffer.get(icao24),
     getVesselRollingTrack: (mmsi) => vessels.getRollingTrack?.(mmsi) || [],
     getVesselRollingMeta: (mmsi) => vessels.getRollingMeta?.(mmsi) || null,
   });
-  const diagnostics = createDiagnosticsMiddleware({ env, ...fetchOpt });
+  const diagnostics = createDiagnosticsMiddleware({
+    env,
+    ...fetchOpt,
+    adsbFiSerializer,
+    getMilitaryShieldHealth: () => militaryShield.getHealth(),
+  });
   const celestrak = createCelestrakBridgeMiddleware({
     env,
     ...fetchOpt,
@@ -211,11 +235,6 @@ export function olivServerPlugin(options = {}) {
   let resolvedOutDir = 'dist';
   let isBuildCommand = false;
 
-  const touchSweeperActivity = (_req, _res, next) => {
-    auSweeper?.touchActivity?.();
-    next();
-  };
-
   const install = (server, hookName) => {
     server.middlewares.use(serviceWorker);
     // In Vite dev/preview (not Cloud Run static handler), whitelist the exact
@@ -237,6 +256,7 @@ export function olivServerPlugin(options = {}) {
       });
     }
     server.middlewares.use(staleFeedCache);
+    server.middlewares.use(passiveResponseTap);
     server.middlewares.use('/api/oliv/chronos', chronosRoutes);
     server.middlewares.use('/api/oliv/tracks', craftTracks);
     server.middlewares.use('/api/oliv/diagnostics', diagnostics);
@@ -250,10 +270,8 @@ export function olivServerPlugin(options = {}) {
     server.middlewares.use('/api/gemini/hud-summary', geminiHudSummary);
     server.middlewares.use('/api/openai/hud-summary', openAiHudFallback);
     server.middlewares.use('/api/vessels', vessels);
-    server.middlewares.use('/api/flights', touchSweeperActivity);
     server.middlewares.use('/api/flights', flights);
-    server.middlewares.use('/api/military', touchSweeperActivity);
-    server.middlewares.use('/api/military', military);
+    server.middlewares.use('/api/military', militaryShield);
     server.middlewares.use('/api/openaq', openAq);
     server.middlewares.use('/api/tomtom', tomTomSanitizer);
     server.middlewares.use('/api/regional-brief', regionalBrief);

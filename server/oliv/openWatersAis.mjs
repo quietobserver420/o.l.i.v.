@@ -21,7 +21,11 @@ import {
   coalesceProxyRequest,
   readResponseJsonCapped,
 } from '../providers/common/http.js';
-import { isCloudRunEnvironment } from './cloudAuthGate.mjs';
+import {
+  OLIV_PASSIVE_TAP_RECORDED,
+  OLIV_PLANETARY_USER_AGENT,
+  createOpenWatersTrackGuard,
+} from './adsbFeedShield.mjs';
 import { createUpstashCache, sanitizeEnvSecret } from './upstashCache.mjs';
 
 export const OPENWATERS_API_BASE = 'https://ais.openwaters.io';
@@ -31,8 +35,7 @@ export const OPENWATERS_WS_TOKEN_URL = 'wss://ais.openwaters.io/v0/stream';
 export const OPENWATERS_SOURCE_LABEL = 'Open Waters AIS · 18° regional window';
 export const OPENWATERS_ATTRIBUTION =
   'AIS vessel data by Open Waters (openwaters.io)';
-export const OPENWATERS_USER_AGENT =
-  'OLIV-Omni/3.3 (+https://oliv-omni-950765575257.australia-southeast1.run.app)';
+export const OPENWATERS_USER_AGENT = OLIV_PLANETARY_USER_AGENT;
 
 const DEFAULT_CACHE_MS = 20_000;
 const DEFAULT_MIN_INTERVAL_MS = 1_000;
@@ -872,7 +875,7 @@ export function createOpenWatersVesselsMiddleware({
   env = () => process.env,
   fetchImpl = (...args) => globalThis.fetch(...args),
   webSocketImpl = null,
-  enableStream = null,
+  enableStream = false,
   now = () => Date.now(),
   cacheMs = DEFAULT_CACHE_MS,
   minIntervalMs = DEFAULT_MIN_INTERVAL_MS,
@@ -880,6 +883,7 @@ export function createOpenWatersVesselsMiddleware({
   cooldownMs = DEFAULT_COOLDOWN_MS,
   upstashCache = null,
   onVesselRows = null,
+  trackGuard = null,
   sleep = (ms) =>
     new Promise((resolve) => {
       const t = setTimeout(resolve, ms);
@@ -890,9 +894,9 @@ export function createOpenWatersVesselsMiddleware({
   const inFlight = new Map();
   const trackStore = new Map();
   const vesselMetaStore = new Map();
-  const trackFetchCache = new Map();
   const streamVessels = new Map();
   const redis = upstashCache || createUpstashCache({ env, fetchImpl });
+  const effectiveTrackGuard = trackGuard || createOpenWatersTrackGuard({ now });
 
   let lastUpstreamAt = -Infinity;
   let paceChain = Promise.resolve();
@@ -973,19 +977,17 @@ export function createOpenWatersVesselsMiddleware({
     recordTrackSamples([row]);
   }
 
-  function shouldRunLiveStream(currentEnv) {
-    if (enableStream === false) return false;
-    if (enableStream === true) return true;
-    if (typeof webSocketImpl === 'function') return true;
-    return (
-      isCloudRunEnvironment(currentEnv) ||
-      String(currentEnv?.OLIV_OPENWATERS_STREAM || '').trim() === '1'
-    );
+  function shouldRunLiveStream() {
+    // Stage 3.0.5 zero-contention guard: NEVER open unsolicited competing
+    // WebSocket connections to `wss://ais.openwaters.io` in Cloud Run or dev.
+    // Only allow when an isolated unit test explicitly injects a mock socket
+    // alongside `enableStream: true`.
+    return enableStream === true && typeof webSocketImpl === 'function';
   }
 
-  function ensureStreamForBboxes(bboxes, currentEnv) {
-    if (!shouldRunLiveStream(currentEnv)) return;
-    const ctor = webSocketImpl || globalThis.WebSocket;
+  function ensureStreamForBboxes(bboxes) {
+    if (!shouldRunLiveStream()) return;
+    const ctor = webSocketImpl;
     if (typeof ctor !== 'function') return;
 
     if (!streamClient) {
@@ -1281,36 +1283,58 @@ export function createOpenWatersVesselsMiddleware({
       return;
     }
 
-    const cachedTrack = trackFetchCache.get(mmsi);
+    const cachedTrack = effectiveTrackGuard.getCached(mmsi, now());
     let samples = trackStore.get(mmsi) ? [...trackStore.get(mmsi)] : [];
+    let rateCapped = false;
 
-    if (cachedTrack && now() - cachedTrack.cachedAt < cacheMs) {
-      samples = cachedTrack.samples;
-    } else if (now() >= cooldownUntil) {
+    if (cachedTrack) {
+      samples = Array.isArray(cachedTrack.samples)
+        ? cachedTrack.samples
+        : samples;
+    } else if (
+      now() < cooldownUntil ||
+      effectiveTrackGuard.isCoolingDown(now())
+    ) {
+      rateCapped = true;
+    } else {
       try {
-        await paceUpstream();
-        const { headers } = buildAuthHeaders(currentEnv);
-        const signal = AbortSignal.timeout(timeoutMs);
-        const upstream = await fetchImpl(
-          `${OPENWATERS_VESSELS_URL}/${encodeURIComponent(mmsi)}/track`,
-          { headers, signal },
-        );
-        if (upstream.ok) {
-          const raw = await readResponseJsonCapped(
-            upstream,
-            1024 * 1024,
-            signal,
-          );
-          const remoteSamples = normalizeOpenWatersTrackPayload(raw);
-          if (remoteSamples.length > 0) {
-            samples = remoteSamples;
+        const coalesced = effectiveTrackGuard.coalesce(mmsi, async () => {
+          if (!effectiveTrackGuard.tryConsume(now())) {
+            return { rateCapped: true, samples: null };
           }
-          trackFetchCache.set(mmsi, { samples, cachedAt: now() });
-        } else {
+          await paceUpstream();
+          const { headers } = buildAuthHeaders(currentEnv);
+          const signal = AbortSignal.timeout(timeoutMs);
+          const upstream = await fetchImpl(
+            `${OPENWATERS_VESSELS_URL}/${encodeURIComponent(mmsi)}/track`,
+            { headers, signal },
+          );
+          if (upstream.ok) {
+            const raw = await readResponseJsonCapped(
+              upstream,
+              1024 * 1024,
+              signal,
+            );
+            const remoteSamples = normalizeOpenWatersTrackPayload(raw);
+            effectiveTrackGuard.setCached(
+              mmsi,
+              { samples: remoteSamples },
+              now(),
+            );
+            return { rateCapped: false, samples: remoteSamples };
+          }
           if (upstream.status === 429) {
-            cooldownUntil = now() + parseRetryAfterMs(upstream, cooldownMs);
+            const retryMs = parseRetryAfterMs(upstream, cooldownMs);
+            cooldownUntil = now() + retryMs;
+            effectiveTrackGuard.tripCooldown(upstream, now());
           }
           void upstream.body?.cancel?.().catch?.(() => {});
+          return { rateCapped: upstream.status === 429, samples: null };
+        });
+        const outcome = await coalesced.promise;
+        if (outcome?.rateCapped) rateCapped = true;
+        if (Array.isArray(outcome?.samples) && outcome.samples.length > 0) {
+          samples = outcome.samples;
         }
       } catch {
         /* keep local accumulated track samples */
@@ -1321,11 +1345,13 @@ export function createOpenWatersVesselsMiddleware({
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
       'X-Feed-Source': OPENWATERS_SOURCE_LABEL,
+      ...(rateCapped ? { 'X-OpenWaters-Track-Guard': 'passive-fallback' } : {}),
     });
     res.end(
       JSON.stringify({
         mmsi,
         samples,
+        rateCapped,
         source: OPENWATERS_SOURCE_LABEL,
         attribution: OPENWATERS_ATTRIBUTION,
         retainedSec: TRACK_RETENTION_SEC,
@@ -1391,6 +1417,13 @@ export function createOpenWatersVesselsMiddleware({
       maxRows,
       currentEnv,
     );
+    if (
+      typeof onVesselRows === 'function' &&
+      Array.isArray(result.rows) &&
+      result.rows.length > 0
+    ) {
+      req[OLIV_PASSIVE_TAP_RECORDED] = true;
+    }
     const encoded = encodedBody(req, result.body, result.gzip);
     res.writeHead(200, {
       'Content-Type': 'application/json; charset=utf-8',

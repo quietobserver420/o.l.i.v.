@@ -373,6 +373,7 @@ test('Stage 3.0.3 Gate 2: Selected card vertical hysteresis (0 flicker), integer
 test('Stage 3.0.3 Gate 3: Shared 15-min OpenSky circuit-breaker, Upstash/server breadcrumbs & 3-tier routeset/adsbdb origin arc resolution', async () => {
   let openSkyCalls = 0;
   let adsbFiTraceCalls = 0;
+  let adsbLolTraceCalls = 0;
   let routesetCalls = 0;
   const upstashStore = new Map();
 
@@ -392,9 +393,13 @@ test('Stage 3.0.3 Gate 3: Shared 15-min OpenSky circuit-breaker, Upstash/server 
         else sig?.addEventListener?.('abort', onAbort, { once: true });
       });
     }
-    // Simulate Cloudflare WAF 403 on globe.adsb.fi static traces
+    // Verify permanently disabled globe.adsb.fi receives ZERO calls, while 403 on globe.adsb.lol trips traceHostBreaker
     if (u.includes('globe.adsb.fi/data/traces/')) {
       adsbFiTraceCalls += 1;
+      return new Response('Forbidden', { status: 403 });
+    }
+    if (u.includes('globe.adsb.lol/data/traces/')) {
+      adsbLolTraceCalls += 1;
       return new Response('Forbidden', { status: 403 });
     }
     // Simulate working live opendata.adsb.fi flight poll
@@ -541,7 +546,7 @@ test('Stage 3.0.3 Gate 3: Shared 15-min OpenSky circuit-breaker, Upstash/server 
   );
 
   // 2. Subsequent /api/oliv/tracks/aircraft call must skip tripped OpenSky in < 50ms,
-  //    trip fast 403 breaker on globe.adsb.fi, merge Upstash/server breadcrumbs, AND resolve MEL -> ADL dashed origin arc!
+  //    trip fast 403 breaker on globe.adsb.lol (never calling globe.adsb.fi), merge Upstash/server breadcrumbs, AND resolve MEL -> ADL dashed origin arc!
   const tracksMw = createCraftTracksMiddleware({
     fetchImpl: mockFetch,
     env: () => ({
@@ -580,7 +585,8 @@ test('Stage 3.0.3 Gate 3: Shared 15-min OpenSky circuit-breaker, Upstash/server 
   assert.ok(tr1.json.originStatus?.originArc, 'Expected dashed MEL DEP departure-airport geodesic arc');
   assert.equal(tr1.json.originStatus.originArc.label, 'MEL DEP');
   assert.equal(tr1.json.openSkyCircuitBroken, true);
-  assert.equal(traceHostBreaker.isOpen('globe.adsb.fi'), true, '403 trace host must be circuit-broken');
+  assert.equal(traceHostBreaker.isOpen('globe.adsb.lol'), true, '403 trace host must be circuit-broken');
+  assert.equal(adsbFiTraceCalls, 0, 'globe.adsb.fi must remain permanently disabled on server');
 
   // Verify subsequent /api/flights call also fails over in < 50ms (0ms OpenSky stall)
   const t2 = Date.now();
@@ -603,7 +609,7 @@ test('Stage 3.0.3 Gate 3: Shared 15-min OpenSky circuit-breaker, Upstash/server 
   assert.equal(tierBRoute.destinationAirport?.code, 'ADL');
   assert.equal(tierBRoute.source, 'adsbdb');
   assert.ok(routesetCalls >= 1);
-  assert.ok(adsbFiTraceCalls >= 1);
+  assert.ok(adsbLolTraceCalls >= 1);
 });
 
 /* ============================================================================
@@ -622,7 +628,7 @@ test('Stage 3.0.3 Gate 4: Open Waters /v1/ valid params, 1,200 m anchorage swing
     0.1,
   );
   assert.equal(anchoredSwing.suppressWakeSpike, true, '1,200 m swing loop must be suppressed completely');
-  assert.equal(anchoredSwing.points.length, 1);
+  assert.equal(anchoredSwing.points.length, 0);
   assert.equal(anchoredSwing.statusBadge, 'ANCHORED');
 
   // 2. Stationary channel beacon (SG3) -> STATIONARY badge, zero loop
@@ -637,19 +643,22 @@ test('Stage 3.0.3 Gate 4: Open Waters /v1/ valid params, 1,200 m anchorage swing
   assert.equal(beaconClient.suppressWakeSpike, true);
   assert.equal(beaconClient.statusBadge, 'STATIONARY');
 
-  // 3. Genuine inbound harbor-to-anchorage approach from > 1,200 m (GOLDEN AUSTRALIS) preserved while inner swing stripped
+  // 3. Genuine inbound harbor-to-anchorage approach (>= 4 consecutive fixes >= 4.0 kt covering >= 5.0 km within 6h) preserved while inner swing stripped
   const inboundApproach = filterVesselAnchorJitter(
     [
-      { t: 1_760_000_000, lat: -34.83, lon: 138.28, speed: 11.2 }, // ~8.5 km away (approach)
-      { t: 1_760_001_200, lat: -34.805, lon: 138.315, speed: 8.6 }, // ~4.2 km away (approach)
-      { t: 1_760_002_400, lat: -34.784, lon: 138.347, speed: 1.1 }, // ~520 m inside 1,200 m swing radius -> stripped
-      { t: 1_760_003_600, lat: -34.777, lon: 138.353, speed: 0.3 }, // ~440 m inside 1,200 m swing radius -> stripped
+      { t: 1_760_000_000, lat: -34.85, lon: 138.26, speed: 11.4 }, // ~11.3 km away (approach)
+      { t: 1_760_000_600, lat: -34.83, lon: 138.285, speed: 10.6 }, // ~8.2 km away (approach)
+      { t: 1_760_001_200, lat: -34.812, lon: 138.308, speed: 8.8 }, // ~5.2 km away (approach)
+      { t: 1_760_001_800, lat: -34.798, lon: 138.326, speed: 6.4 }, // ~3.0 km away (approach)
+      { t: 1_760_002_400, lat: -34.784, lon: 138.347, speed: 1.1 }, // inside 2,000 m anchorage -> stripped
+      { t: 1_760_003_600, lat: -34.777, lon: 138.353, speed: 0.3 }, // inside 2,000 m anchorage -> stripped
       { t: 1_760_004_800, lat: -34.78, lon: 138.35, speed: 0.1 }, // final anchored position kept
     ],
     0.1,
+    { nowSec: 1_760_004_800 },
   );
-  assert.equal(inboundApproach.suppressWakeSpike, false, 'Genuine > 1,200 m inbound approach must be preserved');
-  assert.equal(inboundApproach.points.length, 3, 'Approach points + final anchored position kept; inner < 1,200 m low-speed loops stripped');
+  assert.equal(inboundApproach.suppressWakeSpike, false, 'Genuine >= 5.0 km inbound approach must be preserved');
+  assert.equal(inboundApproach.points.length, 5, 'Approach points + final anchored hull position kept; inner low-speed loops stripped');
 
   // 4. Open Waters /v1/ REST query formatting validates ?from=&to= (no invalid hours=/since=)
   const seenOpenWatersUrls = [];
@@ -768,7 +777,7 @@ test('Stage 3.0.3 Gate 5: Production Cloud Run + Headless Chrome 390x844 & 1440x
   const mockFetch = async (url) => {
     const u = String(url);
     diagUrlsSeen.push(u);
-    if (u.includes('opendata.adsb.fi/api/v2/lat/')) {
+    if (u.includes('opendata.adsb.fi/api/v3/lat/') || u.includes('opendata.adsb.fi/api/v2/lat/')) {
       return new Response(JSON.stringify({ ac: [] }), { status: 200 });
     }
     if (u.includes('api.adsb.lol/v2/routeset') || u.includes('api.adsbdb.com')) {
@@ -829,7 +838,7 @@ test('Stage 3.0.3 Gate 5: Production Cloud Run + Headless Chrome 390x844 & 1440x
     fetchImpl: mockFetch,
     allowNetwork: true,
   });
-  assert.equal(liveProbe.feeds.length, 6);
+  assert.equal(liveProbe.feeds.length, 7);
   const owFeed = liveProbe.feeds.find((f) => f.id === 'openwaters_ais');
   assert.equal(owFeed.reachable, false);
   assert.equal(owFeed.badge, 'ERROR');
@@ -953,7 +962,7 @@ test('Stage 3.0.3 Gate 5: Production Cloud Run + Headless Chrome 390x844 & 1440x
     );
     document.getElementById('oliv-diag-run-ping')?.click();
     await waitUntil(
-      () => document.querySelectorAll('#oliv-diag-feed-list .odm-feed-row').length === 6,
+      () => document.querySelectorAll('#oliv-diag-feed-list .odm-feed-row').length === 7,
       4000,
     );
     const feedBadges = Array.from(
@@ -1153,7 +1162,7 @@ test('Stage 3.0.3 Gate 5: Production Cloud Run + Headless Chrome 390x844 & 1440x
   assert.equal(mobileAudit.quietRowRemoved, true, 'Voiding QUIET (0.00) baseline check must delete it cleanly');
 
   // Honest 4xx diagnostics assertions (NEVER green OK on 403/400/429)
-  assert.equal(mobileAudit.feedBadges.length, 6);
+  assert.equal(mobileAudit.feedBadges.length, 7);
   const byId = Object.fromEntries(mobileAudit.feedBadges.map((f) => [f.id, f]));
   assert.equal(byId.adsb_fi_live.badge, 'OK');
   assert.ok(byId.adsb_fi_live.pillClass.includes('odm-pill-ok'));

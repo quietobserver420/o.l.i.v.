@@ -171,7 +171,7 @@ test('Stage 3.0.2 Gate 2: tar1090 current-leg splitting, honest TAKEOFF vs TRACK
 
       // Aircraft A (7c1234): tar1090 trace_full has TWO flights separated by ground turnaround;
       // current leg genuinely starts on ground at Adelaide -> must slice to leg 2 ONLY & label TAKEOFF
-      if (u.includes('globe.adsb.fi/data/traces/34/trace_full_7c1234.json')) {
+      if (u.includes('globe.adsb.lol/data/traces/34/trace_full_7c1234.json')) {
         const base = 1_760_000_000;
         return new Response(
           JSON.stringify({
@@ -194,7 +194,7 @@ test('Stage 3.0.2 Gate 2: tar1090 current-leg splitting, honest TAKEOFF vs TRACK
         );
       }
 
-      // Aircraft B (7c5678): adsb.fi returns 404, falls back to adsb.lol tar1090 trace
+      // Aircraft B (7c5678): adsb.lol tar1090 trace
       // starting airborne at FL240 > 15 km from MEL -> must label TRACK START · FL240 + dashed MEL DEP originArc
       if (u.includes('adsb.lol/data/traces/78/trace_recent_7c5678.json')) {
         const base = 1_760_010_000;
@@ -256,10 +256,10 @@ test('Stage 3.0.2 Gate 2: tar1090 current-leg splitting, honest TAKEOFF vs TRACK
     return { status: res.statusCode, json: JSON.parse(body) };
   };
 
-  // 1. Verify tar1090 adsb.fi current-leg slice drops leg 1 & labels TAKEOFF
+  // 1. Verify tar1090 adsb.lol current-leg slice drops leg 1 & labels TAKEOFF (globe.adsb.fi permanently disabled in Stage 3.0.5)
   const ac1 = await invoke('/aircraft?icao24=7c1234&origin=ADL&dest=MEL');
   assert.equal(ac1.status, 200);
-  assert.equal(ac1.json.source, 'adsb_fi_trace');
+  assert.equal(ac1.json.source, 'adsb_lol_trace');
   assert.equal(ac1.json.callsign, 'QFA682');
   assert.equal(ac1.json.points.length, 4, 'Prior leg must be sliced off at turnaround/gap');
   assert.equal(ac1.json.points[0].onGround, true);
@@ -301,7 +301,7 @@ test('Stage 3.0.2 Gate 2: tar1090 current-leg splitting, honest TAKEOFF vs TRACK
   assert.equal(splitGap.length, 2);
   assert.equal(splitGap[0].t, 3000);
 
-  // 3. Verify anchored vessel 72h-168h lookback & <80m jitter suppression -> ANCHORED
+  // 3. Verify anchored vessel 72h-168h lookback & strict zero-wake suppression -> ANCHORED
   const ves = await invoke('/vessel?mmsi=538009999&speed=0.1');
   assert.equal(ves.status, 200);
   assert.equal(ves.json.lookbackHours, 168);
@@ -309,7 +309,7 @@ test('Stage 3.0.2 Gate 2: tar1090 current-leg splitting, honest TAKEOFF vs TRACK
   assert.equal(ves.json.anchoredSuppressed, true);
   assert.equal(ves.json.statusBadge, 'ANCHORED');
   assert.ok(ves.json.totalDisplacementMeters < 300);
-  assert.equal(ves.json.points.length, 1, 'Anchored jitter spike polyline must be suppressed');
+  assert.equal(ves.json.points.length, 0, 'Anchored jitter spike polyline must be cleared to empty');
   assert.ok(
     fetchLog.some(
       (u) =>
@@ -320,18 +320,23 @@ test('Stage 3.0.2 Gate 2: tar1090 current-leg splitting, honest TAKEOFF vs TRACK
     'Anchored vessel must query extended 168h Open Waters window using valid from/to params',
   );
 
-  // Verify moving approach into anchorage (> 1,200 m) is preserved while dropping < 1,200 m low-speed anchor swings
+  // Verify genuine moving approach into anchorage (>= 4 consecutive fixes >= 4.0 kt covering >= 5.0 km within 6h)
+  // is preserved while dropping trailing low-speed anchor swings
   const mixedApproach = filterVesselAnchorJitter(
     [
-      { t: 1000, lat: -34.78, lon: 135.92, speed: 9.5 },
-      { t: 2000, lat: -34.72, lon: 135.87, speed: 0.2 },
-      { t: 2300, lat: -34.7201, lon: 135.8701, speed: 0.1 }, // < 1,200 m swing jitter dropped
-      { t: 2600, lat: -34.7199, lon: 135.8699, speed: 0.0 }, // < 1,200 m swing jitter dropped
+      { t: 1000, lat: -34.81, lon: 135.95, speed: 10.5 },
+      { t: 1300, lat: -34.785, lon: 135.925, speed: 9.8 },
+      { t: 1600, lat: -34.76, lon: 135.90, speed: 8.4 },
+      { t: 1900, lat: -34.745, lon: 135.885, speed: 6.2 },
+      { t: 2200, lat: -34.72, lon: 135.87, speed: 0.2 },
+      { t: 2500, lat: -34.7201, lon: 135.8701, speed: 0.1 }, // anchor swing jitter dropped
+      { t: 2800, lat: -34.7199, lon: 135.8699, speed: 0.0 }, // anchor swing jitter dropped
     ],
     0.0,
+    { nowSec: 2800 },
   );
   assert.equal(mixedApproach.suppressWakeSpike, false);
-  assert.equal(mixedApproach.points.length, 2, 'Inbound approach preserved, < 1,200 m swing jitter removed');
+  assert.equal(mixedApproach.points.length, 5, 'Inbound >=5km transit preserved + straight hull link, swing jitter removed');
 
   const clientJitter = filterClientVesselAnchorJitter(
     [
@@ -363,7 +368,7 @@ test('Stage 3.0.2 Gate 2: tar1090 current-leg splitting, honest TAKEOFF vs TRACK
   assert.equal(portBerthObjects[3].skipLabel, true, 'Overlapping moored vessel suppressed');
   assert.equal(portBerthObjects[4].skipLabel, false, 'Moving vessel (>=0.5 kt) always stays legible');
 
-  // 5. Verify live diagnostics probe helper returns all 12 boolean envKeys (zero secrets) & 6 live feeds
+  // 5. Verify live diagnostics probe helper returns all 12 boolean envKeys (zero secrets) & 7 core feeds
   const diagReport = await runLiveFeedDiagnostics({
     currentEnv: {
       GEMINI_API_KEY: 'super-secret-gemini-val',
@@ -383,7 +388,7 @@ test('Stage 3.0.2 Gate 2: tar1090 current-leg splitting, honest TAKEOFF vs TRACK
   for (const key of CLOUDRUN_DIAGNOSTIC_KEYS) {
     assert.equal(typeof diagReport.envKeys[key], 'boolean', `${key} must be boolean`);
   }
-  assert.equal(diagReport.feeds.length, 6);
+  assert.equal(diagReport.feeds.length, 7);
   assert.ok(diagReport.feeds.every((f) => f.reachable && typeof f.latencyMs === 'number'));
 });
 
@@ -418,7 +423,7 @@ test('Stage 3.0.2 Gate 3–5: Production Cloud Run + Headless Chrome 390x844 & 1
 
   const mockFetch = async (url) => {
     const u = String(url);
-    if (u.includes('globe.adsb.fi/data/traces/78/trace_recent_7c5678.json')) {
+    if (u.includes('globe.adsb.lol/data/traces/78/trace_recent_7c5678.json')) {
       return new Response(
         JSON.stringify({
           icao: '7c5678',
@@ -525,7 +530,7 @@ test('Stage 3.0.2 Gate 3–5: Production Cloud Run + Headless Chrome 390x844 & 1
   const pingBody = await pingRes.text();
   assert.equal(pingBody.includes('secret-'), false);
   const pingJson = JSON.parse(pingBody);
-  assert.equal(pingJson.feeds.length, 6);
+  assert.equal(pingJson.feeds.length, 7);
   assert.equal(Object.keys(pingJson.envKeys).length, 12);
 
   // Launch headless Chrome at 390x844 mobile viewport
@@ -1049,7 +1054,7 @@ test('Stage 3.0.2 Gate 3–5: Production Cloud Run + Headless Chrome 390x844 & 1
     await waitUntil(
       () =>
         document.querySelectorAll('#oliv-diag-feed-list .odm-feed-row')
-          .length === 6,
+          .length === 7,
       4000,
     );
     const diagFeedRows = document.querySelectorAll('#oliv-diag-feed-list .odm-feed-row').length;
@@ -1138,10 +1143,10 @@ test('Stage 3.0.2 Gate 3–5: Production Cloud Run + Headless Chrome 390x844 & 1
   }
   assert.equal(studioAndDiagAudit.tab4Overflow, true, 'Tab 4 must have zero horizontal overflow at 390x844');
 
-  // In-App Provider & Feed Diagnostics modal (12 boolean flags, 6 live feed probes, zero secrets)
+  // In-App Provider & Feed Diagnostics modal (12 boolean flags, 7 live feed probes, zero secrets)
   assert.equal(studioAndDiagAudit.diagVisible, true);
   assert.equal(studioAndDiagAudit.diagKeyCount, 12);
-  assert.equal(studioAndDiagAudit.diagFeedRows, 6);
+  assert.equal(studioAndDiagAudit.diagFeedRows, 7);
   assert.equal(studioAndDiagAudit.diagSecretLeak, false);
   assert.equal(studioAndDiagAudit.diagHasConfiguredPill, true);
   assert.equal(studioAndDiagAudit.diagHasMissingPill, true);

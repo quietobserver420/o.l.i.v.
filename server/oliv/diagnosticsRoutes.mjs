@@ -20,6 +20,10 @@
 import { performance } from 'node:perf_hooks';
 import { sameSiteGated } from '../providers/common/same-site.js';
 import {
+  ADSB_FI_V3_BASE,
+  OLIV_PLANETARY_USER_AGENT,
+} from './adsbFeedShield.mjs';
+import {
   OLIV_CLOUD_AUTH_VERIFIED,
   isAuthGateEnabled,
 } from './cloudAuthGate.mjs';
@@ -47,10 +51,8 @@ export const CLOUDRUN_DIAGNOSTIC_KEYS = Object.freeze([
   'MAPILLARY_CLIENT_TOKEN',
 ]);
 
-const DIAG_USER_AGENT =
-  'OLIV-Omni/3.4 (+https://oliv-omni-950765575257.australia-southeast1.run.app)';
-export const ADSB_FI_LIVE_PROBE_URL =
-  'https://opendata.adsb.fi/api/v2/lat/-34.93/lon/138.60/dist/50';
+const DIAG_USER_AGENT = OLIV_PLANETARY_USER_AGENT;
+export const ADSB_FI_LIVE_PROBE_URL = `${ADSB_FI_V3_BASE}/lat/-34.93/lon/138.60/dist/50`;
 export const ADSB_LOL_ROUTESET_PROBE_URL = 'https://api.adsb.lol/v2/routeset';
 export const ADSBDB_PROBE_URL = 'https://api.adsbdb.com/v0/callsign/QFA1';
 export const GLOBE_ADSB_LOL_TRACE_PROBE_URL =
@@ -125,6 +127,43 @@ function sendJson(res, statusCode, payload) {
   res.end(JSON.stringify(payload));
 }
 
+function buildMilitaryShieldFeedRow(milHealth) {
+  if (!milHealth || typeof milHealth !== 'object') {
+    return {
+      id: 'military_shield',
+      label: 'Military Shield (/api/military)',
+      reachable: true,
+      status: 200,
+      badge: 'READY',
+      severity: 'ok',
+      latencyMs: 0,
+      detail: 'COALESCED_SHIELD_READY · adsb.fi/v2/mil',
+    };
+  }
+  const hasCache = Boolean(milHealth.cacheSource);
+  const reachable = !milHealth.lastError || Boolean(milHealth.cacheStaleUsable);
+  const badge = milHealth.cacheFresh
+    ? 'OK'
+    : milHealth.cacheStaleUsable
+      ? 'STALE_CACHE'
+      : milHealth.lastError
+        ? 'DEGRADED'
+        : 'READY';
+  const severity =
+    milHealth.lastError && !milHealth.cacheStaleUsable ? 'warn' : 'ok';
+  const sourceLabel = hasCache ? milHealth.cacheSource : 'adsb.fi/v2/mil';
+  return {
+    id: 'military_shield',
+    label: 'Military Shield (/api/military)',
+    reachable,
+    status: 200,
+    badge,
+    severity,
+    latencyMs: Number(milHealth.lastLatencyMs) || 0,
+    detail: `${sourceLabel} · ${milHealth.aircraftCount || 0} ac · ${milHealth.freshHits || 0} hits · ${milHealth.coalescedHits || 0} coalesced`,
+  };
+}
+
 async function timedProbe(id, label, fn) {
   const t0 = performance.now();
   try {
@@ -197,15 +236,17 @@ async function timedProbe(id, label, fn) {
 }
 
 /**
- * Run bounded live probes across all 6 operational feeds plus the dedicated
+ * Run bounded live probes across all 7 operational feeds (including the
+ * Stage 3.0.5 coalesced `/api/military` proxy shield) plus the dedicated
  * Flight Trace Relay section (`globe.adsb.lol` ODbL shards + optional
  * `OLIV_EDGE_TRACE_RELAY_URL`):
- *  1. `opendata.adsb.fi/api/v2` live ADS-B JSON API
- *  2. `api.adsb.lol/v2/routeset` / `api.adsbdb.com` callsign route lookup
- *  3. Valid Open Waters `/v1/vessels?bbox=...` REST API
- *  4. TomTom Live Traffic flow tile health (legacy -> Orbis fallback)
- *  5. USGS / NOAA CSEP live delta feeds
- *  6. Upstash Redis REST `/ping`
+ *  1. `opendata.adsb.fi/api/v3` serialized live ADS-B JSON API
+ *  2. `/api/military` coalesced `adsb.fi/v2/mil` shield health
+ *  3. Callsign route lookup (`api.adsbdb.com` -> `api.adsb.lol/v2/routeset`)
+ *  4. Valid Open Waters `/v1/vessels?bbox=...` REST API
+ *  5. TomTom Live Traffic flow tile health (legacy -> Orbis fallback)
+ *  6. USGS / NOAA CSEP live delta feeds
+ *  7. Upstash Redis REST `/ping`
  *
  * Never logs or returns secret credentials, tokens, or private relay/Redis URLs.
  */
@@ -214,6 +255,8 @@ export async function runLiveFeedDiagnostics({
   fetchImpl = null,
   timeoutMs = DIAGNOSTIC_PING_TIMEOUT_MS,
   allowNetwork = true,
+  adsbFiSerializer = null,
+  getMilitaryShieldHealth = null,
 } = {}) {
   const envKeys = inspectCloudRunEnvKeys(currentEnv);
   const edgeRelayUrl = sanitizeEnvSecret(currentEnv?.OLIV_EDGE_TRACE_RELAY_URL);
@@ -223,6 +266,11 @@ export async function runLiveFeedDiagnostics({
   const optionalKeys = {
     OLIV_EDGE_TRACE_RELAY_URL: hasEdgeTraceRelay,
   };
+  const militaryShield =
+    typeof getMilitaryShieldHealth === 'function'
+      ? getMilitaryShieldHealth()
+      : null;
+  const militaryShieldFeedRow = buildMilitaryShieldFeedRow(militaryShield);
   const activeFetch =
     typeof fetchImpl === 'function'
       ? fetchImpl
@@ -235,10 +283,11 @@ export async function runLiveFeedDiagnostics({
       statelessMode: true,
       envKeys,
       optionalKeys,
+      militaryShield,
       feeds: [
         {
           id: 'adsb_fi_live',
-          label: 'adsb.fi Live API (v2)',
+          label: 'adsb.fi Live API (v3)',
           reachable: false,
           status: null,
           badge: 'OFFLINE',
@@ -246,9 +295,10 @@ export async function runLiveFeedDiagnostics({
           latencyMs: 0,
           detail: 'STATELESS_OFFLINE_DRY_RUN',
         },
+        militaryShieldFeedRow,
         {
           id: 'flight_routes_api',
-          label: 'Flight Routes (adsb.lol / adsbdb)',
+          label: 'Flight Routes (adsbdb / adsb.lol)',
           reachable: false,
           status: null,
           badge: 'OFFLINE',
@@ -333,8 +383,37 @@ export async function runLiveFeedDiagnostics({
   }
 
   const probes = await Promise.all([
-    // 1. opendata.adsb.fi/api/v2 live ADS-B JSON API
-    timedProbe('adsb_fi_live', 'adsb.fi Live API (v2)', async () => {
+    // 1. opendata.adsb.fi/api/v3 live ADS-B JSON API (via global 1.1s serializer when present)
+    timedProbe('adsb_fi_live', 'adsb.fi Live API (v3)', async () => {
+      if (adsbFiSerializer && typeof adsbFiSerializer.fetchRaw === 'function') {
+        const res = await adsbFiSerializer.fetchRaw(ADSB_FI_LIVE_PROBE_URL, {
+          fetchOverride: activeFetch,
+        });
+        if (res.response) {
+          void res.response.body?.cancel?.().catch?.(() => {});
+        }
+        if (res.coolingDown) {
+          return {
+            reachable: false,
+            status: res.status || 429,
+            badge: 'RATE_LIMITED',
+            severity: 'warn',
+            detail: 'SERIALIZER_COOLDOWN',
+          };
+        }
+        const cls = classifyDiagnosticHttpStatus(res.status);
+        return {
+          reachable: cls.reachable,
+          status: res.status,
+          badge: cls.badge,
+          severity: cls.severity,
+          detail: cls.reachable
+            ? 'ADSB_FI_V3_OK'
+            : res.status === 403
+              ? 'WAF_BLOCKED'
+              : `HTTP_${res.status}`,
+        };
+      }
       const resp = await activeFetch(ADSB_FI_LIVE_PROBE_URL, {
         method: 'GET',
         headers: {
@@ -351,20 +430,42 @@ export async function runLiveFeedDiagnostics({
         badge: cls.badge,
         severity: cls.severity,
         detail: cls.reachable
-          ? 'ADSB_FI_V2_OK'
+          ? 'ADSB_FI_V3_OK'
           : resp.status === 403
             ? 'WAF_BLOCKED'
             : `HTTP_${resp.status}`,
       };
     }),
 
-    // 2. Callsign route lookup (`api.adsb.lol/v2/routeset` -> `api.adsbdb.com`)
+    // 2. Coalesced /api/military proxy shield health (zero extra upstream calls)
+    Promise.resolve(militaryShieldFeedRow),
+
+    // 3. Callsign route lookup (`api.adsbdb.com` primary to conserve `adsb.lol` 500/day quota)
     timedProbe(
       'flight_routes_api',
-      'Flight Routes (adsb.lol / adsbdb)',
+      'Flight Routes (adsbdb / adsb.lol)',
       async () => {
         try {
-          const resp = await activeFetch(ADSB_LOL_ROUTESET_PROBE_URL, {
+          const primary = await activeFetch(ADSBDB_PROBE_URL, {
+            method: 'GET',
+            headers: {
+              Accept: 'application/json',
+              'User-Agent': DIAG_USER_AGENT,
+            },
+            signal: AbortSignal.timeout(timeoutMs),
+          });
+          void primary.body?.cancel?.().catch?.(() => {});
+          if (primary.status >= 200 && primary.status < 300) {
+            return {
+              reachable: true,
+              status: primary.status,
+              badge: 'OK',
+              severity: 'ok',
+              detail: 'ADSBDB_OK',
+            };
+          }
+          // Fall back to adsb.lol routeset only if adsbdb returns 4xx/5xx
+          const fb = await activeFetch(ADSB_LOL_ROUTESET_PROBE_URL, {
             method: 'POST',
             headers: {
               Accept: 'application/json',
@@ -376,25 +477,6 @@ export async function runLiveFeedDiagnostics({
             }),
             signal: AbortSignal.timeout(timeoutMs),
           });
-          void resp.body?.cancel?.().catch?.(() => {});
-          if (resp.status >= 200 && resp.status < 300) {
-            return {
-              reachable: true,
-              status: resp.status,
-              badge: 'OK',
-              severity: 'ok',
-              detail: 'ROUTESET_OK',
-            };
-          }
-          // Fall back to adsbdb.com callsign probe if routeset returns 4xx/5xx
-          const fb = await activeFetch(ADSBDB_PROBE_URL, {
-            method: 'GET',
-            headers: {
-              Accept: 'application/json',
-              'User-Agent': DIAG_USER_AGENT,
-            },
-            signal: AbortSignal.timeout(timeoutMs),
-          });
           void fb.body?.cancel?.().catch?.(() => {});
           const cls = classifyDiagnosticHttpStatus(fb.status);
           return {
@@ -403,18 +485,22 @@ export async function runLiveFeedDiagnostics({
             badge: cls.badge,
             severity: cls.severity,
             detail: cls.reachable
-              ? 'ADSBDB_OK'
+              ? 'ROUTESET_OK'
               : fb.status === 403
                 ? 'WAF_BLOCKED'
                 : `HTTP_${fb.status}`,
           };
         } catch {
-          const fb = await activeFetch(ADSBDB_PROBE_URL, {
-            method: 'GET',
+          const fb = await activeFetch(ADSB_LOL_ROUTESET_PROBE_URL, {
+            method: 'POST',
             headers: {
               Accept: 'application/json',
+              'Content-Type': 'application/json',
               'User-Agent': DIAG_USER_AGENT,
             },
+            body: JSON.stringify({
+              planes: [{ callsign: 'QFA1', lat: -33.94, lng: 151.18 }],
+            }),
             signal: AbortSignal.timeout(timeoutMs),
           });
           void fb.body?.cancel?.().catch?.(() => {});
@@ -424,13 +510,13 @@ export async function runLiveFeedDiagnostics({
             status: fb.status,
             badge: cls.badge,
             severity: cls.severity,
-            detail: cls.reachable ? 'ADSBDB_OK' : `HTTP_${fb.status}`,
+            detail: cls.reachable ? 'ROUTESET_OK' : `HTTP_${fb.status}`,
           };
         }
       },
     ),
 
-    // 3. Open Waters AIS /v1/ REST with valid clamped bbox
+    // 4. Open Waters AIS /v1/ REST with valid clamped bbox
     timedProbe('openwaters_ais', 'Open Waters AIS (/v1/)', async () => {
       const apiKey = sanitizeEnvSecret(currentEnv?.OPENWATERS_API_KEY);
       const resp = await activeFetch(OPENWATERS_VALID_PROBE_URL, {
@@ -459,7 +545,7 @@ export async function runLiveFeedDiagnostics({
       };
     }),
 
-    // 4. TomTom Live Traffic Flow tile health (legacy -> Orbis fallback)
+    // 5. TomTom Live Traffic Flow tile health (legacy -> Orbis fallback)
     timedProbe('tomtom_traffic', 'TomTom Live Traffic', async () => {
       const apiKey = sanitizeEnvSecret(currentEnv?.TOMTOM_API_KEY);
       if (!apiKey) {
@@ -521,7 +607,7 @@ export async function runLiveFeedDiagnostics({
       };
     }),
 
-    // 5. USGS / NOAA CSEP delta
+    // 6. USGS / NOAA CSEP delta
     timedProbe('usgs_noaa_csep', 'USGS / NOAA CSEP Delta', async () => {
       const [usgsRes, noaaRes] = await Promise.allSettled([
         activeFetch(USGS_CSEP_PROBE_URL, {
@@ -574,7 +660,7 @@ export async function runLiveFeedDiagnostics({
       };
     }),
 
-    // 6. Upstash Redis REST
+    // 7. Upstash Redis REST
     timedProbe('upstash_redis', 'Upstash Redis', async () => {
       const rawUrl = sanitizeEnvSecret(currentEnv?.UPSTASH_REDIS_REST_URL);
       const token = sanitizeEnvSecret(currentEnv?.UPSTASH_REDIS_REST_TOKEN);
@@ -703,6 +789,7 @@ export async function runLiveFeedDiagnostics({
     statelessMode: false,
     envKeys,
     optionalKeys,
+    militaryShield,
     feeds: probes,
     traceRelay,
   };
@@ -715,6 +802,8 @@ export function createDiagnosticsMiddleware({
   env = () => process.env,
   fetchImpl = null,
   timeoutMs = DIAGNOSTIC_PING_TIMEOUT_MS,
+  adsbFiSerializer = null,
+  getMilitaryShieldHealth = null,
 } = {}) {
   return sameSiteGated(async (req, res, next) => {
     const currentEnv = env() || {};
@@ -742,6 +831,8 @@ export function createDiagnosticsMiddleware({
         fetchImpl,
         timeoutMs,
         allowNetwork,
+        adsbFiSerializer,
+        getMilitaryShieldHealth,
       });
       return sendJson(res, 200, report);
     }

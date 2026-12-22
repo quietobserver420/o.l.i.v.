@@ -541,7 +541,10 @@ function collectCompiledChunks(fs, path, distDir) {
     if (!fs.existsSync(dir)) return;
     for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
       const full = path.join(dir, entry.name);
-      const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+      const rel = (prefix ? `${prefix}/${entry.name}` : entry.name).replace(
+        /\\/g,
+        '/',
+      );
       if (entry.isDirectory()) {
         walk(full, rel);
       } else if (
@@ -566,7 +569,7 @@ export function verifyIntegrityOnDisk(repoRoot, { requireDist = true } = {}) {
   const { fs, path, url } = getNodeBuiltins();
   const root =
     repoRoot ||
-    path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '../..');
+    path.resolve(path.dirname(url.fileURLToPath(import.meta.url)), '..', '..');
 
   const wiringFiles = [
     ...REQUIRED_SOVEREIGN_FILES,
@@ -577,12 +580,12 @@ export function verifyIntegrityOnDisk(repoRoot, { requireDist = true } = {}) {
   ];
   const fileMap = {};
   for (const rel of wiringFiles) {
-    fileMap[rel] = readOptionalUtf8(fs, path.join(root, rel));
+    fileMap[rel] = readOptionalUtf8(fs, path.join(root, ...rel.split('/')));
   }
 
   const wiring = verifySovereignWiring(fileMap);
   for (const relIcon of REQUIRED_PWA_ICONS) {
-    const publicIcon = path.join(root, 'public', relIcon);
+    const publicIcon = path.join(root, 'public', ...relIcon.split('/'));
     if (!isValidPngFile(fs, publicIcon)) {
       wiring.errors.push(`Missing or invalid PNG PWA icon: public/${relIcon}`);
       wiring.ok = false;
@@ -624,7 +627,7 @@ export function verifyIntegrityOnDisk(repoRoot, { requireDist = true } = {}) {
       ],
     });
     for (const relIcon of REQUIRED_PWA_ICONS) {
-      if (!isValidPngFile(fs, path.join(distDir, relIcon))) {
+      if (!isValidPngFile(fs, path.join(distDir, ...relIcon.split('/')))) {
         dist.errors.push(
           `Missing or invalid compiled PWA icon: dist/${relIcon}`,
         );
@@ -654,7 +657,10 @@ function isDirectCliRun() {
   }
   const path = process.getBuiltinModule('node:path');
   const url = process.getBuiltinModule('node:url');
-  return path.resolve(process.argv[1]) === url.fileURLToPath(import.meta.url);
+  return (
+    path.resolve(process.argv[1]).replace(/\\/g, '/') ===
+    url.fileURLToPath(import.meta.url).replace(/\\/g, '/')
+  );
 }
 
 if (isDirectCliRun()) {

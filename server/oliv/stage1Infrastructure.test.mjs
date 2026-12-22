@@ -346,7 +346,10 @@ test('resilient flights fail over from OpenSky to adsb.fi primary (60s 4xx/429 b
     if (href.startsWith('https://api.adsb.lol/v2/mil')) {
       return new Response('', { status: 429 });
     }
-    if (href.startsWith('https://opendata.adsb.fi/api/v3/mil')) {
+    if (
+      href.startsWith('https://opendata.adsb.fi/api/v2/mil') ||
+      href.startsWith('https://opendata.adsb.fi/api/v3/mil')
+    ) {
       return Response.json({
         now: Math.floor(clock / 1000),
         aircraft: [{ hex: '7cf800', flight: 'ASY01', lat: -34.7, lon: 138.6, alt_baro: 18000 }],
@@ -858,7 +861,7 @@ test('Step 1C LIVE VESSELS: Open Waters compliant User-Agent, 18°x18° bbox cla
 
   assert.equal(
     OPENWATERS_USER_AGENT,
-    'OLIV-Omni/3.3 (+https://oliv-omni-950765575257.australia-southeast1.run.app)',
+    'OLIV-Planetary-Engine/3.0 (+https://github.com/quietobserver420/o.l.i.v.)',
   );
   assert.equal(MAX_BBOX_SPAN_DEG, 18);
   assert.equal(OPENWATERS_SOURCE_LABEL, 'Open Waters AIS · 18° regional window');

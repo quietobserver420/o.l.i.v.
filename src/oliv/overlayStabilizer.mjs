@@ -33,6 +33,7 @@ export const SELECTED_HYSTERESIS_BAND_PX =
   SELECTED_BOTTOM_RELEASE_PX - SELECTED_BOTTOM_TRIGGER_PX; // 60px
 export const SELECTED_FLIP_COOLDOWN_MS = 600;
 export const SELECTED_OCCLUSION_MARGIN_PX = 12;
+export const ORIGIN_PILL_OCCLUSION_MARGIN_PX = 10;
 
 export const MOBILE_VIEWPORT_BREAKPOINT_PX = 768;
 export const MOBILE_UNSELECTED_PILL_BUDGET = 20;
@@ -65,13 +66,24 @@ const _selectedRect = {
   frameStamp: -1,
 };
 
+// Pre-allocated `<ORIGIN> DEP` pill occlusion rect (`+ 10px` margin baked in).
+const _originPillRect = {
+  active: false,
+  label: '',
+  left: 0,
+  top: 0,
+  right: 0,
+  bottom: 0,
+  frameStamp: -1,
+};
+
 // Pre-allocated scratch buffers for zero-allocation callout pill budgeting.
 const _scratchIndices = new Int32Array(MAX_CALLOUT_SCRATCH);
 const _scratchScores = new Float64Array(MAX_CALLOUT_SCRATCH);
 const _scratchKeepFlags = new Uint8Array(MAX_CALLOUT_SCRATCH);
 
 /**
- * Reset hysteresis & selected card rect state (used on selection clear or tests).
+ * Reset hysteresis, selected card rect & origin pill rect state (used on selection clear or tests).
  */
 export function resetOverlayStabilizerState() {
   _cardState.key = '';
@@ -85,6 +97,13 @@ export function resetOverlayStabilizerState() {
   _selectedRect.right = 0;
   _selectedRect.bottom = 0;
   _selectedRect.frameStamp = -1;
+  _originPillRect.active = false;
+  _originPillRect.label = '';
+  _originPillRect.left = 0;
+  _originPillRect.top = 0;
+  _originPillRect.right = 0;
+  _originPillRect.bottom = 0;
+  _originPillRect.frameStamp = -1;
 }
 
 /**
@@ -259,6 +278,75 @@ export function getSelectedCardRectSnapshot() {
  * (which already includes the `+ 12px` occlusion margin).
  */
 export function overlapsSelectedCardRect(x, y, w, h, rect = _selectedRect) {
+  if (!rect || !rect.active) return false;
+  if (w <= 0 || h <= 0) return false;
+  return (
+    x < rect.right && x + w > rect.left && y < rect.bottom && y + h > rect.top
+  );
+}
+
+/**
+ * Record the currently active `<ORIGIN> DEP` label pill's screen bounding box
+ * (`+ 10px` margin) so unselected background pills (`FD522`) hide cleanly
+ * rather than overlapping `ADL DEP` or `MEL DEP`. Zero per-frame allocations.
+ */
+export function setOriginPillRect(
+  x,
+  y,
+  w,
+  h,
+  label = '',
+  margin = ORIGIN_PILL_OCCLUSION_MARGIN_PX,
+  frameStamp = 0,
+) {
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(w) ||
+    !Number.isFinite(h) ||
+    w <= 0 ||
+    h <= 0
+  ) {
+    _originPillRect.active = false;
+    return;
+  }
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  const rw = Math.round(w);
+  const rh = Math.round(h);
+  const pad = Number.isFinite(margin)
+    ? margin
+    : ORIGIN_PILL_OCCLUSION_MARGIN_PX;
+  _originPillRect.active = true;
+  _originPillRect.label = label || '';
+  _originPillRect.left = rx - pad;
+  _originPillRect.top = ry - pad;
+  _originPillRect.right = rx + rw + pad;
+  _originPillRect.bottom = ry + rh + pad;
+  _originPillRect.frameStamp = frameStamp;
+}
+
+export function clearOriginPillRect() {
+  _originPillRect.active = false;
+  _originPillRect.label = '';
+}
+
+export function getOriginPillRectSnapshot() {
+  return {
+    active: _originPillRect.active,
+    label: _originPillRect.label,
+    left: _originPillRect.left,
+    top: _originPillRect.top,
+    right: _originPillRect.right,
+    bottom: _originPillRect.bottom,
+  };
+}
+
+/**
+ * Zero-allocation AABB overlap test against the active `<ORIGIN> DEP` label
+ * screen bounding box (which already includes the `+ 10px` occlusion margin).
+ */
+export function overlapsOriginPillRect(x, y, w, h, rect = _originPillRect) {
   if (!rect || !rect.active) return false;
   if (w <= 0 || h <= 0) return false;
   return (
@@ -508,8 +596,12 @@ export function budgetDetectionCallouts(
       _scratchKeepFlags[i] = 1;
       continue;
     }
-    // Top occlusion priority for the active selected info card (`+ 12px` margin).
-    if (overlapsSelectedCardRect(row.x, row.y, row.w, row.h)) {
+    // Top occlusion priority for the active selected info card (`+ 12px` margin)
+    // and the active `<ORIGIN> DEP` label pill (`+ 10px` margin).
+    if (
+      overlapsSelectedCardRect(row.x, row.y, row.w, row.h) ||
+      overlapsOriginPillRect(row.x, row.y, row.w, row.h)
+    ) {
       _scratchKeepFlags[i] = 0;
       continue;
     }
@@ -614,6 +706,9 @@ export function installOverlayStabilizer(targetWindow = globalThis) {
   targetWindow.__OLIV_SET_SELECTED_CARD_RECT__ = setSelectedCardRect;
   targetWindow.__OLIV_CLEAR_SELECTED_CARD_RECT__ = clearSelectedCardRect;
   targetWindow.__OLIV_OVERLAPS_SELECTED_CARD__ = overlapsSelectedCardRect;
+  targetWindow.__OLIV_SET_ORIGIN_PILL_RECT__ = setOriginPillRect;
+  targetWindow.__OLIV_CLEAR_ORIGIN_PILL_RECT__ = clearOriginPillRect;
+  targetWindow.__OLIV_OVERLAPS_ORIGIN_PILL__ = overlapsOriginPillRect;
   targetWindow.__OLIV_BUDGET_DETECTION_CALLOUTS__ = budgetDetectionCallouts;
   targetWindow.__OLIV_PILL_BUDGET_FOR_WIDTH__ = backgroundPillBudgetForWidth;
   targetWindow.__OLIV_SHOULD_SUPPRESS_FAR_PILL__ =
@@ -627,6 +722,9 @@ export function installOverlayStabilizer(targetWindow = globalThis) {
     setSelectedCardRect,
     clearSelectedCardRect,
     overlapsSelectedCardRect,
+    setOriginPillRect,
+    clearOriginPillRect,
+    overlapsOriginPillRect,
     budgetDetectionCallouts,
     backgroundPillBudgetForWidth,
     shouldSuppressFarUnnamedOrBeaconPill,
@@ -634,6 +732,7 @@ export function installOverlayStabilizer(targetWindow = globalThis) {
     isRawUnnamedMmsiText,
     isStationaryBeaconText,
     getSnapshot: getSelectedCardRectSnapshot,
+    getOriginPillSnapshot: getOriginPillRectSnapshot,
     reset: resetOverlayStabilizerState,
     disconnect() {
       resetOverlayStabilizerState();
@@ -644,6 +743,9 @@ export function installOverlayStabilizer(targetWindow = globalThis) {
       delete targetWindow.__OLIV_SET_SELECTED_CARD_RECT__;
       delete targetWindow.__OLIV_CLEAR_SELECTED_CARD_RECT__;
       delete targetWindow.__OLIV_OVERLAPS_SELECTED_CARD__;
+      delete targetWindow.__OLIV_SET_ORIGIN_PILL_RECT__;
+      delete targetWindow.__OLIV_CLEAR_ORIGIN_PILL_RECT__;
+      delete targetWindow.__OLIV_OVERLAPS_ORIGIN_PILL__;
       delete targetWindow.__OLIV_BUDGET_DETECTION_CALLOUTS__;
       delete targetWindow.__OLIV_PILL_BUDGET_FOR_WIDTH__;
       delete targetWindow.__OLIV_SHOULD_SUPPRESS_FAR_PILL__;

@@ -42,8 +42,17 @@ const EARTH_RADIUS_KM = 6_371.0088;
 const CLIENT_ROUTE_CACHE_TTL_MS = 6 * 3_600_000;
 const CLIENT_ROUTE_TIMEOUT_MS = 1_800;
 const CLIENT_TRACE_TIMEOUT_MS = 1_500;
-const CLIENT_TRACE_COOLDOWN_MS = 15 * 60_000;
 const ANCHOR_DEST_RE = /FOR\s*ORDER|ORDERS|ANCHOR/i;
+
+export const PASSIVE_TAP_MAX_CONTACTS = 2_500;
+export const PASSIVE_TAP_MAX_POINTS = 160;
+export const PASSIVE_TAP_MIN_CADENCE_MS = 3_000;
+
+export const NOSE_PLANE_CLIP_RADIUS_M = 120_000;
+export const ICON_TAIL_MIN_SEP_M = 60;
+export const ORIGIN_ARC_ADVANCE_PROMOTE_M = 100;
+export const LIVE_HEAD_SYNC_MIN_STEP_M = 50;
+export const TURN_LOOP_MIN_POINTS = 3;
 
 export const TAKEOFF_GROUND_ALT_FEET = 1_500;
 export const ORIGIN_ARC_MIN_DISTANCE_KM = 15;
@@ -54,8 +63,13 @@ export const ANCHOR_SWELL_SPEED_KT = 1.8;
 export const ANCHOR_ORDER_SPEED_KT = 2.2;
 export const ANCHOR_LOW_SPEED_KT = 2.5;
 export const ANCHOR_JITTER_RADIUS_M = 80;
-export const ANCHOR_SWING_RADIUS_M = 1_800;
-export const ANCHOR_MIN_DISPLACEMENT_M = 1_800;
+export const ANCHOR_SWING_RADIUS_M = 2_000;
+export const ANCHOR_MIN_DISPLACEMENT_M = 5_000;
+export const ANCHOR_TRANSIT_MIN_FIXES = 4;
+export const ANCHOR_TRANSIT_MIN_SPEED_KT = 4.0;
+export const ANCHOR_TRANSIT_MIN_DISPLACEMENT_M = 5_000;
+export const ANCHOR_APPROACH_DROP_SPEED_KT = 3.0;
+export const ANCHOR_APPROACH_ZONE_RADIUS_M = 2_000;
 export const ANCHOR_MIN_DWELL_SEC = 30 * 60;
 export const ANCHOR_PRE_HISTORY_MAX_SEC = 6 * 3_600;
 export const STALE_POS_THRESHOLD_SEC = 30 * 60;
@@ -519,8 +533,492 @@ export function parseRouteCodes(rawRoute) {
 }
 
 /**
+ * Stage 3.0.5 — Passive Client Session Breadcrumb Tap (`>= 3s` cadence, NEVER
+ * per-frame). Records active visible aircraft and vessels into a bounded `Map`
+ * (`<= 2,500` contacts, `<= 160` tuples `[tsSec, lon, lat, altMeters, speedKt, headingDeg]`
+ * each) directly from existing layer poll snapshots with zero extra network traffic.
+ */
+export function createPassiveClientBreadcrumbTap({
+  maxContacts = PASSIVE_TAP_MAX_CONTACTS,
+  maxPoints = PASSIVE_TAP_MAX_POINTS,
+  minCadenceMs = PASSIVE_TAP_MIN_CADENCE_MS,
+  now = () => Date.now(),
+} = {}) {
+  const contacts = new Map(); // `${kind}:${id}` -> { tuples: [[tsSec, lon, lat, altM, speedKt, headingDeg]], updatedAt }
+  const lastTapAt = { aircraft: -Infinity, vessel: -Infinity };
+  let totalSamplesRecorded = 0;
+
+  function recordTuple(kind, id, tuple, tsMs) {
+    const cleanId = String(id || '')
+      .trim()
+      .toLowerCase();
+    if (!cleanId) return false;
+    const [tsSec, lon, lat, altM, speedKt, headingDeg] = tuple;
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lon) ||
+      Math.abs(lat) > 90 ||
+      Math.abs(lon) > 180 ||
+      (lat === 0 && lon === 0)
+    ) {
+      return false;
+    }
+    const key = `${kind}:${cleanId}`;
+    let entry = contacts.get(key);
+    if (!entry) {
+      if (contacts.size >= maxContacts) {
+        const oldestKey = contacts.keys().next().value;
+        if (oldestKey !== undefined) contacts.delete(oldestKey);
+      }
+      entry = { tuples: [], updatedAt: tsMs };
+    } else {
+      contacts.delete(key);
+    }
+    const tuples = entry.tuples;
+    const last = tuples[tuples.length - 1];
+    const qLon = Math.round(lon * 1e5) / 1e5;
+    const qLat = Math.round(lat * 1e5) / 1e5;
+    const qAlt = Number.isFinite(altM) ? Math.max(0, Math.round(altM)) : 0;
+    const qSpd = Number.isFinite(speedKt)
+      ? Math.round(speedKt * 10) / 10
+      : null;
+    const qHdg = Number.isFinite(headingDeg)
+      ? Math.round((((headingDeg % 360) + 360) % 360) * 10) / 10
+      : null;
+
+    if (last && tsSec < last[0]) {
+      contacts.set(key, entry);
+      return false;
+    }
+    const moved =
+      !last ||
+      Math.abs(last[1] - qLon) >= 0.00025 ||
+      Math.abs(last[2] - qLat) >= 0.00025 ||
+      Math.abs((last[3] || 0) - qAlt) >= 35;
+    const dt = last ? tsSec - last[0] : Infinity;
+    if (!last || (dt >= 3 && (moved || dt >= 30))) {
+      tuples.push([tsSec, qLon, qLat, qAlt, qSpd, qHdg]);
+      if (tuples.length > maxPoints) {
+        tuples.splice(0, tuples.length - maxPoints);
+      }
+      totalSamplesRecorded += 1;
+      entry.updatedAt = tsMs;
+      contacts.set(key, entry);
+      return true;
+    }
+    entry.updatedAt = tsMs;
+    contacts.set(key, entry);
+    return false;
+  }
+
+  function tapSnapshot(
+    kind,
+    recordsIterable,
+    { force = false, getVisual = null } = {},
+  ) {
+    const k = kind === 'vessel' ? 'vessel' : 'aircraft';
+    const tsMs = now();
+    if (!force && tsMs - lastTapAt[k] < minCadenceMs) {
+      return {
+        recorded: 0,
+        totalContacts: contacts.size,
+        throttled: true,
+      };
+    }
+    lastTapAt[k] = tsMs;
+    const fallbackSec = Math.floor(tsMs / 1000);
+    let recorded = 0;
+    if (!recordsIterable) {
+      return { recorded: 0, totalContacts: contacts.size, throttled: false };
+    }
+
+    const iterateItem = (idKey, rec) => {
+      if (!rec || typeof rec !== 'object') return;
+      if (k === 'aircraft') {
+        const icao = String(rec.icao24 || rec.hex || idKey || '')
+          .trim()
+          .toLowerCase();
+        if (!/^[0-9a-f]{4,8}$/.test(icao)) return;
+        const lat = finiteNum(rec.rawLat ?? rec.lat ?? rec.latitude);
+        const lon = finiteNum(rec.rawLon ?? rec.lon ?? rec.longitude);
+        if (lat === null || lon === null) return;
+        const rawTs = finiteNum(
+          rec.time_position ?? rec.last_contact ?? rec.timestamp ?? rec.t,
+        );
+        const tsSec =
+          rawTs !== null
+            ? rawTs > 10_000_000_000
+              ? Math.floor(rawTs / 1000)
+              : Math.floor(rawTs)
+            : fallbackSec;
+        const altM =
+          finiteNum(rec.renderAltitudeM ?? rec.altitude ?? rec.altMeters) ?? 0;
+        const speedKt =
+          finiteNum(rec.speedKt) ??
+          (finiteNum(rec.velocity) !== null
+            ? finiteNum(rec.velocity) * 1.943844
+            : null);
+        const headingDeg = finiteNum(
+          rec.true_track ?? rec.track ?? rec.heading,
+        );
+        if (
+          recordTuple(
+            'aircraft',
+            icao,
+            [tsSec, lon, lat, altM, speedKt, headingDeg],
+            tsMs,
+          )
+        ) {
+          recorded += 1;
+        }
+      } else {
+        const mmsi = String(rec.mmsi || rec.id || idKey || '')
+          .replace(/\D/g, '')
+          .trim();
+        if (!/^\d{5,10}$/.test(mmsi)) return;
+        const vis = typeof getVisual === 'function' ? getVisual(rec) : null;
+        const lat = finiteNum(vis?.drawnLat ?? rec.lat ?? rec.latitude);
+        const lon = finiteNum(vis?.drawnLon ?? rec.lon ?? rec.longitude);
+        if (lat === null || lon === null) return;
+        const rawTs = finiteNum(
+          rec.lastPositionEpoch ?? rec.posEpochSec ?? rec.timestamp ?? rec.t,
+        );
+        const tsSec =
+          rawTs !== null
+            ? rawTs > 10_000_000_000
+              ? Math.floor(rawTs / 1000)
+              : Math.floor(rawTs)
+            : fallbackSec;
+        const speedKt = finiteNum(rec.speed ?? rec.speedKt ?? rec.sog);
+        const headingDeg = finiteNum(rec.heading ?? rec.course ?? rec.cog);
+        if (
+          recordTuple(
+            'vessel',
+            mmsi,
+            [tsSec, lon, lat, 0, speedKt, headingDeg],
+            tsMs,
+          )
+        ) {
+          recorded += 1;
+        }
+      }
+    };
+
+    if (recordsIterable instanceof Map) {
+      for (const [idKey, rec] of recordsIterable.entries()) {
+        iterateItem(idKey, rec);
+      }
+    } else if (Array.isArray(recordsIterable)) {
+      for (let i = 0; i < recordsIterable.length; i += 1) {
+        iterateItem(null, recordsIterable[i]);
+      }
+    }
+    return {
+      recorded,
+      totalContacts: contacts.size,
+      throttled: false,
+    };
+  }
+
+  function getPoints(kind, id) {
+    const k = kind === 'vessel' ? 'vessel' : 'aircraft';
+    const key = `${k}:${String(id || '')
+      .trim()
+      .toLowerCase()}`;
+    const entry = contacts.get(key);
+    if (!entry || entry.tuples.length === 0) return [];
+    const out = [];
+    for (let i = 0; i < entry.tuples.length; i += 1) {
+      const tup = entry.tuples[i];
+      out.push({
+        t: tup[0],
+        lon: tup[1],
+        lat: tup[2],
+        altMeters: tup[3] ?? 0,
+        ...(tup[4] !== null && tup[4] !== undefined ? { speed: tup[4] } : {}),
+        ...(tup[5] !== null && tup[5] !== undefined ? { heading: tup[5] } : {}),
+        source: 'passive_client_tap',
+      });
+    }
+    return out;
+  }
+
+  function getStats() {
+    return {
+      contactCount: contacts.size,
+      maxContacts,
+      maxPoints,
+      minCadenceMs,
+      totalSamplesRecorded,
+      lastTapAt: { ...lastTapAt },
+    };
+  }
+
+  function clear() {
+    contacts.clear();
+    lastTapAt.aircraft = -Infinity;
+    lastTapAt.vessel = -Infinity;
+  }
+
+  return {
+    tapSnapshot,
+    recordTuple,
+    getPoints,
+    getStats,
+    clear,
+  };
+}
+
+/**
+ * Determine if a contiguous slice of `>= 3` points ahead of the nose forms a
+ * genuine verified curved turn loop (`>= 90°` cumulative bearing turn AND
+ * heading divergence from `headingDeg`), rather than straight-line server
+ * nose-overshoot along `u_heading`.
+ */
+function isVerifiedTurnLoopSlice(slice, headingDeg) {
+  if (!Array.isArray(slice) || slice.length < TURN_LOOP_MIN_POINTS) {
+    return false;
+  }
+  const bearings = [];
+  for (let i = 1; i < slice.length; i += 1) {
+    if (
+      haversineMeters(
+        slice[i - 1].lat,
+        slice[i - 1].lon,
+        slice[i].lat,
+        slice[i].lon,
+      ) < 50
+    ) {
+      continue;
+    }
+    const b = initialBearingDeg(slice[i - 1], slice[i]);
+    if (Number.isFinite(b)) bearings.push(b);
+  }
+  if (bearings.length < 2) return false;
+  let cumulativeTurn = 0;
+  let maxDivergence = 0;
+  for (let i = 0; i < bearings.length; i += 1) {
+    if (Number.isFinite(headingDeg)) {
+      const div = angleDiffDeg(bearings[i], headingDeg);
+      if (Number.isFinite(div) && div > maxDivergence) maxDivergence = div;
+    }
+    if (i > 0) {
+      const stepTurn = angleDiffDeg(bearings[i - 1], bearings[i]);
+      if (Number.isFinite(stepTurn)) cumulativeTurn += stepTurn;
+    }
+  }
+  return cumulativeTurn >= 90 && maxDivergence >= 75;
+}
+
+/**
+ * Stage 3.0.5 — Hard-Lock Trail Geometry to Rendered Craft Icon (`P_icon`):
+ *  1. Timestamp clip: discard any breadcrumb with `t_i > t_icon` (when `t_icon > 0`).
+ *  2. Forward nose-plane clip: clip trailing breadcrumbs within `120 km` of `P_icon`
+ *     whose local East-North vector from `P_icon` projects ahead of the craft's nose
+ *     (`dot(P_i - P_icon, u_heading) > 0` without a verified `>= 3`-point turn loop)
+ *     OR lies within `< 60 m` of `P_icon`.
+ *  3. Exact tail termination (zero gap): whenever `>= 1` valid prior breadcrumb
+ *     (`>= 60 m` from `P_icon`) remains, append `P_icon` as the exact final vertex
+ *     so the polyline meets the rendered 3D icon flush (`0.0 m` gap).
+ *  4. 1-Point Direct Origin-Arc Continuity (`CES740` fix): when `0` distinct prior
+ *     breadcrumbs (`>= 60 m` from `P_icon`) exist, set `directOriginArcToIcon: true`
+ *     so the dashed `ORIGIN DEP` geodesic arc connects directly from `ORIGIN` to
+ *     `P_icon` with zero floating pickup dot or turnaround hook under the craft.
+ */
+export function lockTrailToRenderedIcon(
+  points = [],
+  iconState = null,
+  {
+    noseClipRadiusM = NOSE_PLANE_CLIP_RADIUS_M,
+    minSepM = ICON_TAIL_MIN_SEP_M,
+  } = {},
+) {
+  const valid = Array.isArray(points)
+    ? points
+        .filter((p) => p && Number.isFinite(p.lat) && Number.isFinite(p.lon))
+        .sort((a, b) => (a.t || 0) - (b.t || 0))
+    : [];
+
+  const iconLat = finiteNum(iconState?.lat ?? iconState?.latitude);
+  const iconLon = finiteNum(iconState?.lon ?? iconState?.longitude);
+  if (
+    iconLat === null ||
+    iconLon === null ||
+    Math.abs(iconLat) > 90 ||
+    Math.abs(iconLon) > 180 ||
+    (iconLat === 0 && iconLon === 0)
+  ) {
+    return {
+      points: valid,
+      priorCount: valid.length,
+      iconPoint: null,
+      directOriginArcToIcon: false,
+      strippedFutureCount: 0,
+      strippedNoseOvershootCount: 0,
+      strippedNearIconCount: 0,
+      tailGapMeters: 0,
+    };
+  }
+
+  const iconAltM =
+    finiteNum(
+      iconState?.renderAltitudeM ?? iconState?.altMeters ?? iconState?.altitude,
+    ) ??
+    (valid.length > 0 && Number.isFinite(valid[valid.length - 1].altMeters)
+      ? valid[valid.length - 1].altMeters
+      : 0);
+  const rawTIcon = finiteNum(
+    iconState?.tIconSec ?? iconState?.t ?? iconState?.lastPositionEpoch,
+  );
+  const tIconSec =
+    rawTIcon !== null && rawTIcon > 0
+      ? rawTIcon > 10_000_000_000
+        ? Math.floor(rawTIcon / 1000)
+        : Math.floor(rawTIcon)
+      : 0;
+  const rawHeading = finiteNum(
+    iconState?.headingDeg ??
+      iconState?.trackDeg ??
+      iconState?.heading ??
+      iconState?.track ??
+      iconState?.course,
+  );
+  const headingDeg =
+    rawHeading !== null ? ((rawHeading % 360) + 360) % 360 : null;
+
+  const iconPoint = {
+    t: tIconSec > 0 ? tIconSec : Math.floor(Date.now() / 1000),
+    lat: Math.round(iconLat * 1e6) / 1e6,
+    lon: Math.round(iconLon * 1e6) / 1e6,
+    altMeters: Math.max(0, Math.round(iconAltM)),
+    ...(headingDeg !== null
+      ? { heading: Math.round(headingDeg * 10) / 10 }
+      : {}),
+    ...(iconState?.onGround === true ? { onGround: true } : {}),
+    source: 'rendered_icon_lock',
+  };
+
+  // 1. Timestamp clip: discard any server/Upstash breadcrumb newer than t_icon
+  const timeValid = [];
+  let strippedFutureCount = 0;
+  for (let i = 0; i < valid.length; i += 1) {
+    const pt = valid[i];
+    if (tIconSec > 0 && Number.isFinite(pt.t) && pt.t > tIconSec) {
+      strippedFutureCount += 1;
+      continue;
+    }
+    timeValid.push(pt);
+  }
+
+  // 2. Forward nose-plane clip & `< 60 m` near-icon clip from trailing end
+  const cosLat = Math.cos((iconLat * Math.PI) / 180);
+  const degToRad = Math.PI / 180;
+  const hasHeading = headingDeg !== null;
+  const hdgRad = hasHeading ? headingDeg * degToRad : 0;
+  const uEast = hasHeading ? Math.sin(hdgRad) : 0;
+  const uNorth = hasHeading ? Math.cos(hdgRad) : 0;
+
+  const dotAheadOfIcon = (pt) => {
+    const eastM = (pt.lon - iconLon) * degToRad * EARTH_RADIUS_M * cosLat;
+    const northM = (pt.lat - iconLat) * degToRad * EARTH_RADIUS_M;
+    return eastM * uEast + northM * uNorth;
+  };
+
+  let endIdx = timeValid.length;
+  let strippedNearIconCount = 0;
+  let strippedNoseOvershootCount = 0;
+
+  // First trim any trailing points within `< 60 m` of `P_icon`
+  while (endIdx > 0) {
+    const pt = timeValid[endIdx - 1];
+    const distM = haversineMeters(pt.lat, pt.lon, iconLat, iconLon);
+    if (distM < minSepM) {
+      endIdx -= 1;
+      strippedNearIconCount += 1;
+    } else {
+      break;
+    }
+  }
+
+  // Next identify trailing contiguous run within `<= 120 km` projecting ahead
+  // of `P_icon`'s nose (`dot(P_i - P_icon, u_heading) > 0`).
+  if (hasHeading && endIdx > 0) {
+    let aheadStart = endIdx;
+    while (aheadStart > 0) {
+      const pt = timeValid[aheadStart - 1];
+      const distM = haversineMeters(pt.lat, pt.lon, iconLat, iconLon);
+      if (distM < minSepM) {
+        aheadStart -= 1;
+        continue;
+      }
+      if (distM <= noseClipRadiusM && dotAheadOfIcon(pt) > 0) {
+        aheadStart -= 1;
+      } else {
+        break;
+      }
+    }
+    if (aheadStart < endIdx) {
+      const trailingAheadSlice = timeValid.slice(aheadStart, endIdx);
+      if (!isVerifiedTurnLoopSlice(trailingAheadSlice, headingDeg)) {
+        for (let i = aheadStart; i < endIdx; i += 1) {
+          const distM = haversineMeters(
+            timeValid[i].lat,
+            timeValid[i].lon,
+            iconLat,
+            iconLon,
+          );
+          if (distM < minSepM) strippedNearIconCount += 1;
+          else strippedNoseOvershootCount += 1;
+        }
+        endIdx = aheadStart;
+      }
+    }
+    // Re-strip any newly exposed trailing `< 60 m` points
+    while (endIdx > 0) {
+      const pt = timeValid[endIdx - 1];
+      if (haversineMeters(pt.lat, pt.lon, iconLat, iconLon) < minSepM) {
+        endIdx -= 1;
+        strippedNearIconCount += 1;
+      } else {
+        break;
+      }
+    }
+  }
+
+  const priorPoints = timeValid.slice(0, endIdx);
+  const priorCount = priorPoints.length;
+
+  // 3 & 4. Exact tail termination vs 1-Point Direct Origin-Arc Continuity
+  if (priorCount === 0) {
+    return {
+      points: [iconPoint],
+      priorCount: 0,
+      iconPoint,
+      directOriginArcToIcon: true,
+      strippedFutureCount,
+      strippedNoseOvershootCount,
+      strippedNearIconCount,
+      tailGapMeters: 0,
+    };
+  }
+
+  const locked = [...priorPoints, iconPoint];
+  return {
+    points: locked,
+    priorCount,
+    iconPoint,
+    directOriginArcToIcon: false,
+    strippedFutureCount,
+    strippedNoseOvershootCount,
+    strippedNearIconCount,
+    tailGapMeters: 0,
+  };
+}
+
+/**
  * Honest `TAKEOFF` vs `TRACK START · FLxxx / xxxx ft` label classification and
- * departure-airport dashed geodesic origin arc builder.
+ * departure-airport dashed geodesic origin arc builder (including Stage 3.0.5
+ * 1-point direct `ORIGIN DEP -> P_icon` continuity).
  */
 export function classifyAircraftOrigin(
   points = [],
@@ -529,9 +1027,23 @@ export function classifyAircraftOrigin(
     originAirport = null,
     serverOriginStatus = null,
     arcColor = '#F59E0B',
+    directOriginArcToIcon = false,
+    iconPoint = null,
   } = {},
 ) {
-  const first = Array.isArray(points) && points.length > 0 ? points[0] : null;
+  const first =
+    directOriginArcToIcon &&
+    iconPoint &&
+    Number.isFinite(iconPoint.lat) &&
+    Number.isFinite(iconPoint.lon)
+      ? iconPoint
+      : Array.isArray(points) && points.length > 0
+        ? points[0]
+        : iconPoint &&
+            Number.isFinite(iconPoint.lat) &&
+            Number.isFinite(iconPoint.lon)
+          ? iconPoint
+          : null;
   const cleanCall = String(callsign || '').trim();
   const prefix = cleanCall ? `${cleanCall} ` : '';
   if (!first) {
@@ -548,8 +1060,9 @@ export function classifyAircraftOrigin(
       ? Math.round(first.altMeters * FEET_PER_METER)
       : null;
   const startsOnGround = Boolean(
-    first.onGround === true ||
-    (firstAltFeet !== null && firstAltFeet <= TAKEOFF_GROUND_ALT_FEET),
+    !directOriginArcToIcon &&
+    (first.onGround === true ||
+      (firstAltFeet !== null && firstAltFeet <= TAKEOFF_GROUND_ALT_FEET)),
   );
 
   let originLabel = `${prefix}TAKEOFF`;
@@ -567,29 +1080,6 @@ export function classifyAircraftOrigin(
   let originArc = null;
   if (!startsOnGround) {
     if (
-      serverOriginStatus?.originArc &&
-      Number.isFinite(serverOriginStatus.originArc.fromLat) &&
-      Number.isFinite(serverOriginStatus.originArc.fromLon)
-    ) {
-      const sArc = serverOriginStatus.originArc;
-      const distKm =
-        haversineMeters(sArc.fromLat, sArc.fromLon, first.lat, first.lon) /
-        1000;
-      if (distKm > ORIGIN_ARC_MIN_DISTANCE_KM) {
-        originArc = {
-          fromCode: sArc.fromCode || '',
-          fromName: sArc.fromName || '',
-          fromLat: sArc.fromLat,
-          fromLon: sArc.fromLon,
-          toLat: first.lat,
-          toLon: first.lon,
-          toAltMeters: first.altMeters ?? 0,
-          distanceKm: Math.round(distKm * 10) / 10,
-          label: sArc.label || `${sArc.fromCode || 'ORIG'} DEP`, // i18n-ignore: aviation departure code
-          color: arcColor,
-        };
-      }
-    } else if (
       originAirport &&
       Number.isFinite(originAirport.lat) &&
       Number.isFinite(originAirport.lon)
@@ -618,6 +1108,31 @@ export function classifyAircraftOrigin(
           distanceKm: Math.round(distKm * 10) / 10,
           label: `${depCode} DEP`, // i18n-ignore: aviation departure code
           color: arcColor,
+          directToIcon: Boolean(directOriginArcToIcon),
+        };
+      }
+    } else if (
+      serverOriginStatus?.originArc &&
+      Number.isFinite(serverOriginStatus.originArc.fromLat) &&
+      Number.isFinite(serverOriginStatus.originArc.fromLon)
+    ) {
+      const sArc = serverOriginStatus.originArc;
+      const distKm =
+        haversineMeters(sArc.fromLat, sArc.fromLon, first.lat, first.lon) /
+        1000;
+      if (distKm > ORIGIN_ARC_MIN_DISTANCE_KM) {
+        originArc = {
+          fromCode: sArc.fromCode || '',
+          fromName: sArc.fromName || '',
+          fromLat: sArc.fromLat,
+          fromLon: sArc.fromLon,
+          toLat: first.lat,
+          toLon: first.lon,
+          toAltMeters: first.altMeters ?? 0,
+          distanceKm: Math.round(distKm * 10) / 10,
+          label: sArc.label || `${sArc.fromCode || 'ORIG'} DEP`, // i18n-ignore: aviation departure code
+          color: arcColor,
+          directToIcon: Boolean(directOriginArcToIcon),
         };
       }
     }
@@ -633,26 +1148,33 @@ export function classifyAircraftOrigin(
 }
 
 /**
- * Geometry-based Anchorage, Swell-Drift, Stale Prior-Voyage & AMSA ATON filter:
- *  - Detects AMSA ATON contacts -> `NAVIGATION AID (ATON)` card badge, wake suppressed.
- *  - Classifies `ANCHORED` on `speed < 0.5 kt` OR trailing fixes over `>= 30 min`
- *    within `1,800 m` with `speed <= 1.8 kt` / `navStatus in [1, 5]` / `FOR ORDER`
- *    (`speed <= 2.2 kt`).
- *  - Strips trailing `< 2.5 kt` swing hooks inside `1,800 m` and trims
- *    pre-anchorage wakes older than `6 hours`.
+ * Stage 3.0.5 — Strict `>= 5.0 km / >= 4.0 kt` Transit Gate on `ANCHORED`
+ * Vessels & AMSA ATON Beacons (`CLEAROCEAN MARAUDER` fix):
+ *  - Detects AMSA ATON contacts -> `NAVIGATION AID (ATON)` card badge, `points: []`,
+ *    `hideStartDot: true`.
+ *  - Classifies `ANCHORED` when `speed <= 1.8 kt`, `navStatus in [1, 5]`, or
+ *    `FOR ORDER`/`ORDERS`/`ANCHOR` destination with `speed <= 2.2 kt`.
+ *  - Requires `>= 4` consecutive fixes with `speed >= 4.0 kt` covering `>= 5.0 km`
+ *    net displacement away from the current hull within the past `6 hours`.
+ *  - Without a verified recent transit, clears wake polyline to `[]` and hides
+ *    the start dot completely (`hideStartDot: true`).
+ *  - When a genuine recent transit exists, truncates cleanly where speed dropped
+ *    `< 3.0 kt` entering the `2,000 m` anchorage zone and connects one straight
+ *    segment directly to the hull (zero post-arrival chain squiggles).
  */
 export function filterClientVesselAnchorJitter(
   points = [],
   speedKt = null,
   {
     jitterRadiusM = ANCHOR_JITTER_RADIUS_M,
-    swingRadiusM = ANCHOR_SWING_RADIUS_M,
-    lowSpeedKt = ANCHOR_LOW_SPEED_KT,
-    minDisplacementM = ANCHOR_MIN_DISPLACEMENT_M,
+    swingRadiusM = ANCHOR_APPROACH_ZONE_RADIUS_M,
+    minDisplacementM = ANCHOR_TRANSIT_MIN_DISPLACEMENT_M,
+    transitMinFixes = ANCHOR_TRANSIT_MIN_FIXES,
+    transitMinSpeedKt = ANCHOR_TRANSIT_MIN_SPEED_KT,
+    approachDropSpeedKt = ANCHOR_APPROACH_DROP_SPEED_KT,
     anchorSpeedKt = ANCHOR_SPEED_THRESHOLD_KT,
     swellSpeedKt = ANCHOR_SWELL_SPEED_KT,
     orderSpeedKt = ANCHOR_ORDER_SPEED_KT,
-    minDwellSec = ANCHOR_MIN_DWELL_SEC,
     preHistoryMaxSec = ANCHOR_PRE_HISTORY_MAX_SEC,
     isStationaryBeacon = false,
     mmsi = '',
@@ -688,12 +1210,15 @@ export function filterClientVesselAnchorJitter(
   if (aton.isAton) {
     const anchorRef = sorted.length > 0 ? sorted[sorted.length - 1] : null;
     return {
-      points: anchorRef ? [anchorRef] : [],
+      points: [],
       isAton: true,
       isAnchored: true,
       totalDisplacementMeters: 0,
       suppressWakeSpike: true,
       hasExternalApproach: false,
+      hasVerifiedRecentTransit: false,
+      hideStartDot: true,
+      anchorPosition: anchorRef,
       statusBadge: 'NAVIGATION AID (ATON)',
       cardStatusBadge: 'NAVIGATION AID (ATON)',
       suppressAnchoredBillboard: true,
@@ -704,41 +1229,11 @@ export function filterClientVesselAnchorJitter(
   const isNavAnchored = navStatusNum === 1 || navStatusNum === 5;
   const isOrderDest = ANCHOR_DEST_RE.test(String(destination || ''));
 
-  let dwellSpanSec = 0;
-  let anchorClusterStartIdx = sorted.length > 0 ? sorted.length - 1 : 0;
-  if (sorted.length > 0) {
-    const ref = sorted[sorted.length - 1];
-    for (let i = sorted.length - 1; i >= 0; i -= 1) {
-      const pt = sorted[i];
-      const d = haversineMeters(pt.lat, pt.lon, ref.lat, ref.lon);
-      const ptLow =
-        pt.speed === undefined ||
-        pt.speed === null ||
-        Number(pt.speed) < lowSpeedKt;
-      if (d <= swingRadiusM && ptLow) {
-        anchorClusterStartIdx = i;
-      } else {
-        break;
-      }
-    }
-    dwellSpanSec = Math.max(
-      0,
-      (ref.t || 0) - (sorted[anchorClusterStartIdx]?.t || 0),
-    );
-  }
-
-  const speedQualifiesAnchor =
-    (latestSpeed !== null && latestSpeed <= swellSpeedKt) ||
-    isNavAnchored ||
-    (isOrderDest && (latestSpeed === null || latestSpeed <= orderSpeedKt));
-
   const isAnchored =
     Boolean(isStationaryBeacon) ||
-    (latestSpeed !== null && latestSpeed < anchorSpeedKt) ||
-    (speedQualifiesAnchor && dwellSpanSec >= minDwellSec) ||
-    (sorted.length <= 1 &&
-      (isNavAnchored ||
-        (isOrderDest && latestSpeed !== null && latestSpeed <= orderSpeedKt)));
+    isNavAnchored ||
+    (latestSpeed !== null && latestSpeed <= swellSpeedKt) ||
+    (isOrderDest && (latestSpeed === null || latestSpeed <= orderSpeedKt));
 
   const badgeLabel = isAnchored
     ? isStationaryBeacon
@@ -754,119 +1249,208 @@ export function filterClientVesselAnchorJitter(
       totalDisplacementMeters: 0,
       suppressWakeSpike: isAnchored,
       hasExternalApproach: false,
+      hasVerifiedRecentTransit: false,
+      hideStartDot: isAnchored,
+      anchorPosition: null,
       statusBadge: badgeLabel,
       cardStatusBadge: badgeLabel,
       suppressAnchoredBillboard: isAnchored,
     };
   }
   const anchorRef = sorted[sorted.length - 1];
-  const anchorSetTime = sorted[anchorClusterStartIdx]?.t ?? anchorRef.t ?? 0;
 
-  const microFiltered = [];
-  for (let i = 0; i < sorted.length; i += 1) {
-    const pt = sorted[i];
-    if (microFiltered.length === 0) {
+  if (!isAnchored) {
+    const microFiltered = [];
+    for (let i = 0; i < sorted.length; i += 1) {
+      const pt = sorted[i];
+      if (microFiltered.length === 0) {
+        microFiltered.push(pt);
+        continue;
+      }
+      const prev = microFiltered[microFiltered.length - 1];
+      const stepM = haversineMeters(prev.lat, prev.lon, pt.lat, pt.lon);
+      const ptStationary =
+        pt.speed !== undefined && pt.speed !== null && pt.speed < anchorSpeedKt;
+      if (ptStationary && stepM < jitterRadiusM) continue;
       microFiltered.push(pt);
-      continue;
     }
-    const prev = microFiltered[microFiltered.length - 1];
-    const stepM = haversineMeters(prev.lat, prev.lon, pt.lat, pt.lon);
-    const ptStationary =
-      (pt.speed !== undefined &&
-        pt.speed !== null &&
-        pt.speed < anchorSpeedKt) ||
-      (isAnchored && (pt.speed === undefined || pt.speed === null));
-    if (ptStationary && stepM < jitterRadiusM) continue;
-    microFiltered.push(pt);
-  }
-  let filtered = microFiltered;
-  if (isAnchored && microFiltered.length > 1) {
-    let lastApproachIdx = microFiltered.length - 1;
-    for (let i = microFiltered.length - 1; i >= 0; i -= 1) {
-      const pt = microFiltered[i];
-      const distToAnchorM = haversineMeters(
-        pt.lat,
-        pt.lon,
+    let maxDispM = 0;
+    for (let i = 0; i < microFiltered.length; i += 1) {
+      const d = haversineMeters(
+        microFiltered[i].lat,
+        microFiltered[i].lon,
         anchorRef.lat,
         anchorRef.lon,
       );
-      const ptLowSpeed =
-        pt.speed === undefined ||
-        pt.speed === null ||
-        Number(pt.speed) < lowSpeedKt;
-      if (distToAnchorM <= swingRadiusM && ptLowSpeed) {
-        lastApproachIdx = i - 1;
-      } else {
-        break;
-      }
+      if (d > maxDispM) maxDispM = d;
     }
-    if (lastApproachIdx < 0) {
-      filtered = [anchorRef];
-    } else {
-      const rawApproach = microFiltered.slice(0, lastApproachIdx + 1);
-      const effNowSec = finiteNum(nowSec);
-      const anchorFixStaleOvernight =
-        effNowSec !== null &&
-        Number.isFinite(anchorRef.t) &&
-        effNowSec - anchorRef.t > preHistoryMaxSec;
-      const anchorSatOvernight =
-        Number.isFinite(anchorRef.t) &&
-        Number.isFinite(anchorSetTime) &&
-        anchorRef.t - anchorSetTime > preHistoryMaxSec;
-
-      const approach = [];
-      if (!anchorFixStaleOvernight && !anchorSatOvernight) {
-        for (let i = 0; i < rawApproach.length; i += 1) {
-          const pt = rawApproach[i];
-          if (
-            anchorSetTime - (pt.t || 0) > preHistoryMaxSec ||
-            (anchorRef.t || 0) - (pt.t || 0) > preHistoryMaxSec
-          ) {
-            continue;
-          }
-          approach.push(pt);
-        }
-      }
-      if (approach.length === 0) {
-        filtered = [anchorRef];
-      } else {
-        const tail = approach[approach.length - 1];
-        if (
-          !tail ||
-          tail.lat !== anchorRef.lat ||
-          tail.lon !== anchorRef.lon ||
-          tail.t !== anchorRef.t
-        ) {
-          approach.push(anchorRef);
-        }
-        filtered = approach;
-      }
-    }
+    return {
+      points: microFiltered,
+      isAton: false,
+      isAnchored: false,
+      totalDisplacementMeters: Math.round(maxDispM),
+      suppressWakeSpike: false,
+      hasExternalApproach: false,
+      hasVerifiedRecentTransit: false,
+      hideStartDot: false,
+      anchorPosition: anchorRef,
+      statusBadge: null,
+      cardStatusBadge: null,
+      suppressAnchoredBillboard: false,
+    };
   }
-  let maxDispM = 0;
-  for (let i = 0; i < filtered.length; i += 1) {
+
+  let rawMaxDispM = 0;
+  for (let i = 0; i < sorted.length; i += 1) {
     const d = haversineMeters(
-      filtered[i].lat,
-      filtered[i].lon,
+      sorted[i].lat,
+      sorted[i].lon,
       anchorRef.lat,
       anchorRef.lon,
     );
-    if (d > maxDispM) maxDispM = d;
+    if (d > rawMaxDispM) rawMaxDispM = d;
   }
-  const totalDisplacementMeters = Math.round(maxDispM);
-  const hasExternalApproach =
-    filtered.length >= 2 && totalDisplacementMeters >= minDisplacementM;
-  const suppressWakeSpike = isAnchored && !hasExternalApproach;
+
+  const effNowSec =
+    finiteNum(nowSec) !== null
+      ? Math.max(finiteNum(nowSec), anchorRef.t || 0)
+      : anchorRef.t || Math.floor(Date.now() / 1000);
+  const cutoffSec = effNowSec - preHistoryMaxSec;
+
+  const recentFixes = [];
+  for (let i = 0; i < sorted.length; i += 1) {
+    const pt = sorted[i];
+    if (Number.isFinite(pt.t) && pt.t >= cutoffSec) {
+      recentFixes.push(pt);
+    }
+  }
+
+  const fixSpeeds = new Array(recentFixes.length);
+  for (let i = 0; i < recentFixes.length; i += 1) {
+    const pt = recentFixes[i];
+    const explicitSpd = finiteNum(pt.speed);
+    if (explicitSpd !== null && explicitSpd >= 0) {
+      fixSpeeds[i] = explicitSpd;
+      continue;
+    }
+    if (i > 0) {
+      const prev = recentFixes[i - 1];
+      const dt = (pt.t || 0) - (prev.t || 0);
+      if (dt > 0 && dt <= 3_600) {
+        const distM = haversineMeters(prev.lat, prev.lon, pt.lat, pt.lon);
+        fixSpeeds[i] = (distM / dt) * 1.943844;
+        continue;
+      }
+    }
+    fixSpeeds[i] = 0;
+  }
+
+  let bestRunStart = -1;
+  let bestRunEnd = -1;
+  let runStart = -1;
+  let runMaxHullDist = 0;
+
+  const flushRun = (startIdx, endIdx, maxHullDist) => {
+    const len = endIdx - startIdx + 1;
+    if (len >= transitMinFixes && maxHullDist >= minDisplacementM) {
+      bestRunStart = startIdx;
+      bestRunEnd = endIdx;
+    }
+  };
+
+  for (let i = 0; i < recentFixes.length; i += 1) {
+    if (fixSpeeds[i] >= transitMinSpeedKt) {
+      if (runStart === -1) {
+        runStart = i;
+        runMaxHullDist = 0;
+      }
+      const dHull = haversineMeters(
+        recentFixes[i].lat,
+        recentFixes[i].lon,
+        anchorRef.lat,
+        anchorRef.lon,
+      );
+      if (dHull > runMaxHullDist) runMaxHullDist = dHull;
+    } else if (runStart !== -1) {
+      flushRun(runStart, i - 1, runMaxHullDist);
+      runStart = -1;
+      runMaxHullDist = 0;
+    }
+  }
+  if (runStart !== -1) {
+    flushRun(runStart, recentFixes.length - 1, runMaxHullDist);
+  }
+
+  if (bestRunStart === -1) {
+    return {
+      points: [],
+      isAton: false,
+      isAnchored: true,
+      totalDisplacementMeters: Math.round(rawMaxDispM),
+      suppressWakeSpike: true,
+      hasExternalApproach: false,
+      hasVerifiedRecentTransit: false,
+      hideStartDot: true,
+      anchorPosition: anchorRef,
+      statusBadge: badgeLabel,
+      cardStatusBadge: badgeLabel,
+      suppressAnchoredBillboard: true,
+    };
+  }
+
+  let approachEndIdx = bestRunEnd;
+  for (let i = bestRunEnd + 1; i < recentFixes.length - 1; i += 1) {
+    const pt = recentFixes[i];
+    const distToHullM = haversineMeters(
+      pt.lat,
+      pt.lon,
+      anchorRef.lat,
+      anchorRef.lon,
+    );
+    if (distToHullM <= swingRadiusM && fixSpeeds[i] < approachDropSpeedKt) {
+      break;
+    }
+    if (fixSpeeds[i] < approachDropSpeedKt) {
+      break;
+    }
+    approachEndIdx = i;
+  }
+
+  const approach = recentFixes.slice(bestRunStart, approachEndIdx + 1);
+  const tail = approach[approach.length - 1];
+  if (
+    !tail ||
+    tail.lat !== anchorRef.lat ||
+    tail.lon !== anchorRef.lon ||
+    tail.t !== anchorRef.t
+  ) {
+    approach.push(anchorRef);
+  }
+
+  let maxApproachDispM = 0;
+  for (let i = 0; i < approach.length; i += 1) {
+    const d = haversineMeters(
+      approach[i].lat,
+      approach[i].lon,
+      anchorRef.lat,
+      anchorRef.lon,
+    );
+    if (d > maxApproachDispM) maxApproachDispM = d;
+  }
+
   return {
-    points: suppressWakeSpike ? [anchorRef] : filtered,
+    points: approach,
     isAton: false,
-    isAnchored,
-    totalDisplacementMeters,
-    suppressWakeSpike,
-    hasExternalApproach,
+    isAnchored: true,
+    totalDisplacementMeters: Math.round(maxApproachDispM),
+    suppressWakeSpike: false,
+    hasExternalApproach: true,
+    hasVerifiedRecentTransit: true,
+    hideStartDot: false,
+    anchorPosition: anchorRef,
     statusBadge: badgeLabel,
     cardStatusBadge: badgeLabel,
-    suppressAnchoredBillboard: isAnchored,
+    suppressAnchoredBillboard: true,
   };
 }
 
@@ -1073,8 +1657,13 @@ export function installCraftTrails(
       declutterStationaryVesselLabels;
   }
 
+  const passiveTap = createPassiveClientBreadcrumbTap();
   const liveSessionPoints = new Map();
   const activeControllers = {
+    aircraft: null,
+    vessel: null,
+  };
+  const activeSyncState = {
     aircraft: null,
     vessel: null,
   };
@@ -1120,11 +1709,17 @@ export function installCraftTrails(
   const getLivePoints = (kind, id) => {
     const key = `${kind}:${String(id || '').toLowerCase()}`;
     const list = liveSessionPoints.get(key);
-    return Array.isArray(list) ? [...list] : [];
+    const passivePts = passiveTap.getPoints(kind, id);
+    if (!Array.isArray(list) || list.length === 0) return passivePts;
+    if (passivePts.length === 0) return [...list];
+    return [...passivePts, ...list];
   };
 
   const clientRouteCache = new Map();
-  let clientTraceBreakerUntil = 0;
+  // Stage 3.0.5: One-time session capability flag — trips off permanently for
+  // the session on the first CORS/network/403/429 failure to keep console & sockets clean.
+  let browserGlobeAdsbLolTraceCapable = true;
+  targetWindow.__OLIV_BROWSER_TRACE_CAPABLE__ = true;
 
   const parseTar1090BrowserTrace = (payload) => {
     if (!payload || !Array.isArray(payload.trace))
@@ -1169,15 +1764,14 @@ export function installCraftTrails(
   };
 
   /**
-   * Browser-side residential/5G CORS trace fetch for newly panned overseas
-   * flights (`QTR826`), with `1,500 ms` timeout + `15m` session circuit-breaker
-   * and completely silent fallback if CORS/WAF blocks.
+   * Browser-side residential/5G CORS trace check gated behind a one-time
+   * session capability flag that trips off permanently on the first CORS or
+   * network failure (keeping browser console and sockets clean).
    */
   const fetchClientBrowserTrace = async (icao24, signal) => {
-    if (!icao24 || Date.now() < clientTraceBreakerUntil) {
-      return { callsign: '', points: [] };
+    if (!icao24 || !browserGlobeAdsbLolTraceCapable) {
+      return { callsign: '', points: [], disabledForSession: true };
     }
-    // Skip unsolicited external CORS fetch when running offline/file without injected fetch
     if (!fetchImpl && targetWindow.location?.protocol === 'file:') {
       return { callsign: '', points: [] };
     }
@@ -1186,7 +1780,6 @@ export function installCraftTrails(
       `https://globe.adsb.lol/data/traces/${encodeURIComponent(last2)}/${encodeURIComponent(icao24)}.json`,
       `https://globe.adsb.lol/data/traces/${encodeURIComponent(last2)}/trace_recent_${encodeURIComponent(icao24)}.json`,
     ];
-    let hitBlock = false;
     for (let i = 0; i < urls.length; i += 1) {
       try {
         const timeoutSignal =
@@ -1204,7 +1797,11 @@ export function installCraftTrails(
           ...(combinedSignal ? { signal: combinedSignal } : {}),
         });
         if (!resp || !resp.ok) {
-          if (resp?.status === 403 || resp?.status === 429) hitBlock = true;
+          if (!resp || resp.status === 403 || resp.status === 429) {
+            browserGlobeAdsbLolTraceCapable = false;
+            targetWindow.__OLIV_BROWSER_TRACE_CAPABLE__ = false;
+            return { callsign: '', points: [], disabledForSession: true };
+          }
           continue;
         }
         const data = await resp.json().catch(() => null);
@@ -1214,12 +1811,11 @@ export function installCraftTrails(
         if (err?.name === 'AbortError' && signal?.aborted) {
           return { callsign: '', points: [] };
         }
-        hitBlock = true;
-        break;
+        // First CORS / network / timeout error permanently disables browser CORS trace probes for this session
+        browserGlobeAdsbLolTraceCapable = false;
+        targetWindow.__OLIV_BROWSER_TRACE_CAPABLE__ = false;
+        return { callsign: '', points: [], disabledForSession: true };
       }
-    }
-    if (hitBlock) {
-      clientTraceBreakerUntil = Date.now() + CLIENT_TRACE_COOLDOWN_MS;
     }
     return { callsign: '', points: [] };
   };
@@ -1304,8 +1900,10 @@ export function installCraftTrails(
     source,
     originLabel,
     originArc = null,
+    directOriginArcToIcon = false,
     originPixelOffset = null,
     anchoredOnly = false,
+    hideStartDot = false,
     isAton = false,
     statusBadge = '',
     cardStatusBadge = '',
@@ -1323,6 +1921,7 @@ export function installCraftTrails(
     altitudeOffsetM = 0,
     meshAltitudeM = null,
     finalPosition = null,
+    iconLockMeta = null,
     landCrossingsSuppressed = 0,
     estimatedChannelCount = 0,
   }) => {
@@ -1337,8 +1936,10 @@ export function installCraftTrails(
         source,
         originLabel,
         originArc,
+        directOriginArcToIcon,
         originPixelOffset,
         anchoredOnly,
+        hideStartDot,
         isAton,
         statusBadge,
         anchorPosition,
@@ -1361,6 +1962,27 @@ export function installCraftTrails(
       } else if (targetWindow.__OLIV_SELECTED_FLIGHT_ROUTE__?.icao24 === id) {
         delete targetWindow.__OLIV_SELECTED_FLIGHT_ROUTE__;
       }
+      const headPos =
+        finalPosition || (points.length > 0 ? points[points.length - 1] : null);
+      activeSyncState.aircraft = headPos
+        ? {
+            id,
+            callsign,
+            color,
+            source,
+            originLabel,
+            originArc: originArc ? { ...originArc } : null,
+            directOriginArcToIcon: Boolean(directOriginArcToIcon),
+            originPromoteAnchor: directOriginArcToIcon ? { ...headPos } : null,
+            lastSyncedHead: { ...headPos },
+            routeLabel,
+            inboundOnly: Boolean(inboundOnly),
+            rejectedAll: Boolean(rejectedAll),
+            altitudeOffsetM,
+            meshAltitudeM,
+            omitTrackStartBanner: Boolean(omitTrackStartBanner),
+          }
+        : null;
     } else if (kind === 'vessel') {
       if (cardStatusBadge || stalePill || isAton) {
         targetWindow.__OLIV_SELECTED_VESSEL_STATUS__ = {
@@ -1369,12 +1991,24 @@ export function installCraftTrails(
           isAton: Boolean(isAton),
           isAnchored: Boolean(anchoredOnly || cardStatusBadge === 'ANCHORED'),
           anchoredOnly: Boolean(anchoredOnly),
+          hideStartDot: Boolean(hideStartDot),
           stalePill: stalePill || '',
           posEpochSec,
         };
       } else if (targetWindow.__OLIV_SELECTED_VESSEL_STATUS__?.mmsi === id) {
         delete targetWindow.__OLIV_SELECTED_VESSEL_STATUS__;
       }
+      const headPos =
+        !anchoredOnly && !isAton && points.length >= 2
+          ? points[points.length - 1]
+          : null;
+      activeSyncState.vessel = headPos
+        ? {
+            id,
+            anchoredOnly: false,
+            lastSyncedHead: { ...headPos },
+          }
+        : null;
     }
     state[kind] = {
       kind,
@@ -1384,12 +2018,15 @@ export function installCraftTrails(
       source: source || 'unknown',
       originLabel: originLabel || '',
       hasOriginArc: Boolean(originArc),
+      directOriginArcToIcon: Boolean(directOriginArcToIcon),
       originArc: originArc ? { ...originArc } : null,
       originStatus: originStatus ? { ...originStatus } : null,
+      iconLockMeta: iconLockMeta ? { ...iconLockMeta } : null,
       routeLabel: routeLabel || '',
       inboundOnly: Boolean(inboundOnly),
       rejectedAll: Boolean(rejectedAll),
       anchoredOnly: Boolean(anchoredOnly),
+      hideStartDot: Boolean(hideStartDot),
       isAton: Boolean(isAton),
       statusBadge: statusBadge || '',
       cardStatusBadge: cardStatusBadge || '',
@@ -1406,6 +2043,174 @@ export function installCraftTrails(
     };
     return state[kind];
   };
+
+  /**
+   * Poll-cadence (`>= 3s`, NEVER per-frame) Live Position Sync:
+   * When the currently selected entity's rendered icon position advances
+   * `>= 50 m`, update the final `P_icon` trail vertex cleanly in place via
+   * `bridge.updateCraftTrailHeadPosition(...)` (or promote from 1-point
+   * direct origin arc once the aircraft advances `>= 100 m`).
+   */
+  const syncSelectedHeadFromSnapshot = (kind) => {
+    if (disposed) return false;
+    const sync = activeSyncState[kind];
+    if (!sync || !sync.id || !sync.lastSyncedHead) return false;
+    const bridge = getRenderBridge();
+    if (!bridge) return false;
+
+    if (kind === 'aircraft') {
+      const live = targetWindow.__OLIV_GET_SELECTED_AIRCRAFT_STATE__?.();
+      if (!live || String(live.icao24 || '').toLowerCase() !== sync.id) {
+        return false;
+      }
+      const nextLat = finiteNum(live.lat);
+      const nextLon = finiteNum(live.lon);
+      if (nextLat === null || nextLon === null) return false;
+      const nextAltM =
+        finiteNum(live.renderAltitudeM ?? live.baroAltitudeM) ??
+        sync.lastSyncedHead.altMeters ??
+        0;
+      const stepM = haversineMeters(
+        sync.lastSyncedHead.lat,
+        sync.lastSyncedHead.lon,
+        nextLat,
+        nextLon,
+      );
+      if (stepM < LIVE_HEAD_SYNC_MIN_STEP_M) return false;
+
+      const nextHead = {
+        t: finiteNum(live.tIconSec) ?? Math.floor(Date.now() / 1000),
+        lat: nextLat,
+        lon: nextLon,
+        altMeters: Math.max(0, Math.round(nextAltM)),
+        source: 'rendered_icon_lock',
+      };
+      if (
+        sync.directOriginArcToIcon &&
+        sync.originPromoteAnchor &&
+        haversineMeters(
+          sync.originPromoteAnchor.lat,
+          sync.originPromoteAnchor.lon,
+          nextLat,
+          nextLon,
+        ) >= ORIGIN_ARC_ADVANCE_PROMOTE_M
+      ) {
+        // Aircraft advanced >= 100 m since selection: promote cleanly to solid trail + origin arc to P_0
+        const anchorPt = sync.originPromoteAnchor;
+        const promotedArc = sync.originArc
+          ? {
+              ...sync.originArc,
+              toLat: anchorPt.lat,
+              toLon: anchorPt.lon,
+              toAltMeters: anchorPt.altMeters ?? 0,
+              directToIcon: false,
+            }
+          : null;
+        renderBackfill({
+          kind: 'aircraft',
+          id: sync.id,
+          callsign: sync.callsign,
+          points: [anchorPt, nextHead],
+          color: sync.color,
+          source: sync.source,
+          originLabel: sync.originLabel,
+          originArc: promotedArc,
+          directOriginArcToIcon: false,
+          originPixelOffset: { x: 22, y: -26 },
+          routeLabel: sync.routeLabel,
+          inboundOnly: sync.inboundOnly,
+          rejectedAll: sync.rejectedAll,
+          altitudeOffsetM: 0,
+          meshAltitudeM: nextHead.altMeters,
+          finalPosition: nextHead,
+          omitTrackStartBanner: sync.omitTrackStartBanner,
+        });
+        return true;
+      }
+      if (typeof bridge.updateCraftTrailHeadPosition === 'function') {
+        const updated = bridge.updateCraftTrailHeadPosition(
+          'aircraft',
+          sync.id,
+          nextHead,
+        );
+        if (updated) {
+          sync.lastSyncedHead.lat = nextHead.lat;
+          sync.lastSyncedHead.lon = nextHead.lon;
+          sync.lastSyncedHead.altMeters = nextHead.altMeters;
+          sync.lastSyncedHead.t = nextHead.t;
+          return true;
+        }
+      }
+      return false;
+    }
+
+    if (kind === 'vessel' && !sync.anchoredOnly) {
+      const live = targetWindow.__OLIV_GET_SELECTED_VESSEL_STATE__?.();
+      if (!live || String(live.mmsi || '').replace(/\D/g, '') !== sync.id) {
+        return false;
+      }
+      const nextLat = finiteNum(live.lat);
+      const nextLon = finiteNum(live.lon);
+      if (nextLat === null || nextLon === null) return false;
+      const stepM = haversineMeters(
+        sync.lastSyncedHead.lat,
+        sync.lastSyncedHead.lon,
+        nextLat,
+        nextLon,
+      );
+      if (stepM < LIVE_HEAD_SYNC_MIN_STEP_M) return false;
+      const nextHead = {
+        t:
+          finiteNum(live.tIconSec ?? live.lastPositionEpoch) ??
+          Math.floor(Date.now() / 1000),
+        lat: nextLat,
+        lon: nextLon,
+        altMeters: 0,
+        source: 'rendered_icon_lock',
+      };
+      if (typeof bridge.updateCraftTrailHeadPosition === 'function') {
+        const updated = bridge.updateCraftTrailHeadPosition(
+          'vessel',
+          sync.id,
+          nextHead,
+        );
+        if (updated) {
+          sync.lastSyncedHead.lat = nextHead.lat;
+          sync.lastSyncedHead.lon = nextHead.lon;
+          sync.lastSyncedHead.t = nextHead.t;
+          return true;
+        }
+      }
+    }
+    return false;
+  };
+
+  // Expose poll-cadence passive snapshot tap hooks (NEVER called per-frame)
+  const tapFlightSnapshot = (records, meta = {}) => {
+    const res = passiveTap.tapSnapshot('aircraft', records, {
+      force: Boolean(meta?.force),
+    });
+    if (!res.throttled) {
+      syncSelectedHeadFromSnapshot('aircraft');
+    }
+    return res;
+  };
+  const tapVesselSnapshot = (records, meta = {}) => {
+    const res = passiveTap.tapSnapshot('vessel', records, {
+      force: Boolean(meta?.force),
+      getVisual: meta?.getVisual || null,
+    });
+    if (!res.throttled) {
+      syncSelectedHeadFromSnapshot('vessel');
+    }
+    return res;
+  };
+  targetWindow.__OLIV_TAP_FLIGHT_SNAPSHOT__ = tapFlightSnapshot;
+  targetWindow.__OLIV_TAP_VESSEL_SNAPSHOT__ = tapVesselSnapshot;
+  if (globalThis !== targetWindow) {
+    globalThis.__OLIV_TAP_FLIGHT_SNAPSHOT__ = tapFlightSnapshot;
+    globalThis.__OLIV_TAP_VESSEL_SNAPSHOT__ = tapVesselSnapshot;
+  }
 
   const fetchAndRender = async ({
     kind,
@@ -1443,11 +2248,9 @@ export function installCraftTrails(
     activeControllers[kind] = ac;
     state.fetchCount += 1;
 
-    // For aircraft, start browser-side CORS trace fetch concurrently so newly
-    // panned overseas flights (`QTR826`) resolve fast from residential/5G IP
-    // without adding latency when server already has dense AU breadcrumbs.
+    // Gated by one-time session capability flag (`browserGlobeAdsbLolTraceCapable`)
     const browserTracePromise =
-      kind === 'aircraft'
+      kind === 'aircraft' && browserGlobeAdsbLolTraceCapable
         ? fetchClientBrowserTrace(id, ac?.signal).catch(() => ({
             callsign: '',
             points: [],
@@ -1535,7 +2338,7 @@ export function installCraftTrails(
       }
     } catch (err) {
       if (err?.name === 'AbortError') return null;
-      /* fall back cleanly to client live points */
+      /* fall back cleanly to client passive + live points */
     } finally {
       if (activeControllers[kind] === ac) {
         activeControllers[kind] = null;
@@ -1544,7 +2347,7 @@ export function installCraftTrails(
 
     if (disposed) return null;
 
-    // If server had sparse points (< 4), await parallel browser CORS trace fetch
+    // If server had sparse points (< 4), await parallel browser CORS trace fetch (when capable)
     let browserTracePoints = [];
     if (browserTracePromise && serverPoints.length < 4) {
       const bTrace = await browserTracePromise;
@@ -1560,11 +2363,12 @@ export function installCraftTrails(
       }
     }
 
+    const passiveAndLive = getLivePoints(kind, id);
     const mergedRaw = mergeClientAndServerTrackPoints(
       browserTracePoints.length > 0
         ? [...serverPoints, ...browserTracePoints]
         : serverPoints,
-      getLivePoints(kind, id),
+      passiveAndLive,
     );
 
     if (kind === 'aircraft') {
@@ -1572,9 +2376,8 @@ export function installCraftTrails(
       const smoothed = smoothLowSpeedClientAircraftTrack(mergedRaw, {
         speedKt: effSpeedKt,
       });
-      const merged = smoothed.points;
 
-      // Live mesh altitude matching (eliminates vertical V-splits between trail & 3D aircraft mesh)
+      // Stage 3.0.5: Anchor deterministically to the actual live rendered 3D icon P_icon
       const latestMesh =
         targetWindow.__OLIV_GET_SELECTED_AIRCRAFT_STATE__?.() ||
         meshState ||
@@ -1585,29 +2388,65 @@ export function installCraftTrails(
       const renderAltM =
         meshMatches && Number.isFinite(Number(latestMesh.renderAltitudeM))
           ? Number(latestMesh.renderAltitudeM)
-          : null;
+          : finiteNum(livePoint?.altMeters);
       const baroAltM =
         meshMatches && Number.isFinite(Number(latestMesh.baroAltitudeM))
           ? Number(latestMesh.baroAltitudeM)
-          : merged.length > 0 &&
-              Number.isFinite(merged[merged.length - 1].altMeters)
-            ? merged[merged.length - 1].altMeters
+          : smoothed.points.length > 0 &&
+              Number.isFinite(
+                smoothed.points[smoothed.points.length - 1].altMeters,
+              )
+            ? smoothed.points[smoothed.points.length - 1].altMeters
             : null;
       const altitudeOffsetM =
         renderAltM !== null && baroAltM !== null
           ? Math.max(-800, Math.min(800, renderAltM - baroAltM))
           : 0;
-      const finalPosition =
+
+      const effHeading = finiteNum(
+        (meshMatches
+          ? (latestMesh.headingDeg ?? latestMesh.trackDeg ?? latestMesh.track)
+          : null) ??
+          liveTrackDeg ??
+          livePoint?.heading ??
+          smoothed.points[smoothed.points.length - 1]?.heading,
+      );
+      const iconState =
         meshMatches &&
         Number.isFinite(Number(latestMesh.lat)) &&
-        Number.isFinite(Number(latestMesh.lon)) &&
-        renderAltM !== null
+        Number.isFinite(Number(latestMesh.lon))
           ? {
               lat: Number(latestMesh.lat),
               lon: Number(latestMesh.lon),
-              altMeters: renderAltM,
+              renderAltitudeM:
+                renderAltM !== null ? renderAltM : (baroAltM ?? 0),
+              tIconSec: finiteNum(latestMesh.tIconSec) ?? 0,
+              headingDeg: effHeading,
+              onGround: latestMesh.onGround === true,
             }
-          : null;
+          : livePoint &&
+              Number.isFinite(Number(livePoint.lat)) &&
+              Number.isFinite(Number(livePoint.lon))
+            ? {
+                lat: Number(livePoint.lat),
+                lon: Number(livePoint.lon),
+                renderAltitudeM: finiteNum(livePoint.altMeters) ?? 0,
+                tIconSec: finiteNum(livePoint.t) ?? 0,
+                headingDeg: effHeading,
+                onGround: livePoint.onGround === true,
+              }
+            : null;
+
+      // Apply Timestamp + Forward Nose-Plane Clip + Exact Tail Termination + 1-Point Direct Origin-Arc Continuity
+      const locked = lockTrailToRenderedIcon(smoothed.points, iconState);
+      const merged = locked.points;
+      const finalPosition = locked.iconPoint
+        ? {
+            lat: locked.iconPoint.lat,
+            lon: locked.iconPoint.lon,
+            altMeters: locked.iconPoint.altMeters,
+          }
+        : null;
 
       // Browser-side CORS route fallback — strictly gated through the 3-Invariant Kinematic Gate!
       if (!serverOriginAirport && !serverInboundOnly && resolvedCallsign) {
@@ -1616,16 +2455,11 @@ export function installCraftTrails(
           ac?.signal,
         );
         if (clientRoute) {
-          const effTrack = finiteNum(
-            liveTrackDeg ??
-              latestMesh?.track ??
-              merged[merged.length - 1]?.heading,
-          );
           const verdict = validateClientRouteKinematics(clientRoute, {
             p0: merged[0] || livePoint || null,
             pNow:
               finalPosition || merged[merged.length - 1] || livePoint || null,
-            liveTrackDeg: effTrack,
+            liveTrackDeg: effHeading,
             points: merged,
           });
           if (verdict.valid) {
@@ -1654,7 +2488,14 @@ export function installCraftTrails(
         originAirport: serverInboundOnly ? null : serverOriginAirport,
         serverOriginStatus: serverInboundOnly ? null : serverOriginStatus,
         arcColor: '#F59E0B',
+        directOriginArcToIcon: locked.directOriginArcToIcon,
+        iconPoint: locked.iconPoint,
       });
+      const directOriginArcActive = Boolean(
+        locked.directOriginArcToIcon &&
+        !serverInboundOnly &&
+        originMeta.originArc,
+      );
       const origCode = serverInboundOnly
         ? ''
         : serverOriginAirport?.code ||
@@ -1681,6 +2522,7 @@ export function installCraftTrails(
         source,
         originLabel: originMeta.originLabel,
         originArc: serverInboundOnly ? null : originMeta.originArc,
+        directOriginArcToIcon: directOriginArcActive,
         originPixelOffset: { x: 22, y: -26 },
         originStatus: originMeta,
         routeLabel,
@@ -1689,13 +2531,19 @@ export function installCraftTrails(
         altitudeOffsetM,
         meshAltitudeM: renderAltM,
         finalPosition,
-        // Never clutter the 3D globe with a bulky floating `<CALLSIGN> TRACK START · FLxxx` banner;
-        // render at most a subtle 6px dot when airborne without a takeoff fix.
+        iconLockMeta: {
+          priorCount: locked.priorCount,
+          strippedFutureCount: locked.strippedFutureCount,
+          strippedNoseOvershootCount: locked.strippedNoseOvershootCount,
+          strippedNearIconCount: locked.strippedNearIconCount,
+          directOriginArcToIcon: directOriginArcActive,
+          tailGapMeters: locked.tailGapMeters,
+        },
         omitTrackStartBanner: !originMeta.startsOnGround,
       });
     }
 
-    // Vessel AMSA ATON, 1.8 kt / 1,800 m / 6h anchorage filter, stale pill & fairway wake
+    // Vessel AMSA ATON & strict Stage 3.0.5 >= 5.0 km / >= 4.0 kt / 4-fix 6h anchored gate
     const nowSec = Math.floor(Date.now() / 1000);
     const isBeacon = isStationaryBeaconText(
       resolvedVesselName,
@@ -1734,12 +2582,11 @@ export function installCraftTrails(
     const shouldSuppressSpike =
       isAton ||
       jitter.suppressWakeSpike ||
-      (serverAnchoredSuppressed &&
-        jitter.totalDisplacementMeters < ANCHOR_MIN_DISPLACEMENT_M);
+      (serverAnchoredSuppressed && !jitter.hasVerifiedRecentTransit);
 
     if (shouldSuppressSpike) {
       const anchorPt =
-        jitter.points[jitter.points.length - 1] ||
+        jitter.anchorPosition ||
         livePoint ||
         mergedRaw[mergedRaw.length - 1] ||
         null;
@@ -1758,6 +2605,7 @@ export function installCraftTrails(
         source,
         originLabel: badge,
         anchoredOnly: true,
+        hideStartDot: true,
         isAton,
         statusBadge: badge,
         cardStatusBadge: badgeWord,
@@ -1767,11 +2615,40 @@ export function installCraftTrails(
         originPixelOffset: { x: 28, y: -26 },
         lookbackHours: serverLookbackHours,
         omitDepBanner: true,
-        // Render ANCHORED / NAVIGATION AID (ATON) directly inside the vessel info card header
-        // rather than floating a duplicate 3D billboard behind the hull.
         suppressAnchoredBillboard: true,
       });
     }
+
+    // Lock moving/verified-transit vessel wake flush to rendered hull P_icon
+    const liveVesselState =
+      targetWindow.__OLIV_GET_SELECTED_VESSEL_STATE__?.() || null;
+    const vesselIconState =
+      liveVesselState &&
+      String(liveVesselState.mmsi || '').replace(/\D/g, '') === id &&
+      Number.isFinite(Number(liveVesselState.lat)) &&
+      Number.isFinite(Number(liveVesselState.lon))
+        ? {
+            lat: Number(liveVesselState.lat),
+            lon: Number(liveVesselState.lon),
+            renderAltitudeM: 0,
+            tIconSec:
+              finiteNum(
+                liveVesselState.tIconSec ?? liveVesselState.lastPositionEpoch,
+              ) ?? 0,
+            headingDeg: finiteNum(
+              liveVesselState.headingDeg ?? liveVesselState.course,
+            ),
+          }
+        : null;
+    const vesselLocked = vesselIconState
+      ? lockTrailToRenderedIcon(jitter.points, vesselIconState)
+      : {
+          points: jitter.points,
+          priorCount: jitter.points.length,
+          iconPoint: null,
+        };
+    const finalVesselPoints =
+      vesselLocked.priorCount >= 1 ? vesselLocked.points : jitter.points;
 
     const depLabel = resolvedVesselName
       ? `${resolvedVesselName} DEP`
@@ -1785,13 +2662,14 @@ export function installCraftTrails(
     return renderBackfill({
       kind: 'vessel',
       id,
-      points: jitter.points,
+      points: finalVesselPoints,
       segments: serverSegments,
       color,
       source,
       originLabel: depLabel,
       originPixelOffset: { x: 22, y: -22 },
       isAton: false,
+      hideStartDot: false,
       statusBadge: jitter.statusBadge || '',
       cardStatusBadge: cardBadge,
       stalePill,
@@ -1834,13 +2712,23 @@ export function installCraftTrails(
       opts.lon ?? opts.livePoint?.lon ?? meshState?.lon,
     );
     const liveTrackDeg = finiteNum(
-      opts.track ?? opts.heading ?? opts.livePoint?.heading ?? meshState?.track,
+      opts.track ??
+        opts.heading ??
+        opts.livePoint?.heading ??
+        meshState?.headingDeg ??
+        meshState?.trackDeg ??
+        meshState?.track,
     );
     const liveAltFt = finiteNum(
       opts.altFt ??
         meshState?.altFt ??
-        (finiteNum(opts.livePoint?.altMeters) !== null
-          ? Math.round(finiteNum(opts.livePoint.altMeters) * FEET_PER_METER)
+        (finiteNum(opts.livePoint?.altMeters ?? meshState?.renderAltitudeM) !==
+        null
+          ? Math.round(
+              finiteNum(
+                opts.livePoint?.altMeters ?? meshState?.renderAltitudeM,
+              ) * FEET_PER_METER,
+            )
           : null),
     );
     const speedKt = finiteNum(
@@ -1901,8 +2789,14 @@ export function installCraftTrails(
       opts.destination || opts.dest || stateMatch?.destination || '',
     ).trim();
     const navStatus = finiteNum(opts.navStatus ?? stateMatch?.navStatus);
-    const aisMsgType = finiteNum(opts.aisMsgType ?? stateMatch?.aisMsgType);
-    const posEpochSec = finiteNum(opts.posEpochSec ?? stateMatch?.posEpochSec);
+    const aisMsgType = finiteNum(
+      opts.aisMsgType ?? stateMatch?.msgType ?? stateMatch?.aisMsgType,
+    );
+    const posEpochSec = finiteNum(
+      opts.posEpochSec ??
+        stateMatch?.lastPositionEpoch ??
+        stateMatch?.posEpochSec,
+    );
     const isVirtual = Boolean(opts.virtual ?? stateMatch?.virtual);
     const isBeacon =
       Boolean(opts.isStationaryBeacon) ||
@@ -1957,6 +2851,7 @@ export function installCraftTrails(
       if (k === 'aircraft') {
         activeAircraftId = null;
         delete targetWindow.__OLIV_SELECTED_FLIGHT_ROUTE__;
+        targetWindow.__OLIV_CLEAR_ORIGIN_PILL_RECT__?.();
         if (routeRecheckTimer !== null) {
           clearTimeout(routeRecheckTimer);
           routeRecheckTimer = null;
@@ -1970,6 +2865,7 @@ export function installCraftTrails(
         /* ignore abort errors */
       }
       activeControllers[k] = null;
+      activeSyncState[k] = null;
       state[k] = null;
       getRenderBridge()?.clearCraftBackfillTrail?.(k);
     }
@@ -2142,17 +3038,26 @@ export function installCraftTrails(
     selectAircraft,
     selectVessel,
     recordLivePoint,
+    tapFlightSnapshot,
+    tapVesselSnapshot,
+    syncSelectedHeadFromSnapshot,
+    getPassiveTapStats: () => passiveTap.getStats(),
+    getPassivePoints: (kind, id) => passiveTap.getPoints(kind, id),
+    isBrowserTraceCapable: () => browserGlobeAdsbLolTraceCapable,
     declutterStationaryVesselLabels,
     clear,
     getState: () => ({
       aircraft: state.aircraft ? { ...state.aircraft } : null,
       vessel: state.vessel ? { ...state.vessel } : null,
       fetchCount: state.fetchCount,
+      browserTraceCapable: browserGlobeAdsbLolTraceCapable,
+      passiveTap: passiveTap.getStats(),
     }),
     disconnect() {
       if (disposed) return;
       disposed = true;
       clear();
+      passiveTap.clear();
       targetWindow.removeEventListener?.(
         'gev:awareness-subject-selected',
         onAwarenessSelected,
@@ -2169,6 +3074,13 @@ export function installCraftTrails(
         'gev:entity-selection-cleared',
         onEntityCleared,
       );
+      delete targetWindow.__OLIV_TAP_FLIGHT_SNAPSHOT__;
+      delete targetWindow.__OLIV_TAP_VESSEL_SNAPSHOT__;
+      delete targetWindow.__OLIV_BROWSER_TRACE_CAPABLE__;
+      if (globalThis !== targetWindow) {
+        delete globalThis.__OLIV_TAP_FLIGHT_SNAPSHOT__;
+        delete globalThis.__OLIV_TAP_VESSEL_SNAPSHOT__;
+      }
       delete targetWindow[CONTROLLER_SYMBOL];
       if (targetWindow.olivCraftTrails === controller) {
         delete targetWindow.olivCraftTrails;

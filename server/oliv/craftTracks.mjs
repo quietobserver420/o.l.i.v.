@@ -35,6 +35,11 @@ import { getOpenSkyToken } from '../providers/aircraft/opensky.js';
 import { readResponseJsonCapped } from '../providers/common/http.js';
 import { sameSiteGated } from '../providers/common/same-site.js';
 import {
+  OLIV_PLANETARY_USER_AGENT,
+  OPENWATERS_TRACK_CACHE_TTL_MS,
+  createOpenWatersTrackGuard,
+} from './adsbFeedShield.mjs';
+import {
   OLIV_CLOUD_AUTH_VERIFIED,
   isAuthGateEnabled,
 } from './cloudAuthGate.mjs';
@@ -59,11 +64,14 @@ import { sanitizeEnvSecret } from './upstashCache.mjs';
 export const TRACK_UPSTREAM_TIMEOUT_MS = 4_500;
 export const TRACE_SHARD_TIMEOUT_MS = 1_500;
 export const OPENSKY_TRACK_TIMEOUT_MS = OPENSKY_FAST_TIMEOUT_MS; // 1800ms
-export const ROUTE_LOOKUP_TIMEOUT_MS = 1_800;
+export const ROUTE_PRIMARY_TIMEOUT_MS = 1_500;
+export const ROUTE_LOOKUP_TIMEOUT_MS = 1_500;
+export const ROUTE_TURNAROUND_SHIFT_DEG = 90;
 export const CALLSIGN_ROUTE_CACHE_TTL_MS = 6 * 3_600_000; // 6h
 export const TRACK_CACHE_MAX_ENTRIES = 256;
 export const TRACK_CACHE_MAX_BYTES = 12 * 1024 * 1024;
 export const TRACK_CACHE_TTL_MS = 15 * 60_000;
+export const VESSEL_TRACK_CACHE_TTL_MS = OPENWATERS_TRACK_CACHE_TTL_MS; // 120s
 export const CURRENT_LEG_MAX_GAP_SEC = 25 * 60; // 25 minutes
 export const TAKEOFF_GROUND_ALT_FEET = 1_500;
 export const ORIGIN_ARC_MIN_DISTANCE_KM = 15;
@@ -74,8 +82,13 @@ export const ANCHOR_SWELL_SPEED_KT = 1.8;
 export const ANCHOR_ORDER_SPEED_KT = 2.2;
 export const ANCHOR_LOW_SPEED_KT = 2.5;
 export const ANCHOR_JITTER_RADIUS_M = 80;
-export const ANCHOR_SWING_RADIUS_M = 1_800;
-export const ANCHOR_MIN_DISPLACEMENT_M = 1_800;
+export const ANCHOR_SWING_RADIUS_M = 2_000;
+export const ANCHOR_MIN_DISPLACEMENT_M = 5_000;
+export const ANCHOR_TRANSIT_MIN_FIXES = 4;
+export const ANCHOR_TRANSIT_MIN_SPEED_KT = 4.0;
+export const ANCHOR_TRANSIT_MIN_DISPLACEMENT_M = 5_000;
+export const ANCHOR_APPROACH_DROP_SPEED_KT = 3.0;
+export const ANCHOR_APPROACH_ZONE_RADIUS_M = 2_000;
 export const ANCHOR_MIN_DWELL_SEC = 30 * 60; // 30 minutes
 export const ANCHOR_PRE_HISTORY_MAX_SEC = 6 * 3_600; // 6 hours
 export const STALE_POS_THRESHOLD_SEC = 30 * 60; // 30 minutes
@@ -93,8 +106,7 @@ const MAX_MERGED_POINTS = 1_024;
 const OPENSKY_TRACKS_URL = 'https://opensky-network.org/api/tracks/all';
 const OPENSKY_OAUTH_TOKEN_URL =
   'https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token';
-const TRACK_USER_AGENT =
-  'OLIV-Omni/3.4 (+https://oliv-omni-950765575257.australia-southeast1.run.app)';
+const TRACK_USER_AGENT = OLIV_PLANETARY_USER_AGENT;
 const EARTH_RADIUS_M = 6_378_137.0;
 const EARTH_RADIUS_KM = 6_371.0088;
 const FEET_PER_METER = 3.280839895;
@@ -833,12 +845,14 @@ const DEFAULT_ROUTE_HOST_BREAKER = createHostCooldownBreaker({
 });
 
 /**
- * Concurrent 3-Provider Callsign Route Race (`< 800 ms` early valid match):
- *  - Races `GET https://hexdb.io/api/v1/route/icao/<CALLSIGN>`,
- *    `GET https://api.adsbdb.com/v0/callsign/<CALLSIGN>`, and
- *    `POST https://api.adsb.lol/v2/routeset` concurrently (`1,800 ms` timeout
- *    + `15m` per-host circuit-breaker), evaluating every returned candidate
- *    against Invariants A–C and picking the first valid corridor match.
+ * Quota-Conserving 2-Stage Callsign Route Race:
+ *  - Stage 1: Races `GET https://hexdb.io/api/v1/route/icao/<CALLSIGN>` and
+ *    `GET https://api.adsbdb.com/v0/callsign/<CALLSIGN>` concurrently first
+ *    (`1,500 ms` timeout + `15m` per-host breaker).
+ *  - Stage 2: Queries `POST https://api.adsb.lol/v2/routeset` ONLY when BOTH
+ *    `hexdb.io` and `adsbdb.com` miss (no valid corridor match) AND
+ *    `api.adsb.lol` is not in `429`/timeout cooldown (conserving `adsb.lol`'s
+ *    `500 req/day` keyless quota).
  */
 export async function resolveCallsignRoute(
   rawCallsign,
@@ -850,7 +864,7 @@ export async function resolveCallsignRoute(
     liveTrackDeg = null,
     points = null,
     fetchImpl = (...args) => globalThis.fetch(...args),
-    timeoutMs = ROUTE_LOOKUP_TIMEOUT_MS,
+    timeoutMs = ROUTE_PRIMARY_TIMEOUT_MS,
     routeHostBreaker = DEFAULT_ROUTE_HOST_BREAKER,
     now = () => Date.now(),
     collectAllCandidates = false,
@@ -862,6 +876,13 @@ export async function resolveCallsignRoute(
     .replace(/[^A-Z0-9]/g, '');
   if (!callsign || callsign.length < 3 || callsign.length > 10) return null;
 
+  const primaryTimeoutMs = Math.max(
+    100,
+    Math.min(
+      ROUTE_PRIMARY_TIMEOUT_MS,
+      Number(timeoutMs) || ROUTE_PRIMARY_TIMEOUT_MS,
+    ),
+  );
   const hasKinematicContext = Boolean(
     (p0 && Number.isFinite(p0.lat) && Number.isFinite(p0.lon)) ||
     (pNow && Number.isFinite(pNow.lat) && Number.isFinite(pNow.lon)) ||
@@ -889,7 +910,7 @@ export async function resolveCallsignRoute(
     const host = 'hexdb.io';
     if (routeHostBreaker?.isOpen?.(host, now())) return null;
     try {
-      const signal = AbortSignal.timeout(timeoutMs);
+      const signal = AbortSignal.timeout(primaryTimeoutMs);
       const resp = await fetchImpl(
         `${HEXDB_ROUTE_URL}/${encodeURIComponent(callsign)}`,
         {
@@ -926,7 +947,7 @@ export async function resolveCallsignRoute(
     const host = 'api.adsbdb.com';
     if (routeHostBreaker?.isOpen?.(host, now())) return null;
     try {
-      const signal = AbortSignal.timeout(timeoutMs);
+      const signal = AbortSignal.timeout(primaryTimeoutMs);
       const resp = await fetchImpl(
         `${ADSBDB_CALLSIGN_URL}/${encodeURIComponent(callsign)}`,
         {
@@ -965,7 +986,7 @@ export async function resolveCallsignRoute(
     const routesetUrls = [ADSB_LOL_ROUTESET_V2_URL, ADSB_LOL_ROUTESET_V0_URL];
     for (const url of routesetUrls) {
       try {
-        const signal = AbortSignal.timeout(timeoutMs);
+        const signal = AbortSignal.timeout(primaryTimeoutMs);
         const resp = await fetchImpl(url, {
           method: 'POST',
           headers: {
@@ -1022,58 +1043,82 @@ export async function resolveCallsignRoute(
     return null;
   };
 
-  const providerTasks = [queryHexdb(), queryAdsbdb(), queryRouteset()];
-  if (collectAllCandidates) {
-    const settled = await Promise.allSettled(providerTasks);
-    const candidates = settled
-      .filter((r) => r.status === 'fulfilled' && r.value)
-      .map((r) => r.value);
-    const selected = selectBestKinematicRoute(candidates, kinematicCtx);
-    return { candidates, selected };
-  }
+  // Stage 1: Race hexdb.io and adsbdb.com concurrently first (1,500ms timeout).
+  // Early-resolve immediately on the first valid full corridor match so
+  // api.adsb.lol/v2/routeset is NEVER touched when either primary provider hits!
+  const racePrimary = () =>
+    new Promise((resolve) => {
+      const primaryTasks = [queryHexdb(), queryAdsbdb()];
+      const collected = [];
+      let remaining = primaryTasks.length;
+      let settled = false;
 
-  // Race concurrently: resolve immediately on the first candidate that passes
-  // all 3 kinematic invariants (full corridor match) so healthy lookups finish
-  // well under 800ms even if a slow/blocked provider hangs up to 1800ms.
-  return new Promise((resolve) => {
-    const collected = [];
-    let remaining = providerTasks.length;
-    let settled = false;
+      const finish = (value) => {
+        if (settled) return;
+        settled = true;
+        resolve(value);
+      };
 
-    const finish = (value) => {
-      if (settled) return;
-      settled = true;
-      resolve(value);
-    };
-
-    for (const task of providerTasks) {
-      Promise.resolve(task)
-        .then((cand) => {
-          if (cand && (cand.originAirport || cand.destinationAirport)) {
-            collected.push(cand);
-            if (!settled) {
-              const immediate = selectBestKinematicRoute([cand], kinematicCtx);
-              if (
-                immediate &&
-                !immediate.rejectedAll &&
-                !immediate.inboundOnly &&
-                immediate.originAirport
-              ) {
-                finish(immediate);
+      for (const task of primaryTasks) {
+        Promise.resolve(task)
+          .then((cand) => {
+            if (cand && (cand.originAirport || cand.destinationAirport)) {
+              collected.push(cand);
+              if (!settled && !collectAllCandidates) {
+                const immediate = selectBestKinematicRoute(
+                  [cand],
+                  kinematicCtx,
+                );
+                if (
+                  immediate &&
+                  !immediate.rejectedAll &&
+                  !immediate.inboundOnly &&
+                  immediate.originAirport
+                ) {
+                  finish({ earlyWinner: immediate, candidates: collected });
+                }
               }
             }
-          }
-        })
-        .catch(() => {})
-        .finally(() => {
-          remaining -= 1;
-          if (remaining === 0 && !settled) {
-            const best = selectBestKinematicRoute(collected, kinematicCtx);
-            finish(best);
-          }
-        });
+          })
+          .catch(() => {})
+          .finally(() => {
+            remaining -= 1;
+            if (remaining === 0 && !settled) {
+              finish({ earlyWinner: null, candidates: collected });
+            }
+          });
+      }
+    });
+
+  const primaryOutcome = await racePrimary();
+  if (primaryOutcome.earlyWinner) {
+    return primaryOutcome.earlyWinner;
+  }
+
+  const allCandidates = [...primaryOutcome.candidates];
+  const primarySelected = selectBestKinematicRoute(allCandidates, kinematicCtx);
+  const primaryValid =
+    primarySelected &&
+    !primarySelected.rejectedAll &&
+    !primarySelected.inboundOnly;
+
+  // Stage 2: Query api.adsb.lol/v2/routeset ONLY when both hexdb & adsbdb missed
+  // (no valid corridor match) and api.adsb.lol is not in cooldown.
+  if (!primaryValid && !routeHostBreaker?.isOpen?.('api.adsb.lol', now())) {
+    const routesetCand = await queryRouteset();
+    if (
+      routesetCand &&
+      (routesetCand.originAirport || routesetCand.destinationAirport)
+    ) {
+      allCandidates.push(routesetCand);
     }
-  });
+  }
+
+  const finalSelected = selectBestKinematicRoute(allCandidates, kinematicCtx);
+  if (collectAllCandidates) {
+    return { candidates: allCandidates, selected: finalSelected };
+  }
+  return finalSelected;
 }
 
 function finiteNum(val) {
@@ -1536,31 +1581,39 @@ export function formatStalePositionPill(
 }
 
 /**
- * Geometry-based Anchorage, Swell-Drift, Stale Prior-Voyage & AMSA ATON filter:
+ * Stage 3.0.5 — Strict `>= 5.0 km / >= 4.0 kt` Transit Gate for `ANCHORED`
+ * Vessels & `NAVIGATION AID (ATON)`:
  *  - Classifies `ATON` contacts (`MMSI 99...`, AIS msg-21, or stationary beacon
- *    name) -> `NAVIGATION AID (ATON)` badge, zero wake/DEP rendering.
+ *    name) -> `NAVIGATION AID (ATON)` badge, empty wake `[]`, zero start dot.
  *  - Classifies `ANCHORED` whenever:
- *      * Stationary (`speed < 0.5 kt` or explicit `isStationaryBeacon`), OR
- *      * Trailing fixes over `>= 30 min` stay within `1,800 m` bounding radius
- *        AND (`speed <= 1.8 kt` OR `navStatus in [1, 5]` OR destination matches
- *        `/FOR\s*ORDER|ORDERS|ANCHOR/i` with `speed <= 2.2 kt`).
- *  - Strips trailing `< 2.5 kt` anchor-swing hooks inside `1,800 m`.
- *  - Trims pre-anchorage historical wake points older than `6 hours` prior to
- *    anchor-set / latest fix (plus overnight stale anchored fixes when `nowSec`
- *    confirms `POS` age `> 6h`, e.g., `WINTER COVE` at `11h`).
+ *      * `speed <= 1.8 kt`, OR
+ *      * `navStatus` in `[1, 5]`, OR
+ *      * `FOR ORDER` / `ORDERS` / `ANCHOR` destination with `speed <= 2.2 kt`, OR
+ *      * explicit `isStationaryBeacon`.
+ *  - Requires a verified recent sea transit — at least `4` consecutive fixes
+ *    with `speed >= 4.0 kt` covering `>= 5.0 km` net displacement away from
+ *    the current hull position within the past `6 hours` — before rendering
+ *    any wake.
+ *  - If no such transit exists (`CLEAROCEAN MARAUDER` 0.9 kt, `NIKOLAOS A`,
+ *    `YANGZE 51`, `WINTER COVE` 11h stale), clears wake to `[]` and hides the
+ *    start dot completely (`hideStartDot: true`).
+ *  - If a genuine recent transit exists, truncates cleanly where vessel speed
+ *    dropped `< 3.0 kt` entering the `2,000 m` anchorage zone and connects ONE
+ *    straight segment directly to the hull (zero post-arrival chain squiggles).
  */
 export function filterVesselAnchorJitter(
   points = [],
   speedKt = null,
   {
     jitterRadiusM = ANCHOR_JITTER_RADIUS_M,
-    swingRadiusM = ANCHOR_SWING_RADIUS_M,
-    lowSpeedKt = ANCHOR_LOW_SPEED_KT,
-    minDisplacementM = ANCHOR_MIN_DISPLACEMENT_M,
+    swingRadiusM = ANCHOR_APPROACH_ZONE_RADIUS_M,
+    minDisplacementM = ANCHOR_TRANSIT_MIN_DISPLACEMENT_M,
     anchorSpeedKt = ANCHOR_SPEED_THRESHOLD_KT,
     swellSpeedKt = ANCHOR_SWELL_SPEED_KT,
     orderSpeedKt = ANCHOR_ORDER_SPEED_KT,
-    minDwellSec = ANCHOR_MIN_DWELL_SEC,
+    transitMinFixes = ANCHOR_TRANSIT_MIN_FIXES,
+    transitMinSpeedKt = ANCHOR_TRANSIT_MIN_SPEED_KT,
+    approachDropSpeedKt = ANCHOR_APPROACH_DROP_SPEED_KT,
     preHistoryMaxSec = ANCHOR_PRE_HISTORY_MAX_SEC,
     isStationaryBeacon = false,
     mmsi = '',
@@ -1583,6 +1636,7 @@ export function filterVesselAnchorJitter(
       : sorted.length > 0 && Number.isFinite(sorted[sorted.length - 1].speed)
         ? sorted[sorted.length - 1].speed
         : null;
+  const anchorRef = sorted.length > 0 ? sorted[sorted.length - 1] : null;
 
   const aton = classifyVesselAton({
     mmsi,
@@ -1593,18 +1647,20 @@ export function filterVesselAnchorJitter(
   });
 
   if (aton.isAton) {
-    const anchorRef = sorted.length > 0 ? sorted[sorted.length - 1] : null;
     return {
-      points: anchorRef ? [anchorRef] : [],
+      points: [],
       rawCount: sorted.length,
-      filteredCount: anchorRef ? 1 : 0,
+      filteredCount: 0,
       isAton: true,
       atonReason: aton.reason,
       isAnchored: true,
       totalDisplacementMeters: 0,
       suppressWakeSpike: true,
       hasExternalApproach: false,
-      trimmedPreAnchorCount: Math.max(0, sorted.length - (anchorRef ? 1 : 0)),
+      hasVerifiedRecentTransit: false,
+      hideStartDot: true,
+      anchorPosition: anchorRef,
+      trimmedPreAnchorCount: sorted.length,
       statusBadge: 'NAVIGATION AID (ATON)',
       cardStatusBadge: 'NAVIGATION AID (ATON)',
       suppressAnchoredBillboard: true,
@@ -1615,42 +1671,11 @@ export function filterVesselAnchorJitter(
   const isNavAnchored = navStatusNum === 1 || navStatusNum === 5;
   const isOrderDest = ANCHOR_DEST_RE.test(String(destination || ''));
 
-  // Compute trailing dwell span within 1,800 m bounding radius
-  let dwellSpanSec = 0;
-  let anchorClusterStartIdx = sorted.length > 0 ? sorted.length - 1 : 0;
-  if (sorted.length > 0) {
-    const ref = sorted[sorted.length - 1];
-    for (let i = sorted.length - 1; i >= 0; i -= 1) {
-      const pt = sorted[i];
-      const d = haversineMeters(pt.lat, pt.lon, ref.lat, ref.lon);
-      const ptLow =
-        pt.speed === undefined ||
-        pt.speed === null ||
-        Number(pt.speed) < lowSpeedKt;
-      if (d <= swingRadiusM && ptLow) {
-        anchorClusterStartIdx = i;
-      } else {
-        break;
-      }
-    }
-    dwellSpanSec = Math.max(
-      0,
-      (ref.t || 0) - (sorted[anchorClusterStartIdx]?.t || 0),
-    );
-  }
-
-  const speedQualifiesAnchor =
+  const isAnchored =
+    Boolean(isStationaryBeacon) ||
     (latestSpeed !== null && latestSpeed <= swellSpeedKt) ||
     isNavAnchored ||
     (isOrderDest && (latestSpeed === null || latestSpeed <= orderSpeedKt));
-
-  const isAnchored =
-    Boolean(isStationaryBeacon) ||
-    (latestSpeed !== null && latestSpeed < anchorSpeedKt) ||
-    (speedQualifiesAnchor && dwellSpanSec >= minDwellSec) ||
-    (sorted.length <= 1 &&
-      (isNavAnchored ||
-        (isOrderDest && latestSpeed !== null && latestSpeed <= orderSpeedKt)));
 
   const badgeLabel = isAnchored
     ? isStationaryBeacon
@@ -1669,6 +1694,9 @@ export function filterVesselAnchorJitter(
       totalDisplacementMeters: 0,
       suppressWakeSpike: isAnchored,
       hasExternalApproach: false,
+      hasVerifiedRecentTransit: false,
+      hideStartDot: isAnchored,
+      anchorPosition: null,
       trimmedPreAnchorCount: 0,
       statusBadge: badgeLabel,
       cardStatusBadge: badgeLabel,
@@ -1676,132 +1704,213 @@ export function filterVesselAnchorJitter(
     };
   }
 
-  const anchorRef = sorted[sorted.length - 1];
-  const anchorSetTime = sorted[anchorClusterStartIdx]?.t ?? anchorRef.t ?? 0;
-
-  // Pass 1: remove micro-jitter steps (< 80 m) on stationary segments
-  const microFiltered = [];
-  for (let i = 0; i < sorted.length; i += 1) {
-    const pt = sorted[i];
-    if (microFiltered.length === 0) {
-      microFiltered.push(pt);
-      continue;
-    }
-    const prev = microFiltered[microFiltered.length - 1];
-    const stepM = haversineMeters(prev.lat, prev.lon, pt.lat, pt.lon);
-    const ptStationary =
-      (pt.speed !== undefined &&
-        pt.speed !== null &&
-        pt.speed < anchorSpeedKt) ||
-      (isAnchored && (pt.speed === undefined || pt.speed === null));
-    if (ptStationary && stepM < jitterRadiusM) {
-      continue;
-    }
-    microFiltered.push(pt);
+  // Compute net max displacement across raw fixes for telemetry reporting
+  let rawMaxDispM = 0;
+  for (const pt of sorted) {
+    const d = haversineMeters(pt.lat, pt.lon, anchorRef.lat, anchorRef.lon);
+    if (d > rawMaxDispM) rawMaxDispM = d;
   }
 
-  // Pass 2: for anchored/stationary craft, strip trailing < 2.5 kt anchor-swing
-  // hooks clustered within 1,800 m of the current anchor position AND trim
-  // stale prior-voyage wake points older than 6 hours prior to anchor-set / now.
-  let filtered = microFiltered;
-  let trimmedPreAnchorCount = 0;
-  if (isAnchored && microFiltered.length > 1) {
-    let lastApproachIdx = microFiltered.length - 1;
-    for (let i = microFiltered.length - 1; i >= 0; i -= 1) {
-      const pt = microFiltered[i];
-      const distToAnchorM = haversineMeters(
-        pt.lat,
-        pt.lon,
+  // Non-anchored underway vessel: only apply < 80 m stationary micro-jitter cleanup
+  if (!isAnchored) {
+    const microFiltered = [];
+    for (let i = 0; i < sorted.length; i += 1) {
+      const pt = sorted[i];
+      if (microFiltered.length === 0) {
+        microFiltered.push(pt);
+        continue;
+      }
+      const prev = microFiltered[microFiltered.length - 1];
+      const stepM = haversineMeters(prev.lat, prev.lon, pt.lat, pt.lon);
+      const ptStationary =
+        pt.speed !== undefined &&
+        pt.speed !== null &&
+        Number(pt.speed) < anchorSpeedKt;
+      if (ptStationary && stepM < jitterRadiusM) continue;
+      microFiltered.push(pt);
+    }
+    return {
+      points: microFiltered,
+      rawCount: sorted.length,
+      filteredCount: microFiltered.length,
+      isAton: false,
+      atonReason: null,
+      isAnchored: false,
+      totalDisplacementMeters: Math.round(rawMaxDispM),
+      suppressWakeSpike: false,
+      hasExternalApproach: microFiltered.length >= 2,
+      hasVerifiedRecentTransit: false,
+      hideStartDot: false,
+      anchorPosition: anchorRef,
+      trimmedPreAnchorCount: 0,
+      statusBadge: null,
+      cardStatusBadge: null,
+      suppressAnchoredBillboard: false,
+    };
+  }
+
+  // Anchored vessel: strict >= 4 consecutive fixes at >= 4.0 kt covering >= 5.0 km
+  // net displacement away from current hull within the past 6 hours.
+  const effNowSec = finiteNum(nowSec);
+  const latestFixSec = finiteNum(anchorRef.t);
+  const refTimeSec = effNowSec !== null ? effNowSec : latestFixSec;
+  const fixStaleBeyondWindow =
+    effNowSec !== null &&
+    latestFixSec !== null &&
+    effNowSec - latestFixSec > preHistoryMaxSec;
+
+  const recentFixes = [];
+  if (!fixStaleBeyondWindow) {
+    for (let i = 0; i < sorted.length; i += 1) {
+      const pt = sorted[i];
+      const ptSec = finiteNum(pt.t);
+      if (refTimeSec !== null && ptSec !== null) {
+        if (refTimeSec - ptSec > preHistoryMaxSec) continue;
+      }
+      if (latestFixSec !== null && ptSec !== null) {
+        if (latestFixSec - ptSec > preHistoryMaxSec) continue;
+      }
+      recentFixes.push(pt);
+    }
+  }
+
+  // Evaluate effective speed per recent fix (never fabricate >= 4.0 kt when speed unknown)
+  const fixSpeeds = new Array(recentFixes.length);
+  for (let i = 0; i < recentFixes.length; i += 1) {
+    const pt = recentFixes[i];
+    const explicit = finiteNum(pt.speed);
+    if (explicit !== null && explicit >= 0) {
+      fixSpeeds[i] = explicit;
+      continue;
+    }
+    if (i > 0) {
+      const prev = recentFixes[i - 1];
+      const dt = (pt.t || 0) - (prev.t || 0);
+      if (dt > 0 && dt <= 3_600) {
+        const distM = haversineMeters(prev.lat, prev.lon, pt.lat, pt.lon);
+        fixSpeeds[i] = (distM / dt) * 1.943844;
+        continue;
+      }
+    }
+    fixSpeeds[i] = 0;
+  }
+
+  // Locate the most recent qualifying contiguous run: >= 4 consecutive fixes
+  // with speed >= 4.0 kt reaching >= 5.0 km away from current hull position.
+  let bestRunStart = -1;
+  let bestRunEnd = -1;
+  let runStart = -1;
+  let runMaxHullDist = 0;
+
+  const flushRun = (startIdx, endIdx, maxHullDist) => {
+    const len = endIdx - startIdx + 1;
+    if (len >= transitMinFixes && maxHullDist >= minDisplacementM) {
+      bestRunStart = startIdx;
+      bestRunEnd = endIdx;
+    }
+  };
+
+  for (let i = 0; i < recentFixes.length; i += 1) {
+    const isTransitFix = fixSpeeds[i] >= transitMinSpeedKt;
+    if (isTransitFix) {
+      if (runStart === -1) {
+        runStart = i;
+        runMaxHullDist = 0;
+      }
+      const dHull = haversineMeters(
+        recentFixes[i].lat,
+        recentFixes[i].lon,
         anchorRef.lat,
         anchorRef.lon,
       );
-      const ptLowSpeed =
-        pt.speed === undefined ||
-        pt.speed === null ||
-        Number(pt.speed) < lowSpeedKt;
-      if (distToAnchorM <= swingRadiusM && ptLowSpeed) {
-        lastApproachIdx = i - 1;
-      } else {
-        break;
-      }
-    }
-    if (lastApproachIdx < 0) {
-      filtered = [anchorRef];
-    } else {
-      const rawApproach = microFiltered.slice(0, lastApproachIdx + 1);
-      // Trim pre-anchorage historical points older than 6h before anchor-set / latest fix
-      const effNowSec = finiteNum(nowSec);
-      const anchorFixStaleOvernight =
-        effNowSec !== null &&
-        Number.isFinite(anchorRef.t) &&
-        effNowSec - anchorRef.t > preHistoryMaxSec;
-      const anchorSatOvernight =
-        Number.isFinite(anchorRef.t) &&
-        Number.isFinite(anchorSetTime) &&
-        anchorRef.t - anchorSetTime > preHistoryMaxSec;
-
-      let approach = [];
-      if (anchorFixStaleOvernight || anchorSatOvernight) {
-        trimmedPreAnchorCount = rawApproach.length;
-        approach = [];
-      } else {
-        for (const pt of rawApproach) {
-          const ageBeforeAnchorSet = anchorSetTime - (pt.t || 0);
-          const ageBeforeLatest = (anchorRef.t || 0) - (pt.t || 0);
-          if (
-            ageBeforeAnchorSet > preHistoryMaxSec ||
-            ageBeforeLatest > preHistoryMaxSec
-          ) {
-            trimmedPreAnchorCount += 1;
-            continue;
-          }
-          approach.push(pt);
-        }
-      }
-
-      if (approach.length === 0) {
-        filtered = [anchorRef];
-      } else {
-        const tail = approach[approach.length - 1];
-        if (
-          !tail ||
-          tail.lat !== anchorRef.lat ||
-          tail.lon !== anchorRef.lon ||
-          tail.t !== anchorRef.t
-        ) {
-          approach.push(anchorRef);
-        }
-        filtered = approach;
-      }
+      if (dHull > runMaxHullDist) runMaxHullDist = dHull;
+    } else if (runStart !== -1) {
+      flushRun(runStart, i - 1, runMaxHullDist);
+      runStart = -1;
+      runMaxHullDist = 0;
     }
   }
+  if (runStart !== -1) {
+    flushRun(runStart, recentFixes.length - 1, runMaxHullDist);
+  }
 
-  // Measure net max displacement across surviving points relative to current vessel fix
-  let maxDispM = 0;
-  for (const pt of filtered) {
+  if (bestRunStart === -1) {
+    // No verified >= 5.0 km at >= 4.0 kt recent sea transit -> clear wake to [] & hide start dot
+    return {
+      points: [],
+      rawCount: sorted.length,
+      filteredCount: 0,
+      isAton: false,
+      atonReason: null,
+      isAnchored: true,
+      totalDisplacementMeters: Math.round(rawMaxDispM),
+      suppressWakeSpike: true,
+      hasExternalApproach: false,
+      hasVerifiedRecentTransit: false,
+      hideStartDot: true,
+      anchorPosition: anchorRef,
+      trimmedPreAnchorCount: sorted.length,
+      statusBadge: badgeLabel,
+      cardStatusBadge: badgeLabel,
+      suppressAnchoredBillboard: true,
+    };
+  }
+
+  // Genuine recent transit exists: keep approach fixes from transit start up to
+  // where vessel speed dropped < 3.0 kt entering the 2,000 m anchorage zone,
+  // then connect ONE straight segment directly to the hull (zero chain squiggles).
+  let approachEndIdx = bestRunEnd;
+  for (let i = bestRunEnd + 1; i < recentFixes.length - 1; i += 1) {
+    const pt = recentFixes[i];
+    const distToHullM = haversineMeters(
+      pt.lat,
+      pt.lon,
+      anchorRef.lat,
+      anchorRef.lon,
+    );
+    if (distToHullM <= swingRadiusM && fixSpeeds[i] < approachDropSpeedKt) {
+      break;
+    }
+    if (fixSpeeds[i] < approachDropSpeedKt) {
+      break;
+    }
+    approachEndIdx = i;
+  }
+
+  const approach = recentFixes.slice(bestRunStart, approachEndIdx + 1);
+  const tail = approach[approach.length - 1];
+  if (
+    !tail ||
+    tail.lat !== anchorRef.lat ||
+    tail.lon !== anchorRef.lon ||
+    tail.t !== anchorRef.t
+  ) {
+    approach.push(anchorRef);
+  }
+
+  let maxApproachDispM = 0;
+  for (const pt of approach) {
     const d = haversineMeters(pt.lat, pt.lon, anchorRef.lat, anchorRef.lon);
-    if (d > maxDispM) maxDispM = d;
+    if (d > maxApproachDispM) maxApproachDispM = d;
   }
-  const totalDisplacementMeters = Math.round(maxDispM);
-  const hasExternalApproach =
-    filtered.length >= 2 && totalDisplacementMeters >= minDisplacementM;
-  const suppressWakeSpike = isAnchored && !hasExternalApproach;
 
   return {
-    points: suppressWakeSpike ? [anchorRef] : filtered,
+    points: approach,
     rawCount: sorted.length,
-    filteredCount: suppressWakeSpike ? 1 : filtered.length,
+    filteredCount: approach.length,
     isAton: false,
     atonReason: null,
-    isAnchored,
-    dwellSpanSec,
-    totalDisplacementMeters,
-    suppressWakeSpike,
-    hasExternalApproach,
-    trimmedPreAnchorCount,
+    isAnchored: true,
+    totalDisplacementMeters: Math.round(maxApproachDispM),
+    suppressWakeSpike: false,
+    hasExternalApproach: true,
+    hasVerifiedRecentTransit: true,
+    hideStartDot: false,
+    anchorPosition: anchorRef,
+    trimmedPreAnchorCount: Math.max(0, sorted.length - approach.length),
     statusBadge: badgeLabel,
     cardStatusBadge: badgeLabel,
-    suppressAnchoredBillboard: isAnchored,
+    suppressAnchoredBillboard: true,
   };
 }
 
@@ -1904,7 +2013,7 @@ export function createBoundedTrackCache({
       store.set(key, entry);
       return entry.value;
     },
-    set(key, value) {
+    set(key, value, customTtlMs = ttlMs) {
       const nowMs = now();
       evictExpired(nowMs);
       const prev = store.get(key);
@@ -1914,14 +2023,23 @@ export function createBoundedTrackCache({
       }
       const bytes = estimateBytes(value);
       if (bytes > maxBytes) return false;
+      const effectiveTtl =
+        Number.isFinite(customTtlMs) && customTtlMs > 0 ? customTtlMs : ttlMs;
       store.set(key, {
         value,
         bytes,
         cachedAt: nowMs,
-        expiresAt: nowMs + ttlMs,
+        expiresAt: nowMs + effectiveTtl,
       });
       totalBytes += bytes;
       enforceBounds();
+      return true;
+    },
+    delete(key) {
+      const prev = store.get(key);
+      if (!prev) return false;
+      totalBytes = Math.max(0, totalBytes - prev.bytes);
+      store.delete(key);
       return true;
     },
     stats() {
@@ -2242,12 +2360,15 @@ export function createCraftTracksMiddleware({
   maxEntries = TRACK_CACHE_MAX_ENTRIES,
   maxBytes = TRACK_CACHE_MAX_BYTES,
   ttlMs = TRACK_CACHE_TTL_MS,
+  vesselTtlMs = VESSEL_TRACK_CACHE_TTL_MS,
   getFlightRollingTrack = null,
   getVesselRollingTrack = null,
   getVesselRollingMeta = null,
   openSkyBreaker = null,
   traceHostBreaker = null,
   routeHostBreaker = null,
+  adsbFiSerializer = null,
+  openWatersTrackGuard = null,
   trackRecorder = null,
   auSweeper = null,
 } = {}) {
@@ -2260,7 +2381,14 @@ export function createCraftTracksMiddleware({
 
   const effectiveRouteBreaker =
     routeHostBreaker ||
-    createHostCooldownBreaker({ cooldownMs: TRACE_HOST_403_COOLDOWN_MS });
+    createHostCooldownBreaker({ cooldownMs: TRACE_HOST_403_COOLDOWN_MS, now });
+
+  const effectiveOpenWatersTrackGuard =
+    openWatersTrackGuard ||
+    createOpenWatersTrackGuard({
+      cacheTtlMs: vesselTtlMs,
+      now,
+    });
 
   const responseCache = createBoundedTrackCache({
     maxEntries,
@@ -2374,6 +2502,14 @@ export function createCraftTracksMiddleware({
     } catch {
       /* fallback host key */
     }
+    // Stage 3.0.5: Permanently disable all server requests to `globe.adsb.fi`
+    // to prevent Cloudflare 403 ban-counter penalties on opendata.adsb.fi.
+    if (
+      hostKey === 'globe.adsb.fi' ||
+      /(?:^|\/\/)globe\.adsb\.fi(?:\/|$)/i.test(String(baseUrl || ''))
+    ) {
+      return { callsign: '', points: [], circuitBroken: false, disabled: true };
+    }
     if (traceHostBreaker?.isOpen?.(hostKey, now())) {
       return { callsign: '', points: [], circuitBroken: true };
     }
@@ -2405,10 +2541,10 @@ export function createCraftTracksMiddleware({
             signal,
           });
           if (!resp.ok) {
-            if (resp.status === 403) {
+            if (resp.status === 403 || resp.status === 429) {
               traceHostBreaker?.trip?.(
                 hostKey,
-                403,
+                resp.status,
                 TRACE_HOST_403_COOLDOWN_MS,
                 now(),
               );
@@ -2522,7 +2658,23 @@ export function createCraftTracksMiddleware({
       .toUpperCase()
       .replace(/[^A-Z0-9]/g, '');
     if (!clean || clean.length < 3) return null;
-    const cached = routeCache.get(clean);
+
+    let cached = routeCache.get(clean);
+    let turnaroundInvalidated = false;
+    const liveTrackDeg = finiteNum(kinematicCtx?.liveTrackDeg);
+    if (
+      cached &&
+      Number.isFinite(cached.cachedTrackDeg) &&
+      liveTrackDeg !== null &&
+      angleDiffDeg(cached.cachedTrackDeg, liveTrackDeg) >
+        ROUTE_TURNAROUND_SHIFT_DEG
+    ) {
+      // Stage 3.0.5: Aircraft shifted > 90 deg onto a turnaround leg — invalidate cached callsign route
+      routeCache.delete(clean);
+      cached = null;
+      turnaroundInvalidated = true;
+    }
+
     if (
       cached &&
       Array.isArray(cached.candidates) &&
@@ -2533,9 +2685,11 @@ export function createCraftTracksMiddleware({
         kinematicCtx,
       );
       if (evaluated && !evaluated.rejectedAll) {
-        return evaluated;
+        return { ...evaluated, routeTurnaroundInvalidated: false };
       }
-      if (cached.complete) return evaluated;
+      if (cached.complete) {
+        return { ...evaluated, routeTurnaroundInvalidated: false };
+      }
     }
     const refPoint = kinematicCtx?.pNow || kinematicCtx?.p0 || null;
     const resolved = await resolveCallsignRoute(clean, {
@@ -2555,6 +2709,7 @@ export function createCraftTracksMiddleware({
       routeCache.set(clean, {
         candidates: [resolved, ...existing],
         complete: false,
+        cachedTrackDeg: liveTrackDeg,
       });
     } else if (resolved) {
       routeCache.set(clean, {
@@ -2563,9 +2718,12 @@ export function createCraftTracksMiddleware({
             ? [resolved]
             : cached?.candidates || [],
         complete: true,
+        cachedTrackDeg: liveTrackDeg,
       });
     }
-    return resolved;
+    return resolved
+      ? { ...resolved, routeTurnaroundInvalidated: turnaroundInvalidated }
+      : null;
   }
 
   async function fetchAircraftHistory(
@@ -2589,38 +2747,23 @@ export function createCraftTracksMiddleware({
     let tier1BPoints = [];
     const tier2Points = [];
     let openSkySkippedByBreaker = false;
+    let routeTurnaroundInvalidated = false;
 
-    // Tier 1A: Keyless globe.adsb.fi -> globe.adsb.lol (ODbL) -> optional OLIV_EDGE_TRACE_RELAY_URL
+    // Tier 1A: Keyless globe.adsb.lol (ODbL) -> optional OLIV_EDGE_TRACE_RELAY_URL
+    // (`globe.adsb.fi` is permanently disabled to avoid Cloudflare 403 ban penalties)
     try {
-      const fiTrace = await fetchTar1090TraceShards(
+      const lolTrace = await fetchTar1090TraceShards(
         icao24,
-        ADSB_FI_TRACES_BASE,
-        'adsb_fi_trace',
+        GLOBE_ADSB_LOL_TRACES_BASE,
+        'adsb_lol_trace',
       );
-      if (!callsign && fiTrace.callsign) callsign = fiTrace.callsign;
-      if (fiTrace.points.length > 0) {
-        tier1APoints = fiTrace.points;
-        tier1ASource = 'adsb_fi_trace';
+      if (!callsign && lolTrace.callsign) callsign = lolTrace.callsign;
+      if (lolTrace.points.length > tier1APoints.length) {
+        tier1APoints = lolTrace.points;
+        tier1ASource = 'adsb_lol_trace';
       }
     } catch {
-      /* continue to globe.adsb.lol trace shards */
-    }
-
-    if (tier1APoints.length < 2) {
-      try {
-        const lolTrace = await fetchTar1090TraceShards(
-          icao24,
-          GLOBE_ADSB_LOL_TRACES_BASE,
-          'adsb_lol_trace',
-        );
-        if (!callsign && lolTrace.callsign) callsign = lolTrace.callsign;
-        if (lolTrace.points.length > tier1APoints.length) {
-          tier1APoints = lolTrace.points;
-          tier1ASource = 'adsb_lol_trace';
-        }
-      } catch {
-        /* continue to optional edge relay / OpenSky OAuth2 / Tier 2 */
-      }
+      /* continue to optional edge relay / OpenSky OAuth2 / Tier 2 */
     }
 
     if (tier1APoints.length < 2) {
@@ -2733,46 +2876,94 @@ export function createCraftTracksMiddleware({
       }
     }
 
-    // Tier 2B: Keyless adsb.fi -> adsb.lol live state fallback when Tier 1A+1B < 2 points
+    // Tier 2B: Serialized `opendata.adsb.fi` -> guarded `api.adsb.lol` live state fallback
     if (tier1APoints.length + tier1BPoints.length < 2) {
-      const adsbCandidates = [
-        {
-          name: 'adsb_fi',
-          url: `${ADSB_FI_BASE}/icao/${encodeURIComponent(icao24)}`,
-        },
-        {
-          name: 'adsb_lol',
-          url: `${ADSB_LOL_BASE}/icao/${encodeURIComponent(icao24)}`,
-        },
-      ];
-      for (const cand of adsbCandidates) {
-        try {
+      const adsbFiUrl = `${ADSB_FI_BASE}/icao/${encodeURIComponent(icao24)}`;
+      let gotAdsbState = false;
+      try {
+        let raw = null;
+        if (
+          adsbFiSerializer &&
+          typeof adsbFiSerializer.fetchJson === 'function'
+        ) {
+          const fiRes = await adsbFiSerializer.fetchJson(adsbFiUrl, {
+            fetchOverride: activeFetch,
+            maxBytes: MAX_UPSTREAM_TRACK_BYTES,
+          });
+          if (fiRes.ok && fiRes.data) raw = fiRes.data;
+        } else {
           const signal = AbortSignal.timeout(timeoutMs);
-          const resp = await activeFetch(cand.url, {
+          const resp = await activeFetch(adsbFiUrl, {
             headers: {
               Accept: 'application/json',
               'User-Agent': TRACK_USER_AGENT,
             },
             signal,
           });
-          if (!resp.ok) {
+          if (resp.ok) {
+            raw = await readResponseJsonCapped(
+              resp,
+              MAX_UPSTREAM_TRACK_BYTES,
+              signal,
+            );
+          } else {
             void resp.body?.cancel?.().catch?.(() => {});
-            continue;
           }
-          const raw = await readResponseJsonCapped(
-            resp,
-            MAX_UPSTREAM_TRACK_BYTES,
-            signal,
-          );
-          const parsed = parseAdsbAircraftTrace(raw, cand.name);
+        }
+        if (raw) {
+          const parsed = parseAdsbAircraftTrace(raw, 'adsb_fi');
           if (!callsign && parsed.callsign) callsign = parsed.callsign;
           if (parsed.points.length > 0) {
             tier2Points.push(...parsed.points);
-            tiersUsed.push(cand.name);
-            break;
+            tiersUsed.push('adsb_fi');
+            gotAdsbState = true;
+          }
+        }
+      } catch {
+        /* continue to adsb.lol fallback if permitted */
+      }
+
+      if (
+        !gotAdsbState &&
+        !effectiveRouteBreaker?.isOpen?.('api.adsb.lol', now())
+      ) {
+        try {
+          const signal = AbortSignal.timeout(timeoutMs);
+          const resp = await activeFetch(
+            `${ADSB_LOL_BASE}/icao/${encodeURIComponent(icao24)}`,
+            {
+              headers: {
+                Accept: 'application/json',
+                'User-Agent': TRACK_USER_AGENT,
+              },
+              signal,
+            },
+          );
+          if (resp.ok) {
+            const raw = await readResponseJsonCapped(
+              resp,
+              MAX_UPSTREAM_TRACK_BYTES,
+              signal,
+            );
+            const parsed = parseAdsbAircraftTrace(raw, 'adsb_lol');
+            if (!callsign && parsed.callsign) callsign = parsed.callsign;
+            if (parsed.points.length > 0) {
+              tier2Points.push(...parsed.points);
+              tiersUsed.push('adsb_lol');
+            }
+          } else {
+            if (resp.status === 429 || resp.status === 403) {
+              effectiveRouteBreaker?.trip?.(
+                'api.adsb.lol',
+                resp.status,
+                60_000,
+                now(),
+              );
+            }
+            void resp.body?.cancel?.().catch?.(() => {});
           }
         } catch {
-          /* continue to next Tier 2 source */
+          effectiveRouteBreaker?.trip?.('api.adsb.lol', 504, 60_000, now());
         }
       }
     }
@@ -2877,10 +3068,13 @@ export function createCraftTracksMiddleware({
       }
     }
 
-    // Parallel 3-Provider Callsign Route Race (`hexdb` + `adsbdb` + `adsb.lol`)
+    // Quota-conserving Callsign Route Race (`hexdb` + `adsbdb` first -> `adsb.lol` fallback only on miss)
     if ((!originAirport || !destinationAirport) && !inboundOnly && callsign) {
       const lookedRoute = await resolveRouteWithCache(callsign, kinematicCtx);
       if (lookedRoute) {
+        if (lookedRoute.routeTurnaroundInvalidated) {
+          routeTurnaroundInvalidated = true;
+        }
         if (lookedRoute.kinematicVerdict) {
           kinematicVerdict = lookedRoute.kinematicVerdict;
         }
@@ -2933,6 +3127,7 @@ export function createCraftTracksMiddleware({
       destinationAirport,
       inboundOnly,
       routeRejected,
+      routeTurnaroundInvalidated,
       kinematicVerdict,
       route: routeLabel
         ? {
@@ -2994,6 +3189,7 @@ export function createCraftTracksMiddleware({
         : (rollingMeta?.aisMsgType ?? null);
     const tier1Points = [];
     const tier2Points = [];
+    let openWatersRateCapped = false;
 
     const navStatusNum = finiteNum(navStatus);
     const isAnchoredRequest = Boolean(
@@ -3016,7 +3212,9 @@ export function createCraftTracksMiddleware({
         )
       : Math.max(6, Math.min(72, Math.round(requestedHours || 24)));
 
-    // Tier 1: Open Waters `/v1/` REST vessel track history using valid `from` / `to` ISO-8601 bounds
+    // Tier 1: Guarded Open Waters `/v1/` REST track query (`<= 8 req/min` token bucket,
+    // `120s` per-MMSI cache, same-MMSI coalescing, `Retry-After` breaker, single request).
+    // When rate-capped, skip upstream immediately and return passive breadcrumbs (`HTTP 200`).
     const apiKey = sanitizeEnvSecret(currentEnv?.OPENWATERS_API_KEY);
     const headers = {
       Accept: 'application/json',
@@ -3027,43 +3225,104 @@ export function createCraftTracksMiddleware({
     const nowSec = Math.floor(nowMs / 1000);
     const fromIso = new Date(nowMs - lookbackHours * 3_600_000).toISOString();
     const toIso = new Date(nowMs).toISOString();
-    const trackBase = `${OPENWATERS_VESSELS_URL}/${encodeURIComponent(mmsi)}/track`;
-    const openWatersUrls = [
-      `${trackBase}?from=${encodeURIComponent(fromIso)}&to=${encodeURIComponent(toIso)}`,
-      trackBase,
-      `${OPENWATERS_VESSELS_URL}/${encodeURIComponent(mmsi)}`,
-    ];
+    const trackUrl = `${OPENWATERS_VESSELS_URL}/${encodeURIComponent(mmsi)}/track?from=${encodeURIComponent(fromIso)}&to=${encodeURIComponent(toIso)}`;
 
-    for (const url of openWatersUrls) {
-      try {
-        const signal = AbortSignal.timeout(timeoutMs);
-        const resp = await activeFetch(url, { headers, signal });
-        if (!resp.ok) {
-          void resp.body?.cancel?.().catch?.(() => {});
-          continue;
-        }
-        const raw = await readResponseJsonCapped(
-          resp,
-          MAX_UPSTREAM_TRACK_BYTES,
-          signal,
-        );
-        const parsed = parseOpenWatersVesselDetail(
-          raw,
-          apiKey ? 'openwaters_rest_keyed' : 'openwaters_rest_keyless',
-        );
-        if (!vesselName && parsed.vesselName) vesselName = parsed.vesselName;
-        if (!destination && parsed.destination) {
-          destination = parsed.destination;
-        }
-        if (parsed.points.length > 0) {
-          tier1Points.push(...parsed.points);
-          tiersUsed.push(
-            apiKey ? 'openwaters_rest_keyed' : 'openwaters_rest_keyless',
+    const cachedOw = effectiveOpenWatersTrackGuard.getCached(mmsi, nowMs);
+    if (cachedOw) {
+      if (!vesselName && cachedOw.vesselName) vesselName = cachedOw.vesselName;
+      if (!destination && cachedOw.destination) {
+        destination = cachedOw.destination;
+      }
+      if (Array.isArray(cachedOw.points) && cachedOw.points.length > 0) {
+        tier1Points.push(...cachedOw.points);
+        tiersUsed.push(cachedOw.source || 'openwaters_rest_cached');
+      }
+    } else {
+      const coalesced = effectiveOpenWatersTrackGuard.coalesce(
+        mmsi,
+        async () => {
+          const checkNow = now();
+          const recheck = effectiveOpenWatersTrackGuard.getCached(
+            mmsi,
+            checkNow,
           );
-          if (tier1Points.length >= 2) break;
-        }
-      } catch {
-        /* degrade smoothly to bounded server + Upstash rolling AIS cache */
+          if (recheck) return recheck;
+          if (!effectiveOpenWatersTrackGuard.tryConsume(checkNow)) {
+            return {
+              vesselName: '',
+              destination: '',
+              points: [],
+              source: null,
+              rateCapped: true,
+            };
+          }
+          try {
+            const signal = AbortSignal.timeout(timeoutMs);
+            const resp = await activeFetch(trackUrl, { headers, signal });
+            if (resp.status === 429 || resp.status === 503) {
+              effectiveOpenWatersTrackGuard.tripCooldown(resp, now());
+              void resp.body?.cancel?.().catch?.(() => {});
+              return {
+                vesselName: '',
+                destination: '',
+                points: [],
+                source: null,
+                rateCapped: true,
+              };
+            }
+            if (!resp.ok) {
+              void resp.body?.cancel?.().catch?.(() => {});
+              return {
+                vesselName: '',
+                destination: '',
+                points: [],
+                source: null,
+                rateCapped: false,
+              };
+            }
+            const raw = await readResponseJsonCapped(
+              resp,
+              MAX_UPSTREAM_TRACK_BYTES,
+              signal,
+            );
+            const sourceTag = apiKey
+              ? 'openwaters_rest_keyed'
+              : 'openwaters_rest_keyless';
+            const parsed = parseOpenWatersVesselDetail(raw, sourceTag);
+            const packed = {
+              vesselName: parsed.vesselName,
+              destination: parsed.destination,
+              points: parsed.points,
+              source: sourceTag,
+              rateCapped: false,
+            };
+            effectiveOpenWatersTrackGuard.setCached(mmsi, packed, now());
+            return packed;
+          } catch {
+            return {
+              vesselName: '',
+              destination: '',
+              points: [],
+              source: null,
+              rateCapped: false,
+            };
+          }
+        },
+      );
+      const owResult = await coalesced.promise;
+      if (owResult?.rateCapped) {
+        openWatersRateCapped = true;
+      }
+      if (!vesselName && owResult?.vesselName) vesselName = owResult.vesselName;
+      if (!destination && owResult?.destination) {
+        destination = owResult.destination;
+      }
+      if (Array.isArray(owResult?.points) && owResult.points.length > 0) {
+        tier1Points.push(...owResult.points);
+        tiersUsed.push(
+          owResult.source ||
+            (apiKey ? 'openwaters_rest_keyed' : 'openwaters_rest_keyless'),
+        );
       }
     }
 
@@ -3162,6 +3421,10 @@ export function createCraftTracksMiddleware({
       totalDisplacementMeters: jitter.totalDisplacementMeters,
       anchoredSuppressed: jitter.suppressWakeSpike,
       hasExternalApproach: jitter.hasExternalApproach,
+      hasVerifiedRecentTransit: Boolean(jitter.hasVerifiedRecentTransit),
+      hideStartDot: Boolean(jitter.hideStartDot),
+      anchorPosition: jitter.anchorPosition || null,
+      openWatersRateCapped,
       trimmedPreAnchorCount: jitter.trimmedPreAnchorCount || 0,
       statusBadge: jitter.statusBadge,
       cardStatusBadge: jitter.cardStatusBadge || jitter.statusBadge,
@@ -3177,7 +3440,11 @@ export function createCraftTracksMiddleware({
       splitCount: fairway.splitCount,
       crossedPolygons: fairway.crossedPolygons,
       tiersUsed: [...new Set(tiersUsed)],
-      source: tiersUsed[0] || 'client_live_only',
+      source:
+        tiersUsed[0] ||
+        (openWatersRateCapped
+          ? 'passive_rate_capped_fallback'
+          : 'client_live_only'),
       pointCount: jitter.points.length,
       points: jitter.points,
     };
@@ -3197,8 +3464,6 @@ export function createCraftTracksMiddleware({
       res.setHeader('Allow', 'GET');
       return sendJson(res, 405, { error: 'Method not allowed' });
     }
-
-    auSweeper?.touchActivity?.();
 
     const parsedUrl = new URL(req.url || '/', 'http://localhost');
     const pathname = parsedUrl.pathname.replace(/\/+$/, '') || '/';
@@ -3324,7 +3589,7 @@ export function createCraftTracksMiddleware({
         aisMsgTypeHint,
         posEpochHint,
       });
-      responseCache.set(cacheKey, result);
+      responseCache.set(cacheKey, result, vesselTtlMs);
       return sendJson(res, 200, {
         ...result,
         cacheStatus: 'MISS',
@@ -3338,6 +3603,8 @@ export function createCraftTracksMiddleware({
         cacheStats: responseCache.stats(),
         routeCacheStats: routeCache.stats(),
         openSkyBreaker: openSkyBreaker?.getStatus?.(now()) || null,
+        adsbFiSerializer: adsbFiSerializer?.getStats?.(now()) || null,
+        openWatersTrackGuard: effectiveOpenWatersTrackGuard.getStats(now()),
         trackRecorder: trackRecorder?.getStats?.() || null,
         auSweeper: auSweeper?.getStats?.() || null,
       });
@@ -3347,9 +3614,12 @@ export function createCraftTracksMiddleware({
   });
 
   handler.getCacheStats = () => responseCache.stats();
+  handler.getOpenWatersGuardStats = () =>
+    effectiveOpenWatersTrackGuard.getStats(now());
   handler.clearCache = () => {
     responseCache.clear();
     routeCache.clear();
+    effectiveOpenWatersTrackGuard.reset();
   };
   return handler;
 }

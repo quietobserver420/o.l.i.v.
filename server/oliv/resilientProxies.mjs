@@ -40,6 +40,13 @@ import { createKeyedNews } from '../providers/news/keyed.js';
 import { fetchRegionalPlace } from '../providers/regional/place.js';
 import { validRegionalPoint } from '../providers/regional/query.js';
 import { fetchRegionalWeather } from '../providers/regional/weather.js';
+import {
+  ADSB_FI_SERIALIZER_INTERVAL_MS,
+  OLIV_PASSIVE_TAP_RECORDED,
+  OLIV_PLANETARY_USER_AGENT,
+  buildAdsbFiV3GeoUrl,
+  parseRetryAfterMs,
+} from './adsbFeedShield.mjs';
 import { isCloudRunEnvironment } from './cloudAuthGate.mjs';
 import {
   OPENSKY_FAST_TIMEOUT_MS,
@@ -54,7 +61,7 @@ const OPENSKY_STATES_URL =
   'https://opensky-network.org/api/states/all?extended=1';
 export const ADSB_FI_BASE = 'https://opendata.adsb.fi/api/v3';
 export const ADSB_LOL_BASE = 'https://api.adsb.lol/v2';
-export const ADSB_FI_MIN_INTERVAL_MS = 1_000;
+export const ADSB_FI_MIN_INTERVAL_MS = ADSB_FI_SERIALIZER_INTERVAL_MS;
 export const ADSB_FI_COOLDOWN_MS = 60_000;
 export const ADSB_LOL_MIN_INTERVAL_MS = 2_000;
 export const ADSB_LOL_COOLDOWN_MS = 15_000;
@@ -89,8 +96,7 @@ const MIL_CACHE_MS = 12_000;
 const DEFAULT_COOLDOWN_MS = 60_000;
 const REGIONAL_BRIEF_CACHE_MS = 5 * 60_000;
 const REGIONAL_BRIEF_MAX_CACHE = 120;
-const FLIGHT_USER_AGENT =
-  'OLIV-Omni/3.3 (+https://oliv-omni-950765575257.australia-southeast1.run.app)';
+const FLIGHT_USER_AGENT = OLIV_PLANETARY_USER_AGENT;
 
 function withTimeoutSignal(timeoutMs, outerSignal) {
   const timeout = AbortSignal.timeout(timeoutMs);
@@ -358,6 +364,7 @@ export function createResilientFlightsMiddleware({
   adsbFiCooldownMs = ADSB_FI_COOLDOWN_MS,
   adsbLolMinIntervalMs = ADSB_LOL_MIN_INTERVAL_MS,
   adsbLolCooldownMs = ADSB_LOL_COOLDOWN_MS,
+  adsbFiSerializer = null,
   upstashCache = null,
   onFlightStates = null,
   openSkyBreaker = null,
@@ -390,6 +397,18 @@ export function createResilientFlightsMiddleware({
   });
 
   async function tryAdsbFiCell(roundedLat, roundedLon, distNm) {
+    const url = buildAdsbFiV3GeoUrl(roundedLat, roundedLon, distNm);
+    if (adsbFiSerializer) {
+      const res = await adsbFiSerializer.fetchJson(url, {
+        fetchOverride: fetchImpl,
+        maxBytes: MAX_FLIGHT_BYTES,
+      });
+      if (!res.ok || !res.data) return null;
+      return {
+        provider: 'adsb.fi',
+        normalized: normalizeReadsbPointResponse(res.data),
+      };
+    }
     if (now() < adsbFiCooldownUntil) {
       return null;
     }
@@ -398,7 +417,6 @@ export function createResilientFlightsMiddleware({
       return null;
     }
     const signal = withTimeoutSignal(timeoutMs);
-    const url = `${ADSB_FI_BASE}/lat/${roundedLat}/lon/${roundedLon}/dist/${distNm}`;
     try {
       const upstream = await fetchImpl(url, {
         headers: {
@@ -408,10 +426,10 @@ export function createResilientFlightsMiddleware({
         signal,
       });
       if (!upstream.ok) {
-        if (
-          upstream.status === 429 ||
-          (upstream.status >= 400 && upstream.status < 500)
-        ) {
+        if (upstream.status === 429) {
+          adsbFiCooldownUntil =
+            now() + parseRetryAfterMs(upstream, adsbFiCooldownMs, now());
+        } else if (upstream.status >= 400 && upstream.status < 500) {
           adsbFiCooldownUntil = now() + adsbFiCooldownMs;
         }
         void upstream.body?.cancel?.().catch?.(() => {});
@@ -547,8 +565,8 @@ export function createResilientFlightsMiddleware({
     const staleCached = pointCache.get(cacheKey);
     const request = coalesceProxyRequest(pointInFlight, cacheKey, async () => {
       // Stagger <= 6 hub cells across two paced provider lanes:
-      //  - Lane A (`adsb.fi`, <= 1 req/s): indices 0, 2, 3, 5
-      //  - Lane B (`adsb.lol`, >= 2s):     indices 1, 4
+      //  - Lane A (`adsb.fi`, >= 1.1s serialized): indices 0, 2, 3, 5
+      //  - Lane B (`adsb.lol`, >= 2s):             indices 1, 4
       // Each cell fails over to the sibling provider if its primary is cooling down.
       const laneAIndices = [];
       const laneBIndices = [];
@@ -640,7 +658,7 @@ export function createResilientFlightsMiddleware({
 
     const staleCached = pointCache.get(key);
     const request = coalesceProxyRequest(pointInFlight, key, async () => {
-      // Ordered failover: primary adsb.fi (<= 1 req/s, 60s 4xx/429 circuit breaker),
+      // Ordered failover: primary adsb.fi (>= 1.1s serialized /v3/, 60s 4xx/429 breaker),
       // secondary adsb.lol (>= 2s pace, 15s 429 cooldown).
       const cell = await queryCellWithFailover(
         roundedLat,
@@ -691,6 +709,9 @@ export function createResilientFlightsMiddleware({
   async function serveRegionalAdsb(req, res, reason) {
     const fallback = await fetchRegionalPoint(req);
     if (!fallback) return false;
+    if (typeof onFlightStates === 'function' && fallback.count > 0) {
+      req[OLIV_PASSIVE_TAP_RECORDED] = true;
+    }
     const encoded = encodedBody(req, fallback.body, fallback.gzip);
     const healthyLive = fallback.cacheStatus !== 'STALE' && fallback.count > 0;
     const coverageHeader = healthyLive
@@ -707,6 +728,7 @@ export function createResilientFlightsMiddleware({
       'X-Flight-Mode': fallback.isMesh ? 'mesh' : 'regional',
       'X-OpenSky-Cache': fallback.cacheStatus,
       'X-OpenSky-Auth-Reason': reason,
+      ...(fallback.cacheStatus === 'STALE' ? { 'X-Data-Stale': '1' } : {}),
       ...encoded.headers,
     });
     res.end(encoded.body);
@@ -1022,7 +1044,7 @@ export function createResilientMilitaryMiddleware({
     if (now() < adsbFiCooldownUntil) return null;
     const signal = withTimeoutSignal(timeoutMs);
     try {
-      const upstream = await fetchImpl(`${ADSB_FI_BASE}/mil`, {
+      const upstream = await fetchImpl('https://opendata.adsb.fi/api/v2/mil', {
         headers: {
           Accept: 'application/json',
           'User-Agent': FLIGHT_USER_AGENT,

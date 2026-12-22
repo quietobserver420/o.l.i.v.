@@ -235,9 +235,10 @@ test('Stage 3.0.4 Gate 1: Zero tracked upstream diffs, 4 Chronos seeds < 600 KB,
     path.join(REPO_ROOT, 'src/oliv/chronosStudio.js'),
     'utf8',
   );
-  assert.ok(
-    studioSrc.includes("'STAGE 3.0.4 · 8 ENGINES'"),
-    'chronosStudio.js header badge must read STAGE 3.0.4 · 8 ENGINES',
+  assert.match(
+    studioSrc,
+    /'STAGE 3\.0\.[4-9] · 8 ENGINES'/,
+    'chronosStudio.js header badge must read STAGE 3.0.4+ · 8 ENGINES',
   );
   const planDoc = readFileSync(
     path.join(REPO_ROOT, 'server/oliv/MASTER_PLAN_V3_4.md'),
@@ -698,7 +699,7 @@ test('Stage 3.0.4 Gate 3: 3-Invariant kinematic route gate catches QFA774 Kangar
   assert.equal(serializedDiag.includes('super-secret-edge'), false, 'Edge relay URL secret must never leak');
   assert.equal(serializedDiag.includes('secret-edge-relay.internal.test'), false, 'Edge relay hostname must never leak');
   assert.equal(Object.keys(diagReport.envKeys).length, 12, 'envKeys must preserve 12 Cloud Run keys');
-  assert.equal(diagReport.feeds.length, 6, 'feeds must preserve 6 core probes');
+  assert.equal(diagReport.feeds.length, 7, 'feeds must include all 7 core probes');
   assert.equal(diagReport.optionalKeys.OLIV_EDGE_TRACE_RELAY_URL, true);
   assert.equal(diagReport.traceRelay.length, 2);
   const lolDiag = diagReport.traceRelay.find((r) => r.id === 'globe_adsb_lol_traces');
@@ -756,6 +757,7 @@ test('Stage 3.0.4 Gate 4: 6-hub 250nm AU sweeper enforces dist <= 250nm, round-r
   const sweptUrls = [];
   let fiCount = 0;
   const sweeper = createAustraliaAdsbSweeper({
+    enabled: true, // Explicit opt-in for sweeper unit test (Stage 3.0.5 defaults disabled)
     trackRecorder,
     env: () => ({}),
     now: () => fakeNowMs,
@@ -951,7 +953,7 @@ test('Stage 3.0.4 Gate 5: Mornington/Point Nepean fairway router, AMSA ATON (>25
   );
   assert.equal(winterCove.isAnchored, true);
   assert.equal(winterCove.suppressWakeSpike, true, 'Overnight 11h-stale anchored vessel must trim prior voyage wake');
-  assert.equal(winterCove.points.length, 1);
+  assert.equal(winterCove.points.length, 0);
   assert.equal(formatStalePositionPill(winterCovePosEpoch, nowSec), 'STALE · 11h');
   assert.equal(formatClientStalePill(winterCovePosEpoch, nowSec), 'STALE · 11h');
   assert.equal(formatStalePositionPill(nowSec - 42 * 60, nowSec), 'STALE · 42m');
@@ -1007,7 +1009,7 @@ test('Stage 3.0.4 Gate 5: Mornington/Point Nepean fairway router, AMSA ATON (>25
 
   const mockServerFetch = async (url) => {
     const u = String(url);
-    if (u.includes('globe.adsb.fi/data/traces/74/trace_recent_7c7474.json')) {
+    if (u.includes('globe.adsb.lol/data/traces/74/trace_recent_7c7474.json')) {
       return new Response(
         JSON.stringify({
           icao: '7c7474',
@@ -1200,7 +1202,7 @@ test('Stage 3.0.4 Gate 5: Mornington/Point Nepean fairway router, AMSA ATON (>25
     document.getElementById('oliv-diag-run-ping')?.click();
     await waitUntil(
       () =>
-        document.querySelectorAll('#oliv-diag-feed-list .odm-feed-row').length === 6 &&
+        document.querySelectorAll('#oliv-diag-feed-list .odm-feed-row').length === 7 &&
         document.querySelectorAll('#oliv-diag-trace-relay-list .odm-feed-row').length === 2,
       4000,
     );
@@ -1299,10 +1301,10 @@ test('Stage 3.0.4 Gate 5: Mornington/Point Nepean fairway router, AMSA ATON (>25
   });
 
   assert.equal(mobileAudit.studioClosedOnBoot, true, 'Studio must boot closed on 390x844');
-  assert.equal(
+  assert.match(
     mobileAudit.studioBadgeText,
-    'STAGE 3.0.4 · 8 ENGINES',
-    'Studio header badge must read STAGE 3.0.4 · 8 ENGINES',
+    /^STAGE 3\.0\.[4-9] · 8 ENGINES$/,
+    'Studio header badge must read STAGE 3.0.4+ · 8 ENGINES',
   );
   assert.equal(mobileAudit.traceRelayRows.length, 2);
   const lolRow = mobileAudit.traceRelayRows.find((r) => r.id === 'globe_adsb_lol_traces');
@@ -1346,7 +1348,7 @@ test('Stage 3.0.4 Gate 5: Mornington/Point Nepean fairway router, AMSA ATON (>25
     );
   }
 
-  // Desktop 1440x900 verification: zero closed-boot regressions & Stage 3.0.4 badge
+  // Desktop 1440x900 verification: zero closed-boot regressions & Stage 3.0.4+ badge
   await page.setViewport({
     width: 1440,
     height: 900,
@@ -1373,5 +1375,5 @@ test('Stage 3.0.4 Gate 5: Mornington/Point Nepean fairway router, AMSA ATON (>25
     return { closedOnBoot, badge };
   });
   assert.equal(desktopAudit.closedOnBoot, true, 'Studio must boot closed on 1440x900 desktop');
-  assert.equal(desktopAudit.badge, 'STAGE 3.0.4 · 8 ENGINES');
+  assert.match(desktopAudit.badge, /^STAGE 3\.0\.[4-9] · 8 ENGINES$/);
 });
