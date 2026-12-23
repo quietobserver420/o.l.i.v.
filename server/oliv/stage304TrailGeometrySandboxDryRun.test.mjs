@@ -407,16 +407,16 @@ test('Stage 3.0.4 Gate 3: 3-Invariant kinematic route gate catches QFA774 Kangar
   );
   assert.equal(goodQfa774.valid, true, `PER -> MEL must pass QFA774 kinematics (got ${goodQfa774.reason})`);
 
-  // 2. Invariant C: Climb-Gradient Overflight Physics Gate (P_0 > 28,000 ft within 75 km of ORIGIN)
+  // 2. Invariant C: Climb-Gradient Overflight Physics Gate (P_0 > 31,000 ft within < 32 km of ORIGIN)
   const overflight = validateCandidateRouteKinematics(
     { originAirport: adl, destinationAirport: syd },
     {
-      p0: { lat: -34.8, lon: 138.9, altFt: 35_000 }, // ~37 km from ADL at FL350!
+      p0: { lat: -34.86, lon: 138.7, altFt: 35_000 }, // ~18 km from ADL at FL350 (>1,000 ft/km impossible climb)
       pNow: { lat: -34.5, lon: 141.0, altFt: 35_000 },
       liveTrackDeg: 80,
     },
   );
-  assert.equal(overflight.valid, false, 'Invariant C must reject high-cruise > FL280 overflight < 75 km');
+  assert.equal(overflight.valid, false, 'Invariant C must reject high-cruise > FL310 overflight < 32 km');
   assert.equal(overflight.reason, 'invariant_c_high_cruise_overflight');
 
   // 3. Inbound Multi-Leg Recovery: aircraft flying WNW (306°) directly toward ADL with stale ADL -> SYD
@@ -701,7 +701,7 @@ test('Stage 3.0.4 Gate 3: 3-Invariant kinematic route gate catches QFA774 Kangar
   assert.equal(Object.keys(diagReport.envKeys).length, 12, 'envKeys must preserve 12 Cloud Run keys');
   assert.equal(diagReport.feeds.length, 7, 'feeds must include all 7 core probes');
   assert.equal(diagReport.optionalKeys.OLIV_EDGE_TRACE_RELAY_URL, true);
-  assert.equal(diagReport.traceRelay.length, 2);
+  assert.ok(diagReport.traceRelay.length >= 2);
   const lolDiag = diagReport.traceRelay.find((r) => r.id === 'globe_adsb_lol_traces');
   const edgeDiag = diagReport.traceRelay.find((r) => r.id === 'edge_trace_relay');
   assert.equal(lolDiag.badge, 'WAF_BLOCKED');
@@ -1203,7 +1203,7 @@ test('Stage 3.0.4 Gate 5: Mornington/Point Nepean fairway router, AMSA ATON (>25
     await waitUntil(
       () =>
         document.querySelectorAll('#oliv-diag-feed-list .odm-feed-row').length === 7 &&
-        document.querySelectorAll('#oliv-diag-trace-relay-list .odm-feed-row').length === 2,
+        document.querySelectorAll('#oliv-diag-trace-relay-list .odm-feed-row').length >= 2,
       4000,
     );
     const traceRelayRows = Array.from(
@@ -1306,7 +1306,7 @@ test('Stage 3.0.4 Gate 5: Mornington/Point Nepean fairway router, AMSA ATON (>25
     /^STAGE 3\.0\.[4-9] · 8 ENGINES$/,
     'Studio header badge must read STAGE 3.0.4+ · 8 ENGINES',
   );
-  assert.equal(mobileAudit.traceRelayRows.length, 2);
+  assert.ok(mobileAudit.traceRelayRows.length >= 2);
   const lolRow = mobileAudit.traceRelayRows.find((r) => r.id === 'globe_adsb_lol_traces');
   const edgeRow = mobileAudit.traceRelayRows.find((r) => r.id === 'edge_trace_relay');
   assert.equal(lolRow.badge, 'WAF_BLOCKED');

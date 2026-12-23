@@ -505,7 +505,7 @@ export function installDiagnosticsModal(
       refs.traceRelayList,
       traceRelay,
       checkedAt,
-      'Tap "Run Live Feed Check" to probe globe.adsb.lol ODbL traces and optional OLIV_EDGE_TRACE_RELAY_URL.',
+      'Tap "Run Live Feed Check" to probe OpenSky OAuth2 Tracks (/tracks/all), globe.adsb.lol ODbL traces (4.5s), and optional OLIV_EDGE_TRACE_RELAY_URL.',
     );
   };
 
@@ -675,7 +675,8 @@ export function installDiagnosticsModal(
         feedList,
         el(doc, 'h3', {
           className: 'odm-section-title',
-          textContent: 'Flight Trace Relay (globe.adsb.lol / Edge)',
+          textContent:
+            'Flight Trace Relay (OpenSky OAuth2 / globe.adsb.lol / Edge)',
         }),
         traceRelayList,
       ]),

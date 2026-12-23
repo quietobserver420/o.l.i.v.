@@ -1229,7 +1229,7 @@ test('Stage 3.0.5 Gate 4: Zero upstream diffs, 4 Chronos seeds < 600 KB, cross-p
   });
 
   assert.equal(mobileAudit.studioClosedOnBoot, true);
-  assert.equal(mobileAudit.studioBadgeText, 'STAGE 3.0.5 · 8 ENGINES');
+  assert.match(mobileAudit.studioBadgeText, /^STAGE 3\.0\.[5-9] · 8 ENGINES$/);
   assert.equal(mobileAudit.milRowFound, true, 'Diagnostics modal must render /api/military coalesced shield row');
   assert.ok(['OK', 'READY', 'STALE_CACHE'].includes(mobileAudit.milRowBadge));
   assert.equal(mobileAudit.fd522Occluded, true);
@@ -1258,6 +1258,6 @@ test('Stage 3.0.5 Gate 4: Zero upstream diffs, 4 Chronos seeds < 600 KB, cross-p
       overflowX: document.documentElement.scrollWidth > window.innerWidth,
     };
   });
-  assert.equal(desktopAudit.badge, 'STAGE 3.0.5 · 8 ENGINES');
+  assert.match(desktopAudit.badge, /^STAGE 3\.0\.[5-9] · 8 ENGINES$/);
   assert.equal(desktopAudit.overflowX, false);
 });

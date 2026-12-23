@@ -28,13 +28,19 @@ import {
   isAuthGateEnabled,
 } from './cloudAuthGate.mjs';
 import {
+  OPENSKY_TRACKS_URL,
+  OPENSKY_TRACK_TIMEOUT_MS,
+  createOpenSkyOAuthTokenManager,
+} from './craftTracks.mjs';
+import {
   OPENWATERS_USER_AGENT,
   OPENWATERS_VESSELS_URL,
 } from './openWatersAis.mjs';
 import { sanitizeEnvSecret } from './upstashCache.mjs';
 
 export const DIAGNOSTIC_PING_TIMEOUT_MS = 3_500;
-export const TRACE_RELAY_PROBE_TIMEOUT_MS = 1_500;
+export const TRACE_RELAY_PROBE_TIMEOUT_MS = 4_500;
+export const OPENSKY_TRACKS_PROBE_TIMEOUT_MS = OPENSKY_TRACK_TIMEOUT_MS; // 4,000ms
 
 export const CLOUDRUN_DIAGNOSTIC_KEYS = Object.freeze([
   'GEMINI_API_KEY',
@@ -57,6 +63,7 @@ export const ADSB_LOL_ROUTESET_PROBE_URL = 'https://api.adsb.lol/v2/routeset';
 export const ADSBDB_PROBE_URL = 'https://api.adsbdb.com/v0/callsign/QFA1';
 export const GLOBE_ADSB_LOL_TRACE_PROBE_URL =
   'https://globe.adsb.lol/data/traces/00/000000.json';
+export const OPENSKY_TRACKS_PROBE_URL = `${OPENSKY_TRACKS_URL}?icao24=000000&time=0`;
 export const OPENWATERS_VALID_PROBE_URL = `${OPENWATERS_VESSELS_URL}?bbox=-36,137,-34,139&max_age_moving=30m`;
 const TOMTOM_LEGACY_PROBE_TILE = '12/3626/2478';
 const USGS_CSEP_PROBE_URL =
@@ -254,9 +261,13 @@ export async function runLiveFeedDiagnostics({
   currentEnv = process.env,
   fetchImpl = null,
   timeoutMs = DIAGNOSTIC_PING_TIMEOUT_MS,
+  traceTimeoutMs = null,
+  openSkyTracksTimeoutMs = null,
   allowNetwork = true,
   adsbFiSerializer = null,
+  openSkyTokenManager = null,
   getMilitaryShieldHealth = null,
+  getGnssShieldHealth = null,
 } = {}) {
   const envKeys = inspectCloudRunEnvKeys(currentEnv);
   const edgeRelayUrl = sanitizeEnvSecret(currentEnv?.OLIV_EDGE_TRACE_RELAY_URL);
@@ -270,6 +281,8 @@ export async function runLiveFeedDiagnostics({
     typeof getMilitaryShieldHealth === 'function'
       ? getMilitaryShieldHealth()
       : null;
+  const gnssShield =
+    typeof getGnssShieldHealth === 'function' ? getGnssShieldHealth() : null;
   const militaryShieldFeedRow = buildMilitaryShieldFeedRow(militaryShield);
   const activeFetch =
     typeof fetchImpl === 'function'
@@ -277,6 +290,8 @@ export async function runLiveFeedDiagnostics({
       : (...args) => globalThis.fetch(...args);
 
   if (!allowNetwork && typeof fetchImpl !== 'function') {
+    const hasOpenSkyCreds =
+      envKeys.OPENSKY_CLIENT_ID && envKeys.OPENSKY_CLIENT_SECRET;
     return {
       ok: true,
       checkedAt: new Date().toISOString(),
@@ -284,6 +299,7 @@ export async function runLiveFeedDiagnostics({
       envKeys,
       optionalKeys,
       militaryShield,
+      gnssShield,
       feeds: [
         {
           id: 'adsb_fi_live',
@@ -356,6 +372,16 @@ export async function runLiveFeedDiagnostics({
         },
       ],
       traceRelay: [
+        {
+          id: 'opensky_oauth2_tracks',
+          label: 'OpenSky OAuth2 Tracks (/tracks/all)',
+          reachable: false,
+          status: null,
+          badge: hasOpenSkyCreds ? 'OFFLINE' : 'MISSING_ENV',
+          severity: 'missing',
+          latencyMs: 0,
+          detail: hasOpenSkyCreds ? 'STATELESS_OFFLINE_DRY_RUN' : 'MISSING_ENV',
+        },
         {
           id: 'globe_adsb_lol_traces',
           label: 'globe.adsb.lol ODbL Traces',
@@ -694,8 +720,106 @@ export async function runLiveFeedDiagnostics({
     }),
   ]);
 
-  const traceTimeoutMs = Math.min(timeoutMs, TRACE_RELAY_PROBE_TIMEOUT_MS);
+  const effectiveTraceTimeoutMs =
+    traceTimeoutMs !== null && Number.isFinite(Number(traceTimeoutMs))
+      ? Number(traceTimeoutMs)
+      : timeoutMs < DIAGNOSTIC_PING_TIMEOUT_MS
+        ? timeoutMs
+        : TRACE_RELAY_PROBE_TIMEOUT_MS;
+  const effectiveOpenSkyTracksTimeoutMs =
+    openSkyTracksTimeoutMs !== null &&
+    Number.isFinite(Number(openSkyTracksTimeoutMs))
+      ? Number(openSkyTracksTimeoutMs)
+      : timeoutMs < DIAGNOSTIC_PING_TIMEOUT_MS
+        ? timeoutMs
+        : OPENSKY_TRACKS_PROBE_TIMEOUT_MS;
+  const effectiveOpenSkyTokenManager =
+    openSkyTokenManager && typeof openSkyTokenManager.getToken === 'function'
+      ? openSkyTokenManager
+      : createOpenSkyOAuthTokenManager({
+          fetchImpl: activeFetch,
+          timeoutMs: effectiveOpenSkyTracksTimeoutMs,
+        });
+
   const traceRelay = await Promise.all([
+    timedProbe(
+      'opensky_oauth2_tracks',
+      'OpenSky OAuth2 Tracks (/tracks/all)',
+      async () => {
+        if (!envKeys.OPENSKY_CLIENT_ID || !envKeys.OPENSKY_CLIENT_SECRET) {
+          return {
+            reachable: false,
+            status: null,
+            badge: 'MISSING_ENV',
+            severity: 'missing',
+            detail: 'MISSING_ENV',
+          };
+        }
+        const tokenRes =
+          await effectiveOpenSkyTokenManager.getToken(currentEnv);
+        if (!tokenRes?.token) {
+          if (tokenRes?.timedOut) {
+            return {
+              reachable: false,
+              status: null,
+              badge: 'TIMEOUT',
+              severity: 'warn',
+              detail: 'OAUTH2_TOKEN_TIMEOUT',
+            };
+          }
+          const st = Number(tokenRes?.status) || 502;
+          const cls = classifyDiagnosticHttpStatus(st);
+          return {
+            reachable: false,
+            status: st,
+            badge: cls.badge,
+            severity: cls.severity,
+            detail:
+              st === 401 || st === 403
+                ? 'OAUTH2_REJECTED'
+                : `OAUTH2_HTTP_${st}`,
+          };
+        }
+        const resp = await activeFetch(OPENSKY_TRACKS_PROBE_URL, {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+            Authorization: `Bearer ${tokenRes.token}`,
+            'User-Agent': DIAG_USER_AGENT,
+          },
+          signal: AbortSignal.timeout(effectiveOpenSkyTracksTimeoutMs),
+        });
+        void resp.body?.cancel?.().catch?.(() => {});
+        if (resp.status === 404) {
+          return {
+            reachable: true,
+            status: 404,
+            allow404Reachable: true,
+            badge: 'HOST_OK',
+            severity: 'ok',
+            detail: 'OAUTH2_TRACKS_REACHABLE_404',
+          };
+        }
+        if (resp.status === 401) {
+          effectiveOpenSkyTokenManager.invalidate?.();
+        }
+        const cls = classifyDiagnosticHttpStatus(resp.status);
+        return {
+          reachable: cls.reachable,
+          status: resp.status,
+          badge: cls.badge,
+          severity: cls.severity,
+          detail: cls.reachable
+            ? 'OAUTH2_TRACKS_OK'
+            : resp.status === 429
+              ? 'RATE_LIMITED'
+              : resp.status === 403
+                ? 'WAF_BLOCKED'
+                : `HTTP_${resp.status}`,
+        };
+      },
+    ),
+
     timedProbe(
       'globe_adsb_lol_traces',
       'globe.adsb.lol ODbL Traces',
@@ -704,9 +828,10 @@ export async function runLiveFeedDiagnostics({
           method: 'GET',
           headers: {
             Accept: 'application/json',
+            'Accept-Encoding': 'gzip, br',
             'User-Agent': DIAG_USER_AGENT,
           },
-          signal: AbortSignal.timeout(traceTimeoutMs),
+          signal: AbortSignal.timeout(effectiveTraceTimeoutMs),
         });
         void resp.body?.cancel?.().catch?.(() => {});
         if (resp.status === 404) {
@@ -754,7 +879,7 @@ export async function runLiveFeedDiagnostics({
             Accept: 'application/json',
             'User-Agent': DIAG_USER_AGENT,
           },
-          signal: AbortSignal.timeout(traceTimeoutMs),
+          signal: AbortSignal.timeout(effectiveTraceTimeoutMs),
         });
         void resp.body?.cancel?.().catch?.(() => {});
         if (resp.status === 404) {
@@ -790,6 +915,7 @@ export async function runLiveFeedDiagnostics({
     envKeys,
     optionalKeys,
     militaryShield,
+    gnssShield,
     feeds: probes,
     traceRelay,
   };
@@ -802,8 +928,12 @@ export function createDiagnosticsMiddleware({
   env = () => process.env,
   fetchImpl = null,
   timeoutMs = DIAGNOSTIC_PING_TIMEOUT_MS,
+  traceTimeoutMs = null,
+  openSkyTracksTimeoutMs = null,
   adsbFiSerializer = null,
+  openSkyTokenManager = null,
   getMilitaryShieldHealth = null,
+  getGnssShieldHealth = null,
 } = {}) {
   return sameSiteGated(async (req, res, next) => {
     const currentEnv = env() || {};
@@ -830,9 +960,13 @@ export function createDiagnosticsMiddleware({
         currentEnv,
         fetchImpl,
         timeoutMs,
+        traceTimeoutMs,
+        openSkyTracksTimeoutMs,
         allowNetwork,
         adsbFiSerializer,
+        openSkyTokenManager,
         getMilitaryShieldHealth,
+        getGnssShieldHealth,
       });
       return sendJson(res, 200, report);
     }

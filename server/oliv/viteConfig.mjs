@@ -25,9 +25,11 @@ import {
 } from '../../src/oliv/viteOlivPlugin.mjs';
 import {
   createAdsbFiSerializer,
+  createGnssIntegrityShieldMiddleware,
   createMilitaryShieldMiddleware,
   createOpenWatersTrackGuard,
   createPassiveResponseTapMiddleware,
+  createSmartLayerErrorShieldMiddleware,
   readsbAircraftToStateRows,
 } from './adsbFeedShield.mjs';
 import { createCelestrakBridgeMiddleware } from './celestrakBridge.mjs';
@@ -37,6 +39,8 @@ import {
 } from './chronosRoutes.mjs';
 import {
   createCraftTracksMiddleware,
+  createOpenSkyOAuthTokenManager,
+  createOpenSkyTracksBreaker,
   createRollingObservationBuffer,
 } from './craftTracks.mjs';
 import { createDiagnosticsMiddleware } from './diagnosticsRoutes.mjs';
@@ -84,9 +88,12 @@ const OLIV_MANIFEST_JSON = `${JSON.stringify(OLIV_MANIFEST, null, 2)}\n`;
  * `adsb.fi` serializer, coalesced `/api/military` shield defeating Upstream
  * Issue #2589 `adsb.lol` UA hang, passive Express response tap into bounded
  * `<= 12 MB` LRU + 15s Upstash flush, zero unsolicited background sweeper
- * timers), built-in diagnostics ping, service worker, runtime config, and
- * capability endpoints ahead of upstream provider defaults (while still
- * running AFTER `api-response-headers` and `host-check`).
+ * timers), Stage 3.0.6 independent OpenSky OAuth2 `/api/tracks/all` full-history
+ * token manager + breaker, coalesced `/api/gnss-integrity` shield + smart-layer
+ * transient 502/503/504/429 stale-cache shield, built-in diagnostics ping,
+ * service worker, runtime config, and capability endpoints ahead of upstream
+ * provider defaults (while still running AFTER `api-response-headers` and
+ * `host-check`).
  */
 export function olivServerPlugin(options = {}) {
   const env = options.env || (() => process.env);
@@ -96,6 +103,11 @@ export function olivServerPlugin(options = {}) {
     : {};
 
   const openSkyBreaker = options.openSkyBreaker || createSharedOpenSkyBreaker();
+  const openSkyTracksBreaker =
+    options.openSkyTracksBreaker || createOpenSkyTracksBreaker();
+  const openSkyTokenManager =
+    options.openSkyTokenManager ||
+    createOpenSkyOAuthTokenManager({ ...fetchOpt });
   const traceHostBreaker =
     options.traceHostBreaker || createHostCooldownBreaker();
   const adsbFiSerializer =
@@ -168,6 +180,13 @@ export function olivServerPlugin(options = {}) {
       recordFlightStatesToRolling(rows, nowSec, `military_${source}`);
     },
   });
+  const gnssIntegrityShield = createGnssIntegrityShieldMiddleware({
+    env,
+    ...fetchOpt,
+    ...cacheOpt,
+    adsbFiSerializer,
+  });
+  const smartLayerErrorShield = createSmartLayerErrorShieldMiddleware();
   const passiveResponseTap = createPassiveResponseTapMiddleware({
     trackRecorder,
     onFlightStates: recordFlightStatesToRolling,
@@ -175,7 +194,9 @@ export function olivServerPlugin(options = {}) {
   const craftTracks = createCraftTracksMiddleware({
     env,
     ...fetchOpt,
-    openSkyBreaker,
+    // Independent OpenSky `/tracks/*` credit bucket & circuit breaker (decoupled from `/api/flights` `/states/*`).
+    openSkyTracksBreaker,
+    openSkyTokenManager,
     traceHostBreaker,
     adsbFiSerializer,
     openWatersTrackGuard,
@@ -188,7 +209,9 @@ export function olivServerPlugin(options = {}) {
     env,
     ...fetchOpt,
     adsbFiSerializer,
+    openSkyTokenManager,
     getMilitaryShieldHealth: () => militaryShield.getHealth(),
+    getGnssShieldHealth: () => gnssIntegrityShield.getHealth(),
   });
   const celestrak = createCelestrakBridgeMiddleware({
     env,
@@ -256,6 +279,7 @@ export function olivServerPlugin(options = {}) {
       });
     }
     server.middlewares.use(staleFeedCache);
+    server.middlewares.use(smartLayerErrorShield);
     server.middlewares.use(passiveResponseTap);
     server.middlewares.use('/api/oliv/chronos', chronosRoutes);
     server.middlewares.use('/api/oliv/tracks', craftTracks);
@@ -272,6 +296,7 @@ export function olivServerPlugin(options = {}) {
     server.middlewares.use('/api/vessels', vessels);
     server.middlewares.use('/api/flights', flights);
     server.middlewares.use('/api/military', militaryShield);
+    server.middlewares.use('/api/gnss-integrity', gnssIntegrityShield);
     server.middlewares.use('/api/openaq', openAq);
     server.middlewares.use('/api/tomtom', tomTomSanitizer);
     server.middlewares.use('/api/regional-brief', regionalBrief);

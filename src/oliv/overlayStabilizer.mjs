@@ -77,13 +77,48 @@ const _originPillRect = {
   frameStamp: -1,
 };
 
+// Pre-allocated extra custom trail pill occlusion slots (slot 1 = `<CALLSIGN> TAKEOFF`
+// / `<SHIP> DEP`, slots 2..3 = auxiliary custom trail pills). Zero per-frame allocs.
+export const MAX_CUSTOM_TRAIL_PILL_RECTS = 4;
+const _customTrailPillRects = [
+  _originPillRect,
+  {
+    active: false,
+    label: '',
+    left: 0,
+    top: 0,
+    right: 0,
+    bottom: 0,
+    frameStamp: -1,
+  },
+  {
+    active: false,
+    label: '',
+    left: 0,
+    top: 0,
+    right: 0,
+    bottom: 0,
+    frameStamp: -1,
+  },
+  {
+    active: false,
+    label: '',
+    left: 0,
+    top: 0,
+    right: 0,
+    bottom: 0,
+    frameStamp: -1,
+  },
+];
+
 // Pre-allocated scratch buffers for zero-allocation callout pill budgeting.
 const _scratchIndices = new Int32Array(MAX_CALLOUT_SCRATCH);
 const _scratchScores = new Float64Array(MAX_CALLOUT_SCRATCH);
 const _scratchKeepFlags = new Uint8Array(MAX_CALLOUT_SCRATCH);
 
 /**
- * Reset hysteresis, selected card rect & origin pill rect state (used on selection clear or tests).
+ * Reset hysteresis, selected card rect & all custom trail/origin pill rect state
+ * (used on selection clear or tests).
  */
 export function resetOverlayStabilizerState() {
   _cardState.key = '';
@@ -97,13 +132,16 @@ export function resetOverlayStabilizerState() {
   _selectedRect.right = 0;
   _selectedRect.bottom = 0;
   _selectedRect.frameStamp = -1;
-  _originPillRect.active = false;
-  _originPillRect.label = '';
-  _originPillRect.left = 0;
-  _originPillRect.top = 0;
-  _originPillRect.right = 0;
-  _originPillRect.bottom = 0;
-  _originPillRect.frameStamp = -1;
+  for (let i = 0; i < MAX_CUSTOM_TRAIL_PILL_RECTS; i += 1) {
+    const slot = _customTrailPillRects[i];
+    slot.active = false;
+    slot.label = '';
+    slot.left = 0;
+    slot.top = 0;
+    slot.right = 0;
+    slot.bottom = 0;
+    slot.frameStamp = -1;
+  }
 }
 
 /**
@@ -286,6 +324,92 @@ export function overlapsSelectedCardRect(x, y, w, h, rect = _selectedRect) {
 }
 
 /**
+ * Record any custom trail pill's screen bounding box (`+ 10px` margin) into a
+ * pre-allocated slot (`0` = `<ORIGIN> DEP`, `1` = `<CALLSIGN> TAKEOFF` /
+ * `<SHIP> DEP`, `2..3` = auxiliary trail pills) so unselected background pills
+ * (`WHB FL004`, `FD522`) never overlap custom trail badges. Zero per-frame allocs.
+ */
+export function setCustomTrailPillRect(
+  slotIdx,
+  x,
+  y,
+  w,
+  h,
+  label = '',
+  margin = ORIGIN_PILL_OCCLUSION_MARGIN_PX,
+  frameStamp = 0,
+) {
+  const idx =
+    Number.isInteger(slotIdx) &&
+    slotIdx >= 0 &&
+    slotIdx < MAX_CUSTOM_TRAIL_PILL_RECTS
+      ? slotIdx
+      : 0;
+  const slot = _customTrailPillRects[idx];
+  if (
+    !Number.isFinite(x) ||
+    !Number.isFinite(y) ||
+    !Number.isFinite(w) ||
+    !Number.isFinite(h) ||
+    w <= 0 ||
+    h <= 0
+  ) {
+    slot.active = false;
+    slot.label = '';
+    return;
+  }
+  const rx = Math.round(x);
+  const ry = Math.round(y);
+  const rw = Math.round(w);
+  const rh = Math.round(h);
+  const pad = Number.isFinite(margin)
+    ? margin
+    : ORIGIN_PILL_OCCLUSION_MARGIN_PX;
+  slot.active = true;
+  slot.label = label || '';
+  slot.left = rx - pad;
+  slot.top = ry - pad;
+  slot.right = rx + rw + pad;
+  slot.bottom = ry + rh + pad;
+  slot.frameStamp = frameStamp;
+}
+
+export function clearCustomTrailPillRect(slotIdx = -1) {
+  if (
+    Number.isInteger(slotIdx) &&
+    slotIdx >= 0 &&
+    slotIdx < MAX_CUSTOM_TRAIL_PILL_RECTS
+  ) {
+    _customTrailPillRects[slotIdx].active = false;
+    _customTrailPillRects[slotIdx].label = '';
+    return;
+  }
+  for (let i = 0; i < MAX_CUSTOM_TRAIL_PILL_RECTS; i += 1) {
+    _customTrailPillRects[i].active = false;
+    _customTrailPillRects[i].label = '';
+  }
+}
+
+export function getCustomTrailPillRectsSnapshot() {
+  const out = [];
+  for (let i = 0; i < MAX_CUSTOM_TRAIL_PILL_RECTS; i += 1) {
+    const s = _customTrailPillRects[i];
+    if (s.active) {
+      out.push({
+        slot: i,
+        active: true,
+        label: s.label,
+        left: s.left,
+        top: s.top,
+        right: s.right,
+        bottom: s.bottom,
+      });
+    }
+  }
+  return out;
+}
+
+/**
  * Record the currently active `<ORIGIN> DEP` label pill's screen bounding box
  * (`+ 10px` margin) so unselected background pills (`FD522`) hide cleanly
  * rather than overlapping `ADL DEP` or `MEL DEP`. Zero per-frame allocations.
@@ -299,36 +423,11 @@ export function setOriginPillRect(
   margin = ORIGIN_PILL_OCCLUSION_MARGIN_PX,
   frameStamp = 0,
 ) {
-  if (
-    !Number.isFinite(x) ||
-    !Number.isFinite(y) ||
-    !Number.isFinite(w) ||
-    !Number.isFinite(h) ||
-    w <= 0 ||
-    h <= 0
-  ) {
-    _originPillRect.active = false;
-    return;
-  }
-  const rx = Math.round(x);
-  const ry = Math.round(y);
-  const rw = Math.round(w);
-  const rh = Math.round(h);
-  const pad = Number.isFinite(margin)
-    ? margin
-    : ORIGIN_PILL_OCCLUSION_MARGIN_PX;
-  _originPillRect.active = true;
-  _originPillRect.label = label || '';
-  _originPillRect.left = rx - pad;
-  _originPillRect.top = ry - pad;
-  _originPillRect.right = rx + rw + pad;
-  _originPillRect.bottom = ry + rh + pad;
-  _originPillRect.frameStamp = frameStamp;
+  setCustomTrailPillRect(0, x, y, w, h, label, margin, frameStamp);
 }
 
 export function clearOriginPillRect() {
-  _originPillRect.active = false;
-  _originPillRect.label = '';
+  clearCustomTrailPillRect(0);
 }
 
 export function getOriginPillRectSnapshot() {
@@ -343,15 +442,41 @@ export function getOriginPillRectSnapshot() {
 }
 
 /**
- * Zero-allocation AABB overlap test against the active `<ORIGIN> DEP` label
- * screen bounding box (which already includes the `+ 10px` occlusion margin).
+ * Zero-allocation AABB overlap test against ALL active custom trail pill
+ * bounding boxes (`<ORIGIN> DEP`, `<CALLSIGN> TAKEOFF`, `<SHIP> DEP`, etc.,
+ * each with `+ 10px` occlusion margin baked in).
  */
-export function overlapsOriginPillRect(x, y, w, h, rect = _originPillRect) {
-  if (!rect || !rect.active) return false;
+export function overlapsCustomTrailPillRect(x, y, w, h) {
   if (w <= 0 || h <= 0) return false;
-  return (
-    x < rect.right && x + w > rect.left && y < rect.bottom && y + h > rect.top
-  );
+  for (let i = 0; i < MAX_CUSTOM_TRAIL_PILL_RECTS; i += 1) {
+    const rect = _customTrailPillRects[i];
+    if (!rect.active) continue;
+    if (
+      x < rect.right &&
+      x + w > rect.left &&
+      y < rect.bottom &&
+      y + h > rect.top
+    ) {
+      return true;
+    }
+  }
+  return false;
+}
+
+/**
+ * Zero-allocation AABB overlap test against the active `<ORIGIN> DEP` and
+ * `<CALLSIGN> TAKEOFF` custom trail label screen bounding boxes (which already
+ * include the `+ 10px` occlusion margin).
+ */
+export function overlapsOriginPillRect(x, y, w, h, rect = null) {
+  if (w <= 0 || h <= 0) return false;
+  if (rect) {
+    if (!rect.active) return false;
+    return (
+      x < rect.right && x + w > rect.left && y < rect.bottom && y + h > rect.top
+    );
+  }
+  return overlapsCustomTrailPillRect(x, y, w, h);
 }
 
 /**
@@ -709,6 +834,10 @@ export function installOverlayStabilizer(targetWindow = globalThis) {
   targetWindow.__OLIV_SET_ORIGIN_PILL_RECT__ = setOriginPillRect;
   targetWindow.__OLIV_CLEAR_ORIGIN_PILL_RECT__ = clearOriginPillRect;
   targetWindow.__OLIV_OVERLAPS_ORIGIN_PILL__ = overlapsOriginPillRect;
+  targetWindow.__OLIV_SET_CUSTOM_TRAIL_PILL_RECT__ = setCustomTrailPillRect;
+  targetWindow.__OLIV_CLEAR_CUSTOM_TRAIL_PILL_RECT__ = clearCustomTrailPillRect;
+  targetWindow.__OLIV_OVERLAPS_CUSTOM_TRAIL_PILL__ =
+    overlapsCustomTrailPillRect;
   targetWindow.__OLIV_BUDGET_DETECTION_CALLOUTS__ = budgetDetectionCallouts;
   targetWindow.__OLIV_PILL_BUDGET_FOR_WIDTH__ = backgroundPillBudgetForWidth;
   targetWindow.__OLIV_SHOULD_SUPPRESS_FAR_PILL__ =
@@ -725,6 +854,10 @@ export function installOverlayStabilizer(targetWindow = globalThis) {
     setOriginPillRect,
     clearOriginPillRect,
     overlapsOriginPillRect,
+    setCustomTrailPillRect,
+    clearCustomTrailPillRect,
+    overlapsCustomTrailPillRect,
+    getCustomTrailPillRectsSnapshot,
     budgetDetectionCallouts,
     backgroundPillBudgetForWidth,
     shouldSuppressFarUnnamedOrBeaconPill,
@@ -746,6 +879,9 @@ export function installOverlayStabilizer(targetWindow = globalThis) {
       delete targetWindow.__OLIV_SET_ORIGIN_PILL_RECT__;
       delete targetWindow.__OLIV_CLEAR_ORIGIN_PILL_RECT__;
       delete targetWindow.__OLIV_OVERLAPS_ORIGIN_PILL__;
+      delete targetWindow.__OLIV_SET_CUSTOM_TRAIL_PILL_RECT__;
+      delete targetWindow.__OLIV_CLEAR_CUSTOM_TRAIL_PILL_RECT__;
+      delete targetWindow.__OLIV_OVERLAPS_CUSTOM_TRAIL_PILL__;
       delete targetWindow.__OLIV_BUDGET_DETECTION_CALLOUTS__;
       delete targetWindow.__OLIV_PILL_BUDGET_FOR_WIDTH__;
       delete targetWindow.__OLIV_SHOULD_SUPPRESS_FAR_PILL__;

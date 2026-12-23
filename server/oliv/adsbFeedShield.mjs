@@ -24,9 +24,14 @@
 
 import { gunzipSync } from 'node:zlib';
 import {
+  GNSS_CLASSIFIER,
+  normalizeGnssAircraft,
+} from '../../src/layers/gnss/records.js';
+import {
   coalesceProxyRequest,
   readResponseJsonCapped,
 } from '../providers/common/http.js';
+import { gnssIntegrityAnchor } from '../providers/gnssIntegrity.js';
 import { createUpstashCache } from './upstashCache.mjs';
 
 export const OLIV_PLANETARY_USER_AGENT =
@@ -43,6 +48,22 @@ export const AIRPLANES_LIVE_MIL_URL = 'https://api.airplanes.live/v2/mil';
 export const MILITARY_FRESH_CACHE_MS = 30_000;
 export const MILITARY_STALE_MAX_MS = 15 * 60_000;
 export const MILITARY_FAILOVER_TIMEOUT_MS = 3_500;
+
+export const GNSS_FRESH_CACHE_MS = 60_000;
+export const GNSS_STALE_MAX_MS = 15 * 60_000;
+export const GNSS_CACHE_MAX_ANCHORS = 64;
+
+export const SMART_LAYER_SHIELD_PREFIXES = Object.freeze([
+  '/api/gnss-integrity',
+  '/api/military',
+  '/api/flights',
+  '/api/cctv',
+  '/api/transit',
+  '/api/gbfs',
+  '/api/air-quality',
+  '/api/news',
+]);
+export const SMART_LAYER_SHIELD_STALE_TTL_MS = 15 * 60_000;
 
 export const OPENWATERS_TRACK_MAX_PER_MIN = 8;
 export const OPENWATERS_TRACK_WINDOW_MS = 60_000;
@@ -971,6 +992,536 @@ export function createPassiveResponseTapMiddleware({
     tappedVesselResponses,
     tappedContactsTotal,
   });
+
+  return middleware;
+}
+
+/**
+ * Stage 3.0.6 — Coalesced `/api/gnss-integrity` Shield (`adsb.fi` v3 serialized
+ * backend defeating `api.adsb.lol` UA hang / `500 req/day` `HTTP 502` `LOAD FAILED`):
+ *  - `60s` fresh cache + `15m` stale-if-error cache (`X-Data-Stale: 1`)
+ *  - Single-flight per-anchor coalescing (`coalesceProxyRequest`)
+ *  - Routes to serialized `opendata.adsb.fi/api/v3/lat/{lat}/lon/{lon}/dist/250`
+ *    and maps `{ aircraft | ac }` into upstream's exact `normalizeGnssAircraft`
+ *    response schema (`{ fetchedAt, anchor, radiusNm, classifier, rows, ageMs, stale }`).
+ *  - Returns cached stale or schema-valid empty `HTTP 200` on upstream timeout
+ *    instead of `HTTP 502` so zooming with `Smart layers: ON` never flashes `LOAD FAILED`.
+ */
+export function createGnssIntegrityShieldMiddleware({
+  adsbFiSerializer = null,
+  fetchImpl = null,
+  env = () => process.env,
+  now = () => Date.now(),
+  timeoutMs = ADSB_FI_REQUEST_TIMEOUT_MS,
+  freshCacheMs = GNSS_FRESH_CACHE_MS,
+  staleMaxMs = GNSS_STALE_MAX_MS,
+  maxAnchors = GNSS_CACHE_MAX_ANCHORS,
+  upstashCache = null,
+} = {}) {
+  const effectiveFetch =
+    typeof fetchImpl === 'function'
+      ? fetchImpl
+      : (...args) => globalThis.fetch(...args);
+  const serializer =
+    adsbFiSerializer ||
+    createAdsbFiSerializer({ fetchImpl: effectiveFetch, now, timeoutMs });
+  const redis =
+    upstashCache || createUpstashCache({ env, fetchImpl: effectiveFetch });
+
+  const anchorCache = new Map(); // `${lat},${lon}` -> { value, savedAt }
+  const inFlight = new Map();
+  let freshHits = 0;
+  let coalescedHits = 0;
+  let liveMisses = 0;
+  let staleServes = 0;
+  let emptyFallbackServes = 0;
+  let lastError = null;
+  let lastLatencyMs = 0;
+
+  function serveJson(
+    res,
+    status,
+    payload,
+    { stale = false, cacheStatus = 'MISS', source = 'adsb.fi' } = {},
+  ) {
+    if (res.destroyed || res.writableEnded) return;
+    res.writeHead(status, {
+      'Content-Type': 'application/json; charset=utf-8',
+      'Cache-Control': 'no-store',
+      ...(status === 405 ? { Allow: 'GET' } : {}),
+      'X-Feed-Source': source,
+      'X-Feed-Cache': cacheStatus,
+      'X-Gnss-Shield': 'stage306-adsb-fi',
+      ...(stale ? { 'X-Data-Stale': '1' } : {}),
+    });
+    res.end(JSON.stringify(payload));
+  }
+
+  function extractGnssPayload(raw, anchor) {
+    if (!raw || typeof raw !== 'object') return null;
+    const ac = Array.isArray(raw.ac)
+      ? raw.ac
+      : Array.isArray(raw.aircraft)
+        ? raw.aircraft
+        : null;
+    if (!ac) return null;
+    const rows = normalizeGnssAircraft({ ...raw, ac });
+    if (!rows) return null;
+    const currentNow = now();
+    const rawNow = Number(raw.now);
+    const fetchedAt =
+      Number.isFinite(rawNow) && rawNow > 0
+        ? Math.min(currentNow, rawNow > 10_000_000_000 ? rawNow : rawNow * 1000)
+        : currentNow;
+    return {
+      fetchedAt,
+      anchor: { lat: anchor.lat, lon: anchor.lon },
+      radiusNm: ADSB_FI_MAX_DIST_NM,
+      classifier: GNSS_CLASSIFIER.id,
+      rows,
+    };
+  }
+
+  const middleware = async (req, res) => {
+    if (req.method !== 'GET') {
+      return serveJson(res, 405, { error: 'method_not_allowed' });
+    }
+    const reqPath = String(req.url || '/').split('?')[0];
+    if (reqPath !== '/' && reqPath !== '') {
+      return serveJson(res, 404, { error: 'unknown_route' });
+    }
+    const anchor = gnssIntegrityAnchor(req.url);
+    if (!anchor) {
+      return serveJson(res, 400, { error: 'invalid_anchor' });
+    }
+
+    const key = `${anchor.lat},${anchor.lon}`;
+    const currentNow = now();
+    const existing = anchorCache.get(key);
+    if (existing && currentNow - existing.savedAt < freshCacheMs) {
+      freshHits += 1;
+      const ageMs = Math.max(0, currentNow - existing.value.fetchedAt);
+      return serveJson(
+        res,
+        200,
+        { ...existing.value, ageMs },
+        { stale: false, cacheStatus: 'HIT', source: 'adsb.fi' },
+      );
+    }
+
+    try {
+      const t0 = now();
+      const refresh = coalesceProxyRequest(inFlight, key, async () => {
+        const url = buildAdsbFiV3GeoUrl(
+          anchor.lat,
+          anchor.lon,
+          ADSB_FI_MAX_DIST_NM,
+        );
+        const fiRes = await serializer.fetchJson(url, {
+          ...(typeof fetchImpl === 'function'
+            ? { fetchOverride: fetchImpl }
+            : {}),
+          maxBytes: MAX_MIL_BYTES,
+        });
+        if (!fiRes.ok || !fiRes.data) {
+          throw new Error(
+            fiRes.coolingDown
+              ? 'adsb_fi_cooling_down'
+              : `adsb_fi_http_${fiRes.status || 502}`,
+          );
+        }
+        const value = extractGnssPayload(fiRes.data, anchor);
+        if (!value) {
+          throw new Error('gnss_invalid_payload');
+        }
+        const savedAt = now();
+        const entry = { value, savedAt };
+        anchorCache.delete(key);
+        anchorCache.set(key, entry);
+        while (anchorCache.size > maxAnchors) {
+          anchorCache.delete(anchorCache.keys().next().value);
+        }
+        lastError = null;
+        lastLatencyMs = Math.max(0, savedAt - t0);
+        if (redis.isEnabled()) {
+          void redis.setJson(
+            `gnss:shield:${key}`,
+            { value, savedAt },
+            Math.round(staleMaxMs / 1000),
+          );
+        }
+        return entry;
+      });
+      if (refresh.shared) coalescedHits += 1;
+
+      const entry = await refresh.promise;
+      liveMisses += 1;
+      const ageMs = Math.max(0, now() - entry.value.fetchedAt);
+      return serveJson(
+        res,
+        200,
+        { ...entry.value, ageMs },
+        {
+          stale: false,
+          cacheStatus: refresh.shared ? 'INFLIGHT' : 'MISS',
+          source: 'adsb.fi',
+        },
+      );
+    } catch (err) {
+      lastError = String(err?.message || 'gnss_upstream_unavailable');
+      const failNow = now();
+      if (existing && failNow - existing.savedAt <= staleMaxMs) {
+        staleServes += 1;
+        const ageMs = Math.max(0, failNow - existing.value.fetchedAt);
+        return serveJson(
+          res,
+          200,
+          { ...existing.value, ageMs, stale: true },
+          { stale: true, cacheStatus: 'STALE', source: 'adsb.fi' },
+        );
+      }
+      if (redis.isEnabled()) {
+        try {
+          const remote = await redis.getJson(`gnss:shield:${key}`);
+          if (
+            remote?.value &&
+            Array.isArray(remote.value.rows) &&
+            failNow - Number(remote.savedAt || 0) <= staleMaxMs
+          ) {
+            const entry = {
+              value: remote.value,
+              savedAt: Number(remote.savedAt || failNow),
+            };
+            anchorCache.set(key, entry);
+            staleServes += 1;
+            const ageMs = Math.max(0, failNow - entry.value.fetchedAt);
+            return serveJson(
+              res,
+              200,
+              { ...entry.value, ageMs, stale: true },
+              { stale: true, cacheStatus: 'UPSTASH-STALE', source: 'adsb.fi' },
+            );
+          }
+        } catch {
+          /* non-fatal redis stale lookup */
+        }
+      }
+      // Never return HTTP 502 LOAD FAILED when upstream times out cold:
+      // emit schema-valid empty 200 payload with X-Data-Stale: 1.
+      emptyFallbackServes += 1;
+      return serveJson(
+        res,
+        200,
+        {
+          fetchedAt: failNow,
+          anchor: { lat: anchor.lat, lon: anchor.lon },
+          radiusNm: ADSB_FI_MAX_DIST_NM,
+          classifier: GNSS_CLASSIFIER.id,
+          rows: [],
+          ageMs: 0,
+          stale: true,
+        },
+        { stale: true, cacheStatus: 'EMPTY-STALE', source: 'adsb.fi' },
+      );
+    }
+  };
+
+  middleware.getHealth = (atMs = now()) => ({
+    ok: true,
+    shield: 'gnss-coalesced-v306',
+    cachedAnchors: anchorCache.size,
+    freshCacheMs,
+    staleMaxMs,
+    freshHits,
+    coalescedHits,
+    liveMisses,
+    staleServes,
+    emptyFallbackServes,
+    lastLatencyMs,
+    lastError,
+    adsbFiSerializer: serializer.getStats(atMs),
+  });
+
+  middleware.clearCache = () => {
+    anchorCache.clear();
+    inFlight.clear();
+    lastError = null;
+  };
+
+  return middleware;
+}
+
+/**
+ * Stage 3.0.6 — Non-Invasive Smart-Layer Response Error Shield:
+ * Mounted ahead of optional viewport smart-layer routes (`/api/gnss-integrity`,
+ * `/api/military`, `/api/flights`, `/api/cctv`, `/api/transit`, `/api/gbfs`,
+ * `/api/air-quality`, `/api/news`). Caches valid `2xx` JSON payloads and
+ * seamlessly serves last-known-good `HTTP 200` (`X-Data-Stale: 1`) whenever an
+ * upstream provider throws transient `502`/`503`/`504`/`429`, preventing red
+ * `LOAD FAILED` toasts during globe exploration.
+ */
+export function createSmartLayerErrorShieldMiddleware({
+  now = () => Date.now(),
+  prefixes = SMART_LAYER_SHIELD_PREFIXES,
+  maxEntries = 256,
+  maxBodyBytes = 4 * 1024 * 1024,
+  staleTtlMs = SMART_LAYER_SHIELD_STALE_TTL_MS,
+} = {}) {
+  const exactCache = new Map(); // exactUrlKey -> { body, contentType, contentEncoding, cachedAt }
+  const pathFallbackCache = new Map(); // pathname -> { body, contentType, contentEncoding, cachedAt }
+  let cachedResponses = 0;
+  let shieldedErrors = 0;
+
+  function matchPrefix(pathname) {
+    for (let i = 0; i < prefixes.length; i += 1) {
+      const p = prefixes[i];
+      if (pathname === p || pathname.startsWith(`${p}/`)) return p;
+    }
+    return null;
+  }
+
+  function storeLru(map, key, entry, cap) {
+    map.delete(key);
+    map.set(key, entry);
+    while (map.size > cap) {
+      map.delete(map.keys().next().value);
+    }
+  }
+
+  function lookupStale(exactKey, pathname, atMs) {
+    const exact = exactCache.get(exactKey);
+    if (exact && atMs - exact.cachedAt <= staleTtlMs) {
+      return exact;
+    }
+    const fallback = pathFallbackCache.get(pathname);
+    if (fallback && atMs - fallback.cachedAt <= staleTtlMs) {
+      return fallback;
+    }
+    return null;
+  }
+
+  function isJsonContentType(ct) {
+    const lower = String(ct || '').toLowerCase();
+    return lower.includes('application/json') || lower.includes('+json');
+  }
+
+  function isStreamingContentType(ct) {
+    const lower = String(ct || '').toLowerCase();
+    return (
+      lower.includes('text/event-stream') ||
+      lower.includes('image/') ||
+      lower.includes('video/') ||
+      lower.includes('application/octet-stream')
+    );
+  }
+
+  const middleware = (req, res, next) => {
+    if (String(req.method || 'GET').toUpperCase() !== 'GET') return next();
+    const rawUrl = String(req.originalUrl || req.url || '/');
+    let parsed;
+    try {
+      parsed = new URL(rawUrl, 'http://localhost');
+    } catch {
+      return next();
+    }
+    const pathname = parsed.pathname.replace(/\/+$/, '') || '/';
+    if (!matchPrefix(pathname)) return next();
+
+    const exactKey = `${pathname}${parsed.search}`;
+    const origWriteHead = res.writeHead.bind(res);
+    const origWrite = res.write.bind(res);
+    const origEnd = res.end.bind(res);
+
+    let capturedStatus = null;
+    let capturedReason = undefined;
+    let capturedHeaders = null;
+    let passthrough = false;
+    const chunks = [];
+    let totalBytes = 0;
+
+    const getHeaderCi = (name) => {
+      const target = name.toLowerCase();
+      if (capturedHeaders && typeof capturedHeaders === 'object') {
+        for (const [k, v] of Object.entries(capturedHeaders)) {
+          if (k.toLowerCase() === target) return v;
+        }
+      }
+      return res.getHeader?.(target);
+    };
+
+    const flushPassthrough = () => {
+      if (passthrough) return;
+      passthrough = true;
+      if (capturedStatus !== null) {
+        if (capturedReason !== undefined && capturedHeaders !== null) {
+          origWriteHead(capturedStatus, capturedReason, capturedHeaders);
+        } else if (capturedHeaders !== null) {
+          origWriteHead(capturedStatus, capturedHeaders);
+        } else if (capturedReason !== undefined) {
+          origWriteHead(capturedStatus, capturedReason);
+        } else {
+          origWriteHead(capturedStatus);
+        }
+      }
+      for (let i = 0; i < chunks.length; i += 1) {
+        origWrite(chunks[i]);
+      }
+      chunks.length = 0;
+    };
+
+    res.writeHead = (statusCode, reasonOrHeaders, maybeHeaders) => {
+      if (passthrough) {
+        return origWriteHead(statusCode, reasonOrHeaders, maybeHeaders);
+      }
+      capturedStatus = Number(statusCode) || 200;
+      if (typeof reasonOrHeaders === 'string') {
+        capturedReason = reasonOrHeaders;
+        capturedHeaders =
+          maybeHeaders && typeof maybeHeaders === 'object'
+            ? maybeHeaders
+            : null;
+      } else if (reasonOrHeaders && typeof reasonOrHeaders === 'object') {
+        capturedHeaders = reasonOrHeaders;
+      }
+      const ct = getHeaderCi('content-type');
+      if (isStreamingContentType(ct)) {
+        flushPassthrough();
+      }
+      return res;
+    };
+
+    res.write = (chunk, encoding, cb) => {
+      if (passthrough) {
+        return origWrite(chunk, encoding, cb);
+      }
+      if (chunk !== undefined && chunk !== null) {
+        const b = Buffer.isBuffer(chunk)
+          ? chunk
+          : Buffer.from(
+              String(chunk),
+              typeof encoding === 'string' ? encoding : 'utf8',
+            );
+        totalBytes += b.length;
+        if (totalBytes > maxBodyBytes) {
+          flushPassthrough();
+          return origWrite(b, undefined, cb);
+        }
+        chunks.push(b);
+      }
+      if (typeof encoding === 'function') encoding();
+      else if (typeof cb === 'function') cb();
+      return true;
+    };
+
+    res.end = (chunk, encoding, cb) => {
+      if (passthrough) {
+        return origEnd(chunk, encoding, cb);
+      }
+      let finalCb =
+        typeof chunk === 'function'
+          ? chunk
+          : typeof encoding === 'function'
+            ? encoding
+            : cb;
+      if (
+        chunk !== undefined &&
+        chunk !== null &&
+        typeof chunk !== 'function'
+      ) {
+        const b = Buffer.isBuffer(chunk)
+          ? chunk
+          : Buffer.from(
+              String(chunk),
+              typeof encoding === 'string' ? encoding : 'utf8',
+            );
+        totalBytes += b.length;
+        chunks.push(b);
+      }
+      const status = capturedStatus ?? res.statusCode ?? 200;
+      const isTransientError =
+        status === 429 || status === 502 || status === 503 || status === 504;
+      const atMs = now();
+
+      if (isTransientError) {
+        const stale = lookupStale(exactKey, pathname, atMs);
+        if (stale) {
+          shieldedErrors += 1;
+          passthrough = true;
+          const headers = {
+            'Content-Type':
+              stale.contentType || 'application/json; charset=utf-8',
+            'Cache-Control': 'no-store',
+            'X-Data-Stale': '1',
+            'X-Smart-Layer-Shield': 'stale-cache-hit',
+            'X-Upstream-Status': String(status),
+            ...(stale.contentEncoding
+              ? { 'Content-Encoding': stale.contentEncoding }
+              : {}),
+          };
+          if (!stale.contentEncoding) {
+            res.removeHeader?.('content-encoding');
+          }
+          origWriteHead(200, headers);
+          return origEnd(stale.body, undefined, finalCb);
+        }
+      }
+
+      const fullBuf =
+        chunks.length === 0
+          ? Buffer.alloc(0)
+          : chunks.length === 1
+            ? chunks[0]
+            : Buffer.concat(chunks);
+      const ct = getHeaderCi('content-type');
+      const enc = getHeaderCi('content-encoding');
+      if (
+        status >= 200 &&
+        status < 300 &&
+        fullBuf.length > 0 &&
+        fullBuf.length <= maxBodyBytes &&
+        (!ct || isJsonContentType(ct))
+      ) {
+        const entry = {
+          body: fullBuf,
+          contentType: String(ct || 'application/json; charset=utf-8'),
+          contentEncoding: enc ? String(enc) : '',
+          cachedAt: atMs,
+        };
+        storeLru(exactCache, exactKey, entry, maxEntries);
+        storeLru(pathFallbackCache, pathname, entry, prefixes.length * 4);
+        cachedResponses += 1;
+      }
+
+      passthrough = true;
+      if (capturedStatus !== null) {
+        if (capturedReason !== undefined && capturedHeaders !== null) {
+          origWriteHead(capturedStatus, capturedReason, capturedHeaders);
+        } else if (capturedHeaders !== null) {
+          origWriteHead(capturedStatus, capturedHeaders);
+        } else if (capturedReason !== undefined) {
+          origWriteHead(capturedStatus, capturedReason);
+        } else {
+          origWriteHead(capturedStatus);
+        }
+      }
+      return origEnd(fullBuf, undefined, finalCb);
+    };
+
+    return next();
+  };
+
+  middleware.getStats = () => ({
+    cachedExactEntries: exactCache.size,
+    cachedPathEntries: pathFallbackCache.size,
+    cachedResponses,
+    shieldedErrors,
+    staleTtlMs,
+  });
+
+  middleware.clearCache = () => {
+    exactCache.clear();
+    pathFallbackCache.clear();
+  };
 
   return middleware;
 }
