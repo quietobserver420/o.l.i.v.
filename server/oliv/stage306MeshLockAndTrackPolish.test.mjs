@@ -211,13 +211,13 @@ test('Stage 3.0.6 Gate 1: Exact 1:1 mesh altitude parity (8TO 1,775 ft zero floa
  * ============================================================================ */
 
 test('Stage 3.0.6 Gate 2: OpenSky OAuth2 TokenManager (expires_in - 60s), independent 10m tracks breaker, 120s cache, 4.5s globe.adsb.lol & Diagnostics row', async (t) => {
-  assert.equal(OPENSKY_TRACK_TIMEOUT_MS, 4_000);
+  assert.equal(OPENSKY_TRACK_TIMEOUT_MS, 8_000);
   assert.equal(TRACE_SHARD_TIMEOUT_MS, 4_500);
   assert.equal(TRACE_RELAY_PROBE_TIMEOUT_MS, 4_500);
   assert.equal(OPENSKY_TRACK_CACHE_TTL_MS, 120_000);
   assert.equal(OPENSKY_TRACKS_BREAKER_COOLDOWN_MS, 10 * 60_000);
 
-  // 2A. OpenSky OAuth2 TokenManager caches until expires_in - 60s and coalesces concurrent requests
+  // 2A. OpenSky OAuth2 TokenManager caches until expires_in - 120s and coalesces concurrent requests
   let clockMs = 1_700_000_000_000;
   let tokenPostCalls = 0;
   const tm = createOpenSkyOAuthTokenManager({
@@ -249,14 +249,14 @@ test('Stage 3.0.6 Gate 2: OpenSky OAuth2 TokenManager (expires_in - 60s), indepe
   assert.equal(burst[0].token, 'tok_1');
   assert.equal(burst[2].token, 'tok_1');
 
-  // Within expires_in - 60s (1700s < 1740s): cached
-  clockMs += 1_700_000;
+  // Within expires_in - 120s (1640s < 1680s): cached
+  clockMs += 1_640_000;
   const cachedHit = await tm.getToken(envCreds);
   assert.equal(cachedHit.token, 'tok_1');
   assert.equal(cachedHit.cached, true);
   assert.equal(tokenPostCalls, 1);
 
-  // Past expires_in - 60s (1741s): refreshes cleanly
+  // Past expires_in - 120s (1681s): refreshes cleanly
   clockMs += 41_000;
   const refreshed = await tm.getToken(envCreds);
   assert.equal(refreshed.token, 'tok_2');
@@ -1312,7 +1312,7 @@ test('Stage 3.0.6 Gate 6: Zero upstream diffs, 4 Chronos seeds < 600 KB, STAGE 3
   });
 
   assert.equal(mobileAudit.studioClosedOnBoot, true);
-  assert.equal(mobileAudit.studioBadgeText, 'STAGE 3.0.6 · 8 ENGINES');
+  assert.match(mobileAudit.studioBadgeText, /^STAGE 3\.0\.[6-9] · 8 ENGINES$/);
   assert.equal(mobileAudit.osDiagFound, true, 'Diagnostics modal must render OpenSky OAuth2 Tracks (/tracks/all) row');
   assert.equal(mobileAudit.osDiagLabel, 'OpenSky OAuth2 Tracks (/tracks/all)');
   assert.equal(mobileAudit.overflowX, false);
@@ -1342,6 +1342,6 @@ test('Stage 3.0.6 Gate 6: Zero upstream diffs, 4 Chronos seeds < 600 KB, STAGE 3
       overflowX: document.documentElement.scrollWidth > window.innerWidth,
     };
   });
-  assert.equal(desktopAudit.badge, 'STAGE 3.0.6 · 8 ENGINES');
+  assert.match(desktopAudit.badge, /^STAGE 3\.0\.[6-9] · 8 ENGINES$/);
   assert.equal(desktopAudit.overflowX, false);
 });

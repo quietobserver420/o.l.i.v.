@@ -30,8 +30,14 @@ export const MARITIME_FAIRWAYS_PATH = path.join(
 );
 
 const EARTH_RADIUS_M = 6_378_137.0;
-export const LAND_CROSSING_MIN_GAP_SEC = 15 * 60; // 15 min
-export const LAND_CROSSING_MIN_DIST_M = 1_500; // 1.5 km
+const METERS_PER_DEG_LAT = 111_319.49079327358;
+export const LAND_CROSSING_MIN_GAP_SEC = 0; // Stage 3.0.7: run on every segment > 300 m regardless of dt
+export const LAND_CROSSING_MIN_DIST_M = 300; // 300 m every-segment coastal land guard
+export const MARITIME_DASHED_BLACKOUT_MIN_SEC = 25 * 60; // 25 min -> dashed ESTIMATED_CHANNEL
+export const MARITIME_DASHED_BLACKOUT_MIN_DIST_M = 10_000; // 10 km -> dashed ESTIMATED_CHANNEL
+export const MARITIME_CURVE_MIN_TURN_DEG = 4;
+export const MARITIME_CURVE_MIN_SUBVERTICES = 6;
+export const MARITIME_CURVE_MAX_SUBVERTICES = 8;
 export const MARITIME_SPLIT_MAX_GAP_SEC = 12 * 3_600; // 12 hours
 export const MARITIME_MAX_DETOUR_RATIO = 3.2;
 export const DEP_COAST_MAX_DISTANCE_M = 3_000; // 3 km
@@ -471,23 +477,243 @@ export function routeWaterFairway(
   return null;
 }
 
+function wrapLon180(lon) {
+  if (!Number.isFinite(lon)) return 0;
+  let v = ((((lon + 180) % 360) + 360) % 360) - 180;
+  if (v === -180 && lon > 0) v = 180;
+  return v;
+}
+
+function shortestDeltaLon(lonA, lonB) {
+  let d = wrapLon180(lonB) - wrapLon180(lonA);
+  if (d > 180) d -= 360;
+  if (d < -180) d += 360;
+  return d;
+}
+
+function initialBearingDeg(a, b) {
+  const lat1 = (a.lat * Math.PI) / 180;
+  const lat2 = (b.lat * Math.PI) / 180;
+  const dLon = (shortestDeltaLon(a.lon, b.lon) * Math.PI) / 180;
+  const y = Math.sin(dLon) * Math.cos(lat2);
+  const x =
+    Math.cos(lat1) * Math.sin(lat2) -
+    Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+function angleDiffDeg(a, b) {
+  if (!Number.isFinite(a) || !Number.isFinite(b)) return 0;
+  const d = Math.abs(((((a - b) % 360) + 540) % 360) - 180);
+  return d;
+}
+
+function evalCentripetalCatmullRom2D(
+  p0x,
+  p0y,
+  p1x,
+  p1y,
+  p2x,
+  p2y,
+  p3x,
+  p3y,
+  u,
+) {
+  const d01 = Math.hypot(p1x - p0x, p1y - p0y);
+  const d12 = Math.hypot(p2x - p1x, p2y - p1y);
+  const d23 = Math.hypot(p3x - p2x, p3y - p2y);
+  const t0 = 0;
+  const t1 = t0 + Math.sqrt(Math.max(1e-3, d01));
+  const t2 = t1 + Math.sqrt(Math.max(1e-3, d12));
+  const t3 = t2 + Math.sqrt(Math.max(1e-3, d23));
+  const t = t1 + u * (t2 - t1);
+
+  const a1x = ((t1 - t) * p0x + (t - t0) * p1x) / (t1 - t0);
+  const a1y = ((t1 - t) * p0y + (t - t0) * p1y) / (t1 - t0);
+  const a2x = ((t2 - t) * p1x + (t - t1) * p2x) / (t2 - t1);
+  const a2y = ((t2 - t) * p1y + (t - t1) * p2y) / (t2 - t1);
+  const a3x = ((t3 - t) * p2x + (t - t2) * p3x) / (t3 - t2);
+  const a3y = ((t3 - t) * p2y + (t - t2) * p3y) / (t3 - t2);
+
+  const b1x = ((t2 - t) * a1x + (t - t0) * a2x) / (t2 - t0);
+  const b1y = ((t2 - t) * a1y + (t - t0) * a2y) / (t2 - t0);
+  const b2x = ((t3 - t) * a2x + (t - t1) * a3x) / (t3 - t1);
+  const b2y = ((t3 - t) * a2y + (t - t1) * a3y) / (t3 - t1);
+
+  return {
+    x: ((t2 - t) * b1x + (t - t1) * b2x) / (t2 - t1),
+    y: ((t2 - t) * b1y + (t - t1) * b2y) / (t2 - t1),
+  };
+}
+
 /**
- * Transform chronological AIS vessel points into water-respecting segments:
- *  - Normal water-clear fixes form solid `OBSERVED` segments.
- *  - Any gap `dt > 12h` splits cleanly into separate `OBSERVED` segments.
- *  - Any chord with `dt > 15 min` OR `dist > 1.5 km` crossing a land-mask
- *    polygon suppresses the overland chord and either inserts a dashed
- *    `ESTIMATED_CHANNEL` water-fairway detour (`<= 3.2x` chord) or cleanly
- *    splits the polyline when no feasible water detour exists.
+ * Stage 3.0.7 — Water-Verified Centripetal Catmull-Rom Maritime Turn Smoothing:
+ * Smooths maritime wake turns (`>= 4°`, `6–8` sub-vertices in local East-North
+ * meters) and verifies EVERY curved sub-segment against the coastal land-mask,
+ * falling back cleanly to the straight water-fairway chord if ANY curve point
+ * or sub-segment touches land.
+ */
+export function smoothWaterSafeMaritimeSegment(
+  points = [],
+  {
+    dataset = loadMaritimeFairwaysData(),
+    minTurnDeg = MARITIME_CURVE_MIN_TURN_DEG,
+    minSubvertices = MARITIME_CURVE_MIN_SUBVERTICES,
+    maxSubvertices = MARITIME_CURVE_MAX_SUBVERTICES,
+  } = {},
+) {
+  if (!Array.isArray(points) || points.length < 3) {
+    return {
+      points: Array.isArray(points) ? points : [],
+      smoothedTurnCount: 0,
+      landSafeFallbackCount: 0,
+    };
+  }
+  const n = points.length;
+  const uLons = new Array(n);
+  uLons[0] = wrapLon180(points[0].lon);
+  for (let i = 1; i < n; i += 1) {
+    uLons[i] = uLons[i - 1] + shortestDeltaLon(uLons[i - 1], points[i].lon);
+  }
+  const segBearings = new Array(n - 1);
+  const segDists = new Array(n - 1);
+  for (let i = 0; i < n - 1; i += 1) {
+    const d = haversineMeters(
+      points[i].lat,
+      points[i].lon,
+      points[i + 1].lat,
+      points[i + 1].lon,
+    );
+    segDists[i] = d;
+    segBearings[i] = d >= 5 ? initialBearingDeg(points[i], points[i + 1]) : NaN;
+  }
+  const cornerDefl = new Array(n).fill(0);
+  for (let i = 1; i < n - 1; i += 1) {
+    if (
+      Number.isFinite(segBearings[i - 1]) &&
+      Number.isFinite(segBearings[i])
+    ) {
+      cornerDefl[i] = angleDiffDeg(segBearings[i - 1], segBearings[i]);
+    }
+  }
+
+  const out = [points[0]];
+  let smoothedTurnCount = 0;
+  let landSafeFallbackCount = 0;
+
+  for (let i = 0; i < n - 1; i += 1) {
+    const p1 = points[i];
+    const p2 = points[i + 1];
+    const segTurn = Math.max(
+      i > 0 ? cornerDefl[i] : 0,
+      i + 1 < n - 1 ? cornerDefl[i + 1] : 0,
+    );
+    if (segTurn >= minTurnDeg && segDists[i] >= 25) {
+      const subCount = Math.max(
+        minSubvertices,
+        Math.min(maxSubvertices, Math.ceil(segTurn / 8) + 4),
+      );
+      const lat0 = (p1.lat + p2.lat) * 0.5;
+      const uLon0 = (uLons[i] + uLons[i + 1]) * 0.5;
+      const cosLat0 = Math.max(1e-4, Math.cos((lat0 * Math.PI) / 180));
+      const mPerDegLon = METERS_PER_DEG_LAT * cosLat0;
+
+      const x1 = (uLons[i] - uLon0) * mPerDegLon;
+      const y1 = (p1.lat - lat0) * METERS_PER_DEG_LAT;
+      const x2 = (uLons[i + 1] - uLon0) * mPerDegLon;
+      const y2 = (p2.lat - lat0) * METERS_PER_DEG_LAT;
+      const x0 = i > 0 ? (uLons[i - 1] - uLon0) * mPerDegLon : 2 * x1 - x2;
+      const y0 =
+        i > 0 ? (points[i - 1].lat - lat0) * METERS_PER_DEG_LAT : 2 * y1 - y2;
+      const x3 = i + 2 < n ? (uLons[i + 2] - uLon0) * mPerDegLon : 2 * x2 - x1;
+      const y3 =
+        i + 2 < n
+          ? (points[i + 2].lat - lat0) * METERS_PER_DEG_LAT
+          : 2 * y2 - y1;
+
+      const t1 = Number.isFinite(p1.t) ? p1.t : 0;
+      const t2 = Number.isFinite(p2.t) ? p2.t : t1;
+
+      const candidates = [];
+      for (let k = 1; k < subCount; k += 1) {
+        const u = k / subCount;
+        const xy = evalCentripetalCatmullRom2D(
+          x0,
+          y0,
+          x1,
+          y1,
+          x2,
+          y2,
+          x3,
+          y3,
+          u,
+        );
+        candidates.push({
+          t: Math.round((t1 + (t2 - t1) * u) * 10) / 10,
+          lat: Math.round((lat0 + xy.y / METERS_PER_DEG_LAT) * 1e6) / 1e6,
+          lon: Math.round(wrapLon180(uLon0 + xy.x / mPerDegLon) * 1e6) / 1e6,
+          altMeters: 0,
+          source: 'maritime_catmull_rom',
+        });
+      }
+
+      // Verify every curved sub-segment stays strictly in open water
+      let touchesLand = false;
+      let prevC = p1;
+      for (let k = 0; k < candidates.length; k += 1) {
+        const curC = candidates[k];
+        if (findLandCrossing(prevC, curC, dataset)) {
+          touchesLand = true;
+          break;
+        }
+        prevC = curC;
+      }
+      if (!touchesLand && findLandCrossing(prevC, p2, dataset)) {
+        touchesLand = true;
+      }
+
+      if (!touchesLand) {
+        for (let k = 0; k < candidates.length; k += 1) {
+          out.push(candidates[k]);
+        }
+        smoothedTurnCount += 1;
+      } else {
+        landSafeFallbackCount += 1;
+      }
+    }
+    out.push(p2);
+  }
+
+  return {
+    points: out,
+    smoothedTurnCount,
+    landSafeFallbackCount,
+  };
+}
+
+/**
+ * Transform chronological AIS vessel points into water-respecting curved wakes:
+ *  - Stage 3.0.7 Every-Segment Land Guard: checks EVERY vessel wake segment
+ *    `> 300 m` regardless of `dt` (removing the old `dt > 15 min` bypass).
+ *  - Normal AIS intervals (`dt <= 25 min` and `gapDist <= 10 km`) guided around
+ *    a headland render as **continuous solid cyan** (`OBSERVED`), smoothed with
+ *    water-verified Centripetal Catmull-Rom curves (`6–8` sub-vertices for
+ *    turns `>= 4°`, falling back to straight water chords if any curve touches
+ *    the land-mask).
+ *  - Genuine long AIS blackouts (`dt > 25 min` or `gapDist > 10 km`) crossing
+ *    land emit **dashed `ESTIMATED_CHANNEL`** fairway segments (or cleanly split
+ *    when `dt > 12h` or no water detour exists within `3.2x` chord).
  */
 export function buildMaritimeWakeSegments(
   points = [],
   {
     dataset = loadMaritimeFairwaysData(),
-    minGapSec = LAND_CROSSING_MIN_GAP_SEC,
     minDistM = LAND_CROSSING_MIN_DIST_M,
+    dashedBlackoutMinSec = MARITIME_DASHED_BLACKOUT_MIN_SEC,
+    dashedBlackoutMinDistM = MARITIME_DASHED_BLACKOUT_MIN_DIST_M,
     maxGapSplitSec = MARITIME_SPLIT_MAX_GAP_SEC,
     maxDetourRatio = MARITIME_MAX_DETOUR_RATIO,
+    smoothCurves = true,
   } = {},
 ) {
   const sorted = Array.isArray(points)
@@ -502,22 +728,26 @@ export function buildMaritimeWakeSegments(
         sorted.length === 1 ? [{ kind: 'OBSERVED', points: sorted }] : [],
       points: sorted,
       landCrossingsSuppressed: 0,
+      fairwayGuidedCount: 0,
       estimatedChannelCount: 0,
+      smoothedTurnCount: 0,
+      landSafeFallbackCount: 0,
       splitCount: 0,
       crossedPolygons: [],
     };
   }
 
-  const segments = [];
+  const rawSegments = [];
   let currentObserved = [sorted[0]];
   let landCrossingsSuppressed = 0;
+  let fairwayGuidedCount = 0;
   let estimatedChannelCount = 0;
   let splitCount = 0;
   const crossedPolygons = [];
 
   const flushObserved = () => {
     if (currentObserved.length >= 2) {
-      segments.push({ kind: 'OBSERVED', points: currentObserved });
+      rawSegments.push({ kind: 'OBSERVED', points: currentObserved });
     }
     currentObserved = [];
   };
@@ -535,7 +765,8 @@ export function buildMaritimeWakeSegments(
       continue;
     }
 
-    const shouldCheckLand = dtSec > minGapSec || distM > minDistM;
+    // Stage 3.0.7: Run coastal land-intersection guard on EVERY segment > 300 m regardless of dt
+    const shouldCheckLand = distM > minDistM;
     const crossed = shouldCheckLand
       ? findLandCrossing(prev, next, dataset)
       : null;
@@ -555,9 +786,36 @@ export function buildMaritimeWakeSegments(
       maxDetourRatio,
     });
 
+    const isLongBlackout =
+      dtSec > dashedBlackoutMinSec || distM > dashedBlackoutMinDistM;
+
+    if (routed && routed.waypoints.length > 0 && !isLongBlackout) {
+      // Normal AIS interval (dt <= 25 min AND dist <= 10 km): guide continuously
+      // around headland inside solid cyan OBSERVED segment (water-verified curved wake)
+      const totalSteps = routed.waypoints.length + 1;
+      for (let w = 0; w < routed.waypoints.length; w += 1) {
+        const wp = routed.waypoints[w];
+        const frac = (w + 1) / totalSteps;
+        const interpT = Math.round((prev.t || 0) + dtSec * frac);
+        currentObserved.push({
+          t: interpT,
+          lat: wp.lat,
+          lon: wp.lon,
+          altMeters: 0,
+          fairwayGuided: true,
+          nodeId: wp.nodeId,
+          source: 'maritime_fairway_solid',
+        });
+      }
+      currentObserved.push(next);
+      fairwayGuidedCount += 1;
+      continue;
+    }
+
     flushObserved();
 
     if (routed && routed.waypoints.length > 0) {
+      // Genuine long AIS blackout (dt > 25 min OR dist > 10 km) -> dashed ESTIMATED_CHANNEL
       const estPoints = [prev];
       const totalSteps = routed.waypoints.length + 1;
       for (let w = 0; w < routed.waypoints.length; w += 1) {
@@ -575,7 +833,7 @@ export function buildMaritimeWakeSegments(
         });
       }
       estPoints.push(next);
-      segments.push({
+      rawSegments.push({
         kind: 'ESTIMATED_CHANNEL',
         crossedPolygon: crossed.id,
         nodeIds: routed.nodeIds,
@@ -591,6 +849,22 @@ export function buildMaritimeWakeSegments(
   }
 
   flushObserved();
+
+  // Water-verified Centripetal Catmull-Rom curve smoothing across turning wakes (>= 4°)
+  let smoothedTurnCount = 0;
+  let landSafeFallbackCount = 0;
+  const segments = rawSegments.map((seg) => {
+    if (!smoothCurves || !Array.isArray(seg.points) || seg.points.length < 3) {
+      return seg;
+    }
+    const sm = smoothWaterSafeMaritimeSegment(seg.points, { dataset });
+    smoothedTurnCount += sm.smoothedTurnCount;
+    landSafeFallbackCount += sm.landSafeFallbackCount;
+    return {
+      ...seg,
+      points: sm.points,
+    };
+  });
 
   // Flatten segments while keeping unique vertex sequence for backward-compatible callers
   const flattened = [];
@@ -613,7 +887,10 @@ export function buildMaritimeWakeSegments(
     segments,
     points: flattened.length >= 2 ? flattened : sorted,
     landCrossingsSuppressed,
+    fairwayGuidedCount,
     estimatedChannelCount,
+    smoothedTurnCount,
+    landSafeFallbackCount,
     splitCount,
     crossedPolygons,
   };

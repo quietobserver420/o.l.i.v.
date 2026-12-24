@@ -34,6 +34,7 @@ export const SELECTED_HYSTERESIS_BAND_PX =
 export const SELECTED_FLIP_COOLDOWN_MS = 600;
 export const SELECTED_OCCLUSION_MARGIN_PX = 12;
 export const ORIGIN_PILL_OCCLUSION_MARGIN_PX = 10;
+export const SELECTED_RETICLE_MIN_CLEARANCE_PX = 28;
 
 export const MOBILE_VIEWPORT_BREAKPOINT_PX = 768;
 export const MOBILE_UNSELECTED_PILL_BUDGET = 20;
@@ -236,12 +237,85 @@ export function snapPlacementToIntegerPixels(placement) {
 }
 
 /**
- * Lock a protected entry's `placements` array to ONLY the stabilized vertical
- * anchor side (`'below'` or `'above'`), snapped to integer CSS pixels, so
- * unselected background labels can never force per-frame corner swaps.
- * Performs ZERO heap allocations.
+ * Stage 3.0.7 — Zero-allocation Selected Reticle Clearance (`VOZ9393` fix):
+ * Enforces `>= 28 px` screen gap between the selected contact's `[ ]` reticle
+ * center and its telemetry info card before `placementVariants` computes
+ * candidate rects. Performs ZERO heap allocations.
  */
-export function lockSelectedPlacementsInPlace(placements, lockedSide) {
+export function applySelectedReticleGap(
+  input,
+  minClearancePx = SELECTED_RETICLE_MIN_CLEARANCE_PX,
+) {
+  if (!input) return input;
+  const minGap =
+    Number.isFinite(minClearancePx) && minClearancePx > 0
+      ? minClearancePx
+      : SELECTED_RETICLE_MIN_CLEARANCE_PX;
+  if (!Number.isFinite(input.gap) || input.gap < minGap) {
+    input.gap = minGap;
+  }
+  if (!Number.isFinite(input.gapX) || input.gapX < minGap) {
+    input.gapX = minGap;
+  }
+  if (!Number.isFinite(input.gapY) || input.gapY < minGap) {
+    input.gapY = minGap;
+  }
+  return input;
+}
+
+/**
+ * Stage 3.0.7 — Zero-allocation post-variant vertical reticle clearance clamp:
+ * Guarantees `>= 28 px` vertical clearance between the selected reticle center
+ * `(anchorX, anchorY)` and the nearest horizontal edge of the locked info card.
+ */
+export function enforceSelectedReticleClearance(
+  placement,
+  anchorX = NaN,
+  anchorY = NaN,
+  minClearancePx = SELECTED_RETICLE_MIN_CLEARANCE_PX,
+) {
+  if (!placement || !placement.rect || !Number.isFinite(anchorY)) {
+    return placement;
+  }
+  const minGap =
+    Number.isFinite(minClearancePx) && minClearancePx > 0
+      ? minClearancePx
+      : SELECTED_RETICLE_MIN_CLEARANCE_PX;
+  const r = placement.rect;
+  let dy = 0;
+  if (placement.corner === 'above') {
+    const maxBottom = Math.round(anchorY - minGap);
+    const curBottom = r.y + r.h;
+    if (curBottom > maxBottom) {
+      dy = maxBottom - curBottom;
+    }
+  } else {
+    const minTop = Math.round(anchorY + minGap);
+    if (r.y < minTop) {
+      dy = minTop - r.y;
+    }
+  }
+  if (dy !== 0) {
+    r.y += dy;
+    if (Number.isFinite(placement.cardY)) placement.cardY += dy;
+    if (Number.isFinite(placement.centerY)) placement.centerY += dy;
+    if (Number.isFinite(placement.leadToY)) placement.leadToY += dy;
+  }
+  return placement;
+}
+
+/**
+ * Lock a protected entry's `placements` array to ONLY the stabilized vertical
+ * anchor side (`'below'` or `'above'`), enforcing `>= 28 px` reticle clearance
+ * and snapping to integer CSS pixels, so unselected background labels can never
+ * force per-frame corner swaps. Performs ZERO heap allocations.
+ */
+export function lockSelectedPlacementsInPlace(
+  placements,
+  lockedSide,
+  anchorX = NaN,
+  anchorY = NaN,
+) {
   if (!Array.isArray(placements) || placements.length === 0) return null;
   let chosen = placements[0];
   for (let i = 0; i < placements.length; i += 1) {
@@ -250,6 +324,9 @@ export function lockSelectedPlacementsInPlace(placements, lockedSide) {
       chosen = p;
       break;
     }
+  }
+  if (Number.isFinite(anchorY)) {
+    enforceSelectedReticleClearance(chosen, anchorX, anchorY);
   }
   snapPlacementToIntegerPixels(chosen);
   placements[0] = chosen;
@@ -477,6 +554,20 @@ export function overlapsOriginPillRect(x, y, w, h, rect = null) {
     );
   }
   return overlapsCustomTrailPillRect(x, y, w, h);
+}
+
+/**
+ * Stage 3.0.7 — Top-Layer `TAKEOFF`/`DEP` Priority & Cluster Occlusion (`UJI` &
+ * `JTE802` fix): Zero-allocation screen-space occlusion predicate for airport /
+ * transit cluster number badges (`6`, `4`, `2` in `detection.js` Pass 1) around
+ * active `<CALLSIGN> TAKEOFF`, `<ORIGIN> DEP`, and selected contact info cards.
+ */
+export function shouldOccludeClusterBadge(x, y, w, h) {
+  if (w <= 0 || h <= 0) return false;
+  return (
+    overlapsCustomTrailPillRect(x, y, w, h) ||
+    overlapsSelectedCardRect(x, y, w, h)
+  );
 }
 
 /**
@@ -825,6 +916,7 @@ export function installOverlayStabilizer(targetWindow = globalThis) {
   targetWindow.__OLIV_OVERLAY_STABILIZER_ACTIVE__ = true;
   targetWindow.__OLIV_STABILIZE_SELECTED_PLACEMENT__ =
     stabilizeSelectedPlacement;
+  targetWindow.__OLIV_APPLY_SELECTED_RETICLE_GAP__ = applySelectedReticleGap;
   targetWindow.__OLIV_LOCK_SELECTED_PLACEMENTS__ =
     lockSelectedPlacementsInPlace;
   targetWindow.__OLIV_SNAP_PLACEMENT_PIXELS__ = snapPlacementToIntegerPixels;
@@ -838,6 +930,8 @@ export function installOverlayStabilizer(targetWindow = globalThis) {
   targetWindow.__OLIV_CLEAR_CUSTOM_TRAIL_PILL_RECT__ = clearCustomTrailPillRect;
   targetWindow.__OLIV_OVERLAPS_CUSTOM_TRAIL_PILL__ =
     overlapsCustomTrailPillRect;
+  targetWindow.__OLIV_SHOULD_OCCLUDE_CLUSTER_BADGE__ =
+    shouldOccludeClusterBadge;
   targetWindow.__OLIV_BUDGET_DETECTION_CALLOUTS__ = budgetDetectionCallouts;
   targetWindow.__OLIV_PILL_BUDGET_FOR_WIDTH__ = backgroundPillBudgetForWidth;
   targetWindow.__OLIV_SHOULD_SUPPRESS_FAR_PILL__ =
@@ -846,6 +940,8 @@ export function installOverlayStabilizer(targetWindow = globalThis) {
 
   const controller = {
     stabilizeSelectedPlacement,
+    applySelectedReticleGap,
+    enforceSelectedReticleClearance,
     lockSelectedPlacementsInPlace,
     snapPlacementToIntegerPixels,
     setSelectedCardRect,
@@ -857,6 +953,7 @@ export function installOverlayStabilizer(targetWindow = globalThis) {
     setCustomTrailPillRect,
     clearCustomTrailPillRect,
     overlapsCustomTrailPillRect,
+    shouldOccludeClusterBadge,
     getCustomTrailPillRectsSnapshot,
     budgetDetectionCallouts,
     backgroundPillBudgetForWidth,
@@ -871,6 +968,7 @@ export function installOverlayStabilizer(targetWindow = globalThis) {
       resetOverlayStabilizerState();
       delete targetWindow.__OLIV_OVERLAY_STABILIZER_ACTIVE__;
       delete targetWindow.__OLIV_STABILIZE_SELECTED_PLACEMENT__;
+      delete targetWindow.__OLIV_APPLY_SELECTED_RETICLE_GAP__;
       delete targetWindow.__OLIV_LOCK_SELECTED_PLACEMENTS__;
       delete targetWindow.__OLIV_SNAP_PLACEMENT_PIXELS__;
       delete targetWindow.__OLIV_SET_SELECTED_CARD_RECT__;
@@ -882,6 +980,7 @@ export function installOverlayStabilizer(targetWindow = globalThis) {
       delete targetWindow.__OLIV_SET_CUSTOM_TRAIL_PILL_RECT__;
       delete targetWindow.__OLIV_CLEAR_CUSTOM_TRAIL_PILL_RECT__;
       delete targetWindow.__OLIV_OVERLAPS_CUSTOM_TRAIL_PILL__;
+      delete targetWindow.__OLIV_SHOULD_OCCLUDE_CLUSTER_BADGE__;
       delete targetWindow.__OLIV_BUDGET_DETECTION_CALLOUTS__;
       delete targetWindow.__OLIV_PILL_BUDGET_FOR_WIDTH__;
       delete targetWindow.__OLIV_SHOULD_SUPPRESS_FAR_PILL__;

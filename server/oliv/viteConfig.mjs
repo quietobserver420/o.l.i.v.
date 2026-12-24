@@ -42,6 +42,7 @@ import {
   createOpenSkyOAuthTokenManager,
   createOpenSkyTracksBreaker,
   createRollingObservationBuffer,
+  createStockTrackBackfillShieldMiddleware,
 } from './craftTracks.mjs';
 import { createDiagnosticsMiddleware } from './diagnosticsRoutes.mjs';
 import {
@@ -84,16 +85,17 @@ const OLIV_MANIFEST_JSON = `${JSON.stringify(OLIV_MANIFEST, null, 2)}\n`;
  * keyless Open Waters AIS vessels (zero competing WebSockets, 8/min track guard),
  * OpenAQ viewport-priority + Upstash cache, TomTom env sanitizer, Gemini HUD
  * summary fallback, Stage 3.0 Chronos & Ophis authenticated API + zero-touch
- * Chat grounding, Stage 3.0.5 zero-contention feed shields (global 1.1s
- * `adsb.fi` serializer, coalesced `/api/military` shield defeating Upstream
- * Issue #2589 `adsb.lol` UA hang, passive Express response tap into bounded
- * `<= 12 MB` LRU + 15s Upstash flush, zero unsolicited background sweeper
- * timers), Stage 3.0.6 independent OpenSky OAuth2 `/api/tracks/all` full-history
- * token manager + breaker, coalesced `/api/gnss-integrity` shield + smart-layer
- * transient 502/503/504/429 stale-cache shield, built-in diagnostics ping,
- * service worker, runtime config, and capability endpoints ahead of upstream
- * provider defaults (while still running AFTER `api-response-headers` and
- * `host-check`).
+ * Chat grounding, Stage 3.0.5–3.0.7 zero-contention feed shields (global 1.1s
+ * `adsb.fi` serializer with `>= 1,350 ms` passive `/api/flights` clearance,
+ * coalesced 3-provider `/api/military` mesh with `120s` non-stale grace window,
+ * passive Express response tap into bounded `<= 12 MB` LRU + `6h` Upstash flush,
+ * zero unsolicited background sweeper timers), non-blocking `12s` OpenSky OAuth2
+ * token manager + Upstash token cache + stock `/api/opensky-track` &
+ * `/api/adsblol/trace` coalesced backfill shield, coalesced `/api/gnss-integrity`
+ * shield + smart-layer transient 502/503/504/429 stale-cache shield, built-in
+ * diagnostics ping, service worker, runtime config, and capability endpoints
+ * ahead of upstream provider defaults (while still running AFTER
+ * `api-response-headers` and `host-check`).
  */
 export function olivServerPlugin(options = {}) {
   const env = options.env || (() => process.env);
@@ -102,20 +104,20 @@ export function olivServerPlugin(options = {}) {
     ? { upstashCache: options.upstashCache }
     : {};
 
+  const upstashTrackStore =
+    options.upstashTrackStore || createUpstashTrackStore({ env, ...fetchOpt });
   const openSkyBreaker = options.openSkyBreaker || createSharedOpenSkyBreaker();
   const openSkyTracksBreaker =
     options.openSkyTracksBreaker || createOpenSkyTracksBreaker();
   const openSkyTokenManager =
     options.openSkyTokenManager ||
-    createOpenSkyOAuthTokenManager({ ...fetchOpt });
+    createOpenSkyOAuthTokenManager({ ...fetchOpt, upstashTrackStore });
   const traceHostBreaker =
     options.traceHostBreaker || createHostCooldownBreaker();
   const adsbFiSerializer =
     options.adsbFiSerializer || createAdsbFiSerializer({ ...fetchOpt });
   const openWatersTrackGuard =
     options.openWatersTrackGuard || createOpenWatersTrackGuard();
-  const upstashTrackStore =
-    options.upstashTrackStore || createUpstashTrackStore({ env, ...fetchOpt });
   const trackRecorder =
     options.trackRecorder || createServerTrackRecorder({ upstashTrackStore });
 
@@ -162,6 +164,11 @@ export function olivServerPlugin(options = {}) {
     ...cacheOpt,
     openSkyBreaker,
     adsbFiSerializer,
+    onFirstFlightActivity() {
+      const currentEnv = env() || {};
+      if (currentEnv.OLIV_STATELESS_NO_CACHE === '1') return;
+      openSkyTokenManager.warmUp?.(currentEnv);
+    },
     onFlightStates(states, timeSec, source) {
       if (!Array.isArray(states)) return;
       trackRecorder.recordFlightStates(states);
@@ -189,6 +196,7 @@ export function olivServerPlugin(options = {}) {
   const smartLayerErrorShield = createSmartLayerErrorShieldMiddleware();
   const passiveResponseTap = createPassiveResponseTapMiddleware({
     trackRecorder,
+    adsbFiSerializer,
     onFlightStates: recordFlightStatesToRolling,
   });
   const craftTracks = createCraftTracksMiddleware({
@@ -197,6 +205,7 @@ export function olivServerPlugin(options = {}) {
     // Independent OpenSky `/tracks/*` credit bucket & circuit breaker (decoupled from `/api/flights` `/states/*`).
     openSkyTracksBreaker,
     openSkyTokenManager,
+    upstashTrackStore,
     traceHostBreaker,
     adsbFiSerializer,
     openWatersTrackGuard,
@@ -204,6 +213,11 @@ export function olivServerPlugin(options = {}) {
     getFlightRollingTrack: (icao24) => rollingFlightBuffer.get(icao24),
     getVesselRollingTrack: (mmsi) => vessels.getRollingTrack?.(mmsi) || [],
     getVesselRollingMeta: (mmsi) => vessels.getRollingMeta?.(mmsi) || null,
+  });
+  const stockTrackBackfillShield = createStockTrackBackfillShieldMiddleware({
+    craftTracksHandler: craftTracks,
+    trackRecorder,
+    env,
   });
   const diagnostics = createDiagnosticsMiddleware({
     env,
@@ -281,6 +295,7 @@ export function olivServerPlugin(options = {}) {
     server.middlewares.use(staleFeedCache);
     server.middlewares.use(smartLayerErrorShield);
     server.middlewares.use(passiveResponseTap);
+    server.middlewares.use(stockTrackBackfillShield);
     server.middlewares.use('/api/oliv/chronos', chronosRoutes);
     server.middlewares.use('/api/oliv/tracks', craftTracks);
     server.middlewares.use('/api/oliv/diagnostics', diagnostics);

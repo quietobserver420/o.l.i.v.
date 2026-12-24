@@ -339,14 +339,15 @@ export function createUpstashRateLimiter({
 
 export const OLIV_FTRACK_KEY_PREFIX = 'oliv:ftrack:';
 export const OLIV_VTRACK_KEY_PREFIX = 'oliv:vtrack:';
+export const OLIV_OPENSKY_OAUTH_TOKEN_KEY = 'oliv:opensky:oauth_token';
 const MAX_TRACK_VALUE_BYTES = 32 * 1024;
 const MAX_PIPELINE_COMMANDS = 40;
 
 /**
- * Create an optional Upstash Redis REST track store for regional aircraft
- * (`oliv:ftrack:<icao24>`, 3h TTL) and vessel (`oliv:vtrack:<mmsi>`, 12h TTL)
- * breadcrumb ring buffers, using Upstash `/pipeline` batching to stay well
- * within free-tier command limits.
+ * Create an optional Upstash Redis REST track & token store for regional aircraft
+ * (`oliv:ftrack:<icao24>`, 6h TTL), vessel (`oliv:vtrack:<mmsi>`, 12h TTL)
+ * breadcrumb ring buffers, and OpenSky OAuth2 tokens (`oliv:opensky:oauth_token`),
+ * using Upstash `/pipeline` batching to stay well within free-tier command limits.
  */
 export function createUpstashTrackStore({
   env = () => process.env,
@@ -370,6 +371,66 @@ export function createUpstashTrackStore({
     },
 
     formatTrackKey,
+
+    async getOAuthToken(key = OLIV_OPENSKY_OAUTH_TOKEN_KEY) {
+      const creds = resolveUpstashCredentials(env);
+      const fullKey = String(key || OLIV_OPENSKY_OAUTH_TOKEN_KEY).trim();
+      if (!creds || !fullKey) return null;
+      try {
+        const response = await fetchImpl(
+          `${creds.url}/get/${encodeURIComponent(fullKey)}`,
+          {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${creds.token}`,
+              Accept: 'application/json',
+            },
+            signal: AbortSignal.timeout(timeoutMs),
+          },
+        );
+        if (!response?.ok) return null;
+        const payload = await response.json();
+        const raw = payload?.result;
+        if (typeof raw !== 'string' || !raw) return null;
+        return JSON.parse(raw);
+      } catch {
+        return null;
+      }
+    },
+
+    async setOAuthToken(
+      value,
+      ttlSeconds = 1680,
+      key = OLIV_OPENSKY_OAUTH_TOKEN_KEY,
+    ) {
+      const creds = resolveUpstashCredentials(env);
+      const fullKey = String(key || OLIV_OPENSKY_OAUTH_TOKEN_KEY).trim();
+      if (!creds || !fullKey || !value) return false;
+      const ttl = Math.max(
+        30,
+        Math.min(86_400, Math.round(Number(ttlSeconds) || 1680)),
+      );
+      try {
+        const response = await fetchImpl(creds.url, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${creds.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify([
+            'SET',
+            fullKey,
+            JSON.stringify(value),
+            'EX',
+            String(ttl),
+          ]),
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        return Boolean(response?.ok);
+      } catch {
+        return false;
+      }
+    },
 
     async getTrack(kind, id) {
       const creds = resolveUpstashCredentials(env);
@@ -411,7 +472,7 @@ export function createUpstashTrackStore({
         if (Buffer.byteLength(serialized, 'utf8') > MAX_TRACK_VALUE_BYTES) {
           continue;
         }
-        const defaultTtl = entry?.kind === 'vessel' ? 12 * 3600 : 3 * 3600;
+        const defaultTtl = entry?.kind === 'vessel' ? 12 * 3600 : 6 * 3600;
         const ttl = Math.max(
           60,
           Math.min(

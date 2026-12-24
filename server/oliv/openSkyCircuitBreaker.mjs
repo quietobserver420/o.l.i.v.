@@ -22,7 +22,7 @@ export const OPENSKY_FAST_TIMEOUT_MS = 1_800;
 export const OPENSKY_SHARED_COOLDOWN_MS = 15 * 60_000;
 export const TRACE_HOST_403_COOLDOWN_MS = 15 * 60_000;
 
-export const FLIGHT_TRACK_TTL_SEC = 3 * 3600; // 3h
+export const FLIGHT_TRACK_TTL_SEC = 6 * 3600; // 6h
 export const VESSEL_TRACK_TTL_SEC = 12 * 3600; // 12h
 export const FLIGHT_RECORDER_MAX_BYTES = 12 * 1024 * 1024; // <= 12 MB
 export const FLIGHT_RECORDER_MAX_AIRCRAFT = 6_000;
@@ -542,6 +542,92 @@ export function createServerTrackRecorder({
     return { name, points: merged, source };
   }
 
+  /**
+   * Persist a full multi-point track (e.g., from background OpenSky `/api/tracks/all`)
+   * into the bounded server LRU and Upstash `6h` track store (`oliv:ftrack:<icao24>`).
+   */
+  function recordFlightTrackPoints(
+    icao24,
+    callsign = '',
+    points = [],
+    tsMs = now(),
+  ) {
+    const icao = String(icao24 || '')
+      .trim()
+      .toLowerCase();
+    if (
+      !/^[0-9a-f]{4,8}$/.test(icao) ||
+      !Array.isArray(points) ||
+      points.length === 0
+    ) {
+      return 0;
+    }
+    const nowSec = Math.floor(tsMs / 1000);
+    const cutoffSec = nowSec - FLIGHT_TRACK_TTL_SEC;
+    const cleanCallsign = String(callsign || '')
+      .trim()
+      .toUpperCase()
+      .slice(0, 12);
+    let rec = flightRing.get(icao);
+    if (rec) {
+      flightRing.delete(icao);
+      totalFlightBytes = Math.max(0, totalFlightBytes - rec.bytes);
+    } else {
+      rec = { callsign: cleanCallsign, tuples: [], bytes: 0, updatedAt: tsMs };
+    }
+    if (cleanCallsign) rec.callsign = cleanCallsign;
+
+    const mergedRaw = [];
+    for (const row of rec.tuples) {
+      if (Array.isArray(row) && row.length >= 3 && row[0] >= cutoffSec) {
+        mergedRaw.push(row);
+      }
+    }
+    let added = 0;
+    for (const pt of points) {
+      if (!pt || !Number.isFinite(pt.lat) || !Number.isFinite(pt.lon)) continue;
+      const t = Number.isFinite(Number(pt.t))
+        ? Math.floor(Number(pt.t))
+        : nowSec;
+      if (t < cutoffSec) continue;
+      const altM = Number.isFinite(Number(pt.altMeters))
+        ? Number(pt.altMeters)
+        : 0;
+      const altFt = pt.onGround ? 0 : quantizeAltFt(altM, false);
+      mergedRaw.push([t, roundCoord(pt.lat), roundCoord(pt.lon), altFt]);
+      added += 1;
+    }
+    mergedRaw.sort((a, b) => a[0] - b[0]);
+    const deduped = [];
+    for (const row of mergedRaw) {
+      const prev = deduped[deduped.length - 1];
+      if (
+        prev &&
+        Math.abs(row[0] - prev[0]) <= 2 &&
+        Math.abs(row[1] - prev[1]) < 0.0002 &&
+        Math.abs(row[2] - prev[2]) < 0.0002
+      ) {
+        continue;
+      }
+      deduped.push(row);
+    }
+    const finalTuples =
+      deduped.length > maxPoints
+        ? deduped.slice(deduped.length - maxPoints)
+        : deduped;
+    rec.tuples = finalTuples;
+    rec.updatedAt = tsMs;
+    rec.bytes = estimateTupleBytes(finalTuples);
+    totalFlightBytes += rec.bytes;
+    flightRing.set(icao, rec);
+    if (added > 0) {
+      dirtyFlights.add(icao);
+      evictFlightsIfNeeded();
+      scheduleUpstashFlush(true);
+    }
+    return added;
+  }
+
   function flushNow() {
     return scheduleUpstashFlush(true) || Promise.resolve();
   }
@@ -560,6 +646,7 @@ export function createServerTrackRecorder({
 
   return {
     recordFlightStates,
+    recordFlightTrackPoints,
     recordVesselRows,
     getFlightTrack,
     getVesselTrack,

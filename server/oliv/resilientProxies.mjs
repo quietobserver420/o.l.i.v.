@@ -367,6 +367,7 @@ export function createResilientFlightsMiddleware({
   adsbFiSerializer = null,
   upstashCache = null,
   onFlightStates = null,
+  onFirstFlightActivity = null,
   openSkyBreaker = null,
   sleep = (ms) =>
     new Promise((resolve) => {
@@ -374,6 +375,7 @@ export function createResilientFlightsMiddleware({
       t.unref?.();
     }),
 } = {}) {
+  let firstFlightActivityFired = false;
   let cacheBody = null;
   let cacheGzip = null;
   let cacheAt = 0;
@@ -709,7 +711,11 @@ export function createResilientFlightsMiddleware({
   async function serveRegionalAdsb(req, res, reason) {
     const fallback = await fetchRegionalPoint(req);
     if (!fallback) return false;
-    if (typeof onFlightStates === 'function' && fallback.count > 0) {
+    if (
+      typeof onFlightStates === 'function' &&
+      fallback.count > 0 &&
+      (fallback.cacheStatus === 'MISS' || fallback.cacheStatus === 'INFLIGHT')
+    ) {
       req[OLIV_PASSIVE_TAP_RECORDED] = true;
     }
     const encoded = encodedBody(req, fallback.body, fallback.gzip);
@@ -837,6 +843,7 @@ export function createResilientFlightsMiddleware({
   }
 
   return async (req, res, next) => {
+    let notedFlightActivity = false;
     try {
       if (new URL(req.url || '/', 'http://localhost').pathname !== '/') {
         return next();
@@ -849,6 +856,20 @@ export function createResilientFlightsMiddleware({
         res.end(JSON.stringify({ error: 'Method Not Allowed' }));
         return undefined;
       }
+
+      if (!firstFlightActivityFired) {
+        firstFlightActivityFired = true;
+        if (typeof onFirstFlightActivity === 'function') {
+          try {
+            onFirstFlightActivity();
+          } catch {
+            /* non-fatal background OpenSky token warm-up */
+          }
+        }
+      }
+
+      adsbFiSerializer?.noteFlightsStart?.(now());
+      notedFlightActivity = true;
 
       const currentNow = now();
       if (cacheBody && currentNow - cacheAt < OPENSKY_CACHE_MS) {
@@ -953,6 +974,10 @@ export function createResilientFlightsMiddleware({
       });
       res.end(JSON.stringify({ error: 'Flight proxy error' }));
       return undefined;
+    } finally {
+      if (notedFlightActivity) {
+        adsbFiSerializer?.noteFlightsEnd?.(now());
+      }
     }
   };
 }

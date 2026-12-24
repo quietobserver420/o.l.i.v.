@@ -28,6 +28,7 @@ import {
   isAuthGateEnabled,
 } from './cloudAuthGate.mjs';
 import {
+  OPENSKY_OAUTH_TIMEOUT_MS,
   OPENSKY_TRACKS_URL,
   OPENSKY_TRACK_TIMEOUT_MS,
   createOpenSkyOAuthTokenManager,
@@ -40,7 +41,8 @@ import { sanitizeEnvSecret } from './upstashCache.mjs';
 
 export const DIAGNOSTIC_PING_TIMEOUT_MS = 3_500;
 export const TRACE_RELAY_PROBE_TIMEOUT_MS = 4_500;
-export const OPENSKY_TRACKS_PROBE_TIMEOUT_MS = OPENSKY_TRACK_TIMEOUT_MS; // 4,000ms
+export const OPENSKY_OAUTH_PROBE_TIMEOUT_MS = OPENSKY_OAUTH_TIMEOUT_MS; // 12,000ms
+export const OPENSKY_TRACKS_PROBE_TIMEOUT_MS = OPENSKY_TRACK_TIMEOUT_MS; // 8,000ms
 
 export const CLOUDRUN_DIAGNOSTIC_KEYS = Object.freeze([
   'GEMINI_API_KEY',
@@ -144,21 +146,26 @@ function buildMilitaryShieldFeedRow(milHealth) {
       badge: 'READY',
       severity: 'ok',
       latencyMs: 0,
-      detail: 'COALESCED_SHIELD_READY · adsb.fi/v2/mil',
+      activeProvider: null,
+      detail: '3-PROVIDER_MESH_READY · adsb.fi / airplanes.live / adsb.one',
     };
   }
-  const hasCache = Boolean(milHealth.cacheSource);
+  const activeProvider =
+    milHealth.activeProvider || milHealth.cacheSource || null;
   const reachable = !milHealth.lastError || Boolean(milHealth.cacheStaleUsable);
-  const badge = milHealth.cacheFresh
-    ? 'OK'
-    : milHealth.cacheStaleUsable
-      ? 'STALE_CACHE'
-      : milHealth.lastError
-        ? 'DEGRADED'
-        : 'READY';
+  const badge =
+    milHealth.cacheFresh || milHealth.cacheWithinGrace
+      ? 'OK'
+      : milHealth.cacheStaleUsable
+        ? 'STALE_CACHE'
+        : milHealth.lastError
+          ? 'DEGRADED'
+          : 'READY';
   const severity =
     milHealth.lastError && !milHealth.cacheStaleUsable ? 'warn' : 'ok';
-  const sourceLabel = hasCache ? milHealth.cacheSource : 'adsb.fi/v2/mil';
+  const sourceLabel = activeProvider
+    ? `active:${activeProvider}`
+    : 'adsb.fi / airplanes.live / adsb.one';
   return {
     id: 'military_shield',
     label: 'Military Shield (/api/military)',
@@ -167,6 +174,7 @@ function buildMilitaryShieldFeedRow(milHealth) {
     badge,
     severity,
     latencyMs: Number(milHealth.lastLatencyMs) || 0,
+    activeProvider,
     detail: `${sourceLabel} · ${milHealth.aircraftCount || 0} ac · ${milHealth.freshHits || 0} hits · ${milHealth.coalescedHits || 0} coalesced`,
   };
 }
@@ -262,6 +270,7 @@ export async function runLiveFeedDiagnostics({
   fetchImpl = null,
   timeoutMs = DIAGNOSTIC_PING_TIMEOUT_MS,
   traceTimeoutMs = null,
+  openSkyOAuthTimeoutMs = null,
   openSkyTracksTimeoutMs = null,
   allowNetwork = true,
   adsbFiSerializer = null,
@@ -726,6 +735,13 @@ export async function runLiveFeedDiagnostics({
       : timeoutMs < DIAGNOSTIC_PING_TIMEOUT_MS
         ? timeoutMs
         : TRACE_RELAY_PROBE_TIMEOUT_MS;
+  const effectiveOpenSkyOAuthTimeoutMs =
+    openSkyOAuthTimeoutMs !== null &&
+    Number.isFinite(Number(openSkyOAuthTimeoutMs))
+      ? Number(openSkyOAuthTimeoutMs)
+      : timeoutMs < DIAGNOSTIC_PING_TIMEOUT_MS
+        ? timeoutMs
+        : OPENSKY_OAUTH_PROBE_TIMEOUT_MS;
   const effectiveOpenSkyTracksTimeoutMs =
     openSkyTracksTimeoutMs !== null &&
     Number.isFinite(Number(openSkyTracksTimeoutMs))
@@ -738,7 +754,7 @@ export async function runLiveFeedDiagnostics({
       ? openSkyTokenManager
       : createOpenSkyOAuthTokenManager({
           fetchImpl: activeFetch,
-          timeoutMs: effectiveOpenSkyTracksTimeoutMs,
+          timeoutMs: effectiveOpenSkyOAuthTimeoutMs,
         });
 
   const traceRelay = await Promise.all([
@@ -755,8 +771,10 @@ export async function runLiveFeedDiagnostics({
             detail: 'MISSING_ENV',
           };
         }
-        const tokenRes =
-          await effectiveOpenSkyTokenManager.getToken(currentEnv);
+        const tokenRes = await effectiveOpenSkyTokenManager.getToken(
+          currentEnv,
+          { timeoutOverrideMs: effectiveOpenSkyOAuthTimeoutMs },
+        );
         if (!tokenRes?.token) {
           if (tokenRes?.timedOut) {
             return {
@@ -929,6 +947,7 @@ export function createDiagnosticsMiddleware({
   fetchImpl = null,
   timeoutMs = DIAGNOSTIC_PING_TIMEOUT_MS,
   traceTimeoutMs = null,
+  openSkyOAuthTimeoutMs = null,
   openSkyTracksTimeoutMs = null,
   adsbFiSerializer = null,
   openSkyTokenManager = null,
@@ -961,6 +980,7 @@ export function createDiagnosticsMiddleware({
         fetchImpl,
         timeoutMs,
         traceTimeoutMs,
+        openSkyOAuthTimeoutMs,
         openSkyTracksTimeoutMs,
         allowNetwork,
         adsbFiSerializer,

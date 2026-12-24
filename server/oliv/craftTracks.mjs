@@ -57,11 +57,18 @@ import {
   createHostCooldownBreaker,
 } from './openSkyCircuitBreaker.mjs';
 import { ADSB_FI_BASE, ADSB_LOL_BASE } from './resilientProxies.mjs';
-import { sanitizeEnvSecret } from './upstashCache.mjs';
+import {
+  OLIV_OPENSKY_OAUTH_TOKEN_KEY,
+  sanitizeEnvSecret,
+} from './upstashCache.mjs';
 
 export const TRACK_UPSTREAM_TIMEOUT_MS = 4_500;
 export const TRACE_SHARD_TIMEOUT_MS = 4_500;
-export const OPENSKY_TRACK_TIMEOUT_MS = 4_000;
+export const OPENSKY_OAUTH_TIMEOUT_MS = 12_000;
+export const OPENSKY_TRACK_TIMEOUT_MS = 8_000;
+export const OPENSKY_INTERACTIVE_TAP_BUDGET_MS = 2_200;
+export const OPENSKY_COLD_FAST_WAIT_MS = 350;
+export const OPENSKY_OAUTH_UPSTASH_KEY = OLIV_OPENSKY_OAUTH_TOKEN_KEY;
 export const OPENSKY_TRACK_CACHE_TTL_MS = 120_000; // 120s per-aircraft OpenSky tracks cache
 export const OPENSKY_TRACKS_BREAKER_COOLDOWN_MS = 10 * 60_000; // 10m independent tracks breaker
 export const OPENSKY_TRACKS_CONSECUTIVE_TIMEOUT_LIMIT = 2;
@@ -91,6 +98,7 @@ export const ANCHOR_TRANSIT_MIN_SPEED_KT = 4.0;
 export const ANCHOR_TRANSIT_MIN_DISPLACEMENT_M = 5_000;
 export const ANCHOR_APPROACH_DROP_SPEED_KT = 3.0;
 export const ANCHOR_APPROACH_ZONE_RADIUS_M = 2_000;
+export const ANCHOR_VHOOK_MAX_ANGLE_DEG = 40;
 export const ANCHOR_MIN_DWELL_SEC = 30 * 60; // 30 minutes
 export const ANCHOR_PRE_HISTORY_MAX_SEC = 6 * 3_600; // 6 hours
 export const STALE_POS_THRESHOLD_SEC = 30 * 60; // 30 minutes
@@ -903,6 +911,7 @@ export async function resolveCallsignRoute(
     routeHostBreaker = DEFAULT_ROUTE_HOST_BREAKER,
     now = () => Date.now(),
     collectAllCandidates = false,
+    _isAliasPass = false,
   } = {},
 ) {
   const callsign = String(rawCallsign || '')
@@ -1173,7 +1182,49 @@ export async function resolveCallsignRoute(
     }
   }
 
-  const finalSelected = selectBestKinematicRoute(allCandidates, kinematicCtx);
+  let finalSelected = selectBestKinematicRoute(allCandidates, kinematicCtx);
+  const needsAliasFallback =
+    !_isAliasPass &&
+    (!finalSelected ||
+      finalSelected.rejectedAll ||
+      (!finalSelected.originAirport && !finalSelected.destinationAirport));
+  if (needsAliasFallback) {
+    const aliases = expandCallsignRouteAliases(callsign);
+    for (const aliasCallsign of aliases) {
+      const aliasRes = await resolveCallsignRoute(aliasCallsign, {
+        lat,
+        lon,
+        p0,
+        pNow,
+        liveTrackDeg,
+        points,
+        fetchImpl,
+        timeoutMs,
+        routeHostBreaker,
+        now,
+        collectAllCandidates,
+        _isAliasPass: true,
+      });
+      if (collectAllCandidates && aliasRes?.candidates?.length) {
+        for (const c of aliasRes.candidates) {
+          allCandidates.push({ ...c, resolvedAlias: aliasCallsign });
+        }
+        queriedRouteset = queriedRouteset || Boolean(aliasRes.queriedRouteset);
+        finalSelected = selectBestKinematicRoute(allCandidates, kinematicCtx);
+        if (finalSelected && !finalSelected.rejectedAll) {
+          finalSelected = { ...finalSelected, resolvedAlias: aliasCallsign };
+          break;
+        }
+      } else if (aliasRes && !aliasRes.rejectedAll) {
+        finalSelected = {
+          ...aliasRes,
+          resolvedAlias: aliasCallsign,
+        };
+        queriedRouteset = queriedRouteset || Boolean(aliasRes.queriedRouteset);
+        break;
+      }
+    }
+  }
   if (collectAllCandidates) {
     return {
       candidates: allCandidates,
@@ -1182,6 +1233,25 @@ export async function resolveCallsignRoute(
     };
   }
   return finalSelected ? { ...finalSelected, queriedRouteset } : null;
+}
+
+/**
+ * Stage 3.0.7 — Expand Australian regional airline callsign route-lookup
+ * aliases (`QLKxxxx -> QFAxxxx`, `NWKxxxx -> QFAxxxx`) validated strictly
+ * through the 3-invariant kinematic corridor gate (`QLK1950` fix).
+ */
+export function expandCallsignRouteAliases(rawCallsign) {
+  const clean = String(rawCallsign || '')
+    .trim()
+    .toUpperCase()
+    .replace(/[^A-Z0-9]/g, '');
+  if (!clean) return [];
+  const aliases = [];
+  const qLinkMatch = clean.match(/^(?:QLK|NWK)(\d{1,4}[A-Z]?)$/);
+  if (qLinkMatch) {
+    aliases.push(`QFA${qLinkMatch[1]}`);
+  }
+  return aliases;
 }
 
 function finiteNum(val) {
@@ -1941,6 +2011,65 @@ export function filterVesselAnchorJitter(
   }
 
   const approach = recentFixes.slice(bestRunStart, approachEndIdx + 1);
+  // Strip any trailing < 3.0 kt fixes inside the 2,000 m anchorage radius
+  while (approach.length > 1) {
+    const lastIdx = bestRunStart + approach.length - 1;
+    const lastPt = approach[approach.length - 1];
+    const distToHullM = haversineMeters(
+      lastPt.lat,
+      lastPt.lon,
+      anchorRef.lat,
+      anchorRef.lon,
+    );
+    if (
+      distToHullM <= swingRadiusM &&
+      (fixSpeeds[lastIdx] < approachDropSpeedKt || distToHullM < 25)
+    ) {
+      approach.pop();
+    } else {
+      break;
+    }
+  }
+
+  // Stage 3.0.7 — Anchor-Set Hull V-Hook Trim (`CSK VALIANT` fix):
+  // Drop any final pre-hull vertex inside the anchorage zone that creates a
+  // `> 40°` course-reversal V-hook against the swung hull icon.
+  let trimmedAnchorVHookCount = 0;
+  while (approach.length >= 2) {
+    const preHull = approach[approach.length - 1];
+    const prevPre = approach[approach.length - 2];
+    const distToHullM = haversineMeters(
+      preHull.lat,
+      preHull.lon,
+      anchorRef.lat,
+      anchorRef.lon,
+    );
+    if (distToHullM < 15) {
+      approach.pop();
+      continue;
+    }
+    if (distToHullM > 3_500) break;
+    const segDistM = haversineMeters(
+      prevPre.lat,
+      prevPre.lon,
+      preHull.lat,
+      preHull.lon,
+    );
+    if (segDistM < 10) {
+      approach.pop();
+      continue;
+    }
+    const approachBrg = initialBearingDeg(prevPre, preHull);
+    const finalLegBrg = initialBearingDeg(preHull, anchorRef);
+    const hookAngleDeg = angleDiffDeg(approachBrg, finalLegBrg);
+    if (hookAngleDeg > ANCHOR_VHOOK_MAX_ANGLE_DEG) {
+      approach.pop();
+      trimmedAnchorVHookCount += 1;
+    } else {
+      break;
+    }
+  }
+
   const tail = approach[approach.length - 1];
   if (
     !tail ||
@@ -1971,6 +2100,7 @@ export function filterVesselAnchorJitter(
     hideStartDot: false,
     anchorPosition: anchorRef,
     trimmedPreAnchorCount: Math.max(0, sorted.length - approach.length),
+    trimmedAnchorVHookCount,
     statusBadge: badgeLabel,
     cardStatusBadge: badgeLabel,
     suppressAnchoredBillboard: true,
@@ -2104,6 +2234,17 @@ export function createBoundedTrackCache({
       totalBytes = Math.max(0, totalBytes - prev.bytes);
       store.delete(key);
       return true;
+    },
+    deletePrefix(prefix) {
+      let removed = 0;
+      for (const [k, prev] of store.entries()) {
+        if (k.startsWith(prefix)) {
+          totalBytes = Math.max(0, totalBytes - prev.bytes);
+          store.delete(k);
+          removed += 1;
+        }
+      }
+      return removed;
     },
     stats() {
       evictExpired(now());
@@ -2407,16 +2548,20 @@ export function buildAircraftOriginMetadata(
 }
 
 /**
- * Stage 3.0.6 — Cached OpenSky OAuth2 Client-Credentials TokenManager:
+ * Stage 3.0.7 — Hardened OpenSky OAuth2 Client-Credentials TokenManager:
  *  - Exchanges `OPENSKY_CLIENT_ID` & `OPENSKY_CLIENT_SECRET` via
  *    `POST https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token`
- *    with `grant_type=client_credentials` (`4,000 ms` timeout).
- *  - Caches `access_token` per `clientId` until `expires_in - 60s` and
- *    coalesces concurrent refreshes into a single OAuth2 POST.
+ *    with `grant_type=client_credentials` (`12,000 ms` timeout).
+ *  - Caches minted Bearer tokens in BOTH memory AND Upstash Redis
+ *    (`oliv:opensky:oauth_token`, TTL `expires_in - 120s`) and coalesces
+ *    concurrent refreshes into a single OAuth2 POST.
+ *  - Exposes `hasWarmToken(env)` and non-blocking `warmUp(env)` (triggered on
+ *    first flight activity, NEVER on server boot).
  */
 export function createOpenSkyOAuthTokenManager({
   fetchImpl = null,
-  timeoutMs = OPENSKY_TRACK_TIMEOUT_MS,
+  timeoutMs = OPENSKY_OAUTH_TIMEOUT_MS,
+  upstashTrackStore = null,
   now = () => Date.now(),
 } = {}) {
   const activeFetch =
@@ -2428,6 +2573,12 @@ export function createOpenSkyOAuthTokenManager({
 
   function invalidate() {
     cached = null;
+  }
+
+  function hasWarmToken(currentEnv = process.env, nowMs = now()) {
+    const clientId = sanitizeEnvSecret(currentEnv?.OPENSKY_CLIENT_ID);
+    if (!clientId || !cached) return false;
+    return cached.clientId === clientId && cached.expiresAt > nowMs;
   }
 
   function getCachedStatus(nowMs = now()) {
@@ -2442,7 +2593,7 @@ export function createOpenSkyOAuthTokenManager({
 
   async function getToken(
     currentEnv = process.env,
-    { forceRefresh = false } = {},
+    { forceRefresh = false, timeoutOverrideMs = null } = {},
   ) {
     const clientId = sanitizeEnvSecret(currentEnv?.OPENSKY_CLIENT_ID);
     const clientSecret = sanitizeEnvSecret(currentEnv?.OPENSKY_CLIENT_SECRET);
@@ -2462,14 +2613,56 @@ export function createOpenSkyOAuthTokenManager({
         timedOut: false,
         configured: true,
         cached: true,
+        fromUpstash: false,
       };
     }
     if (inFlight && inFlight.clientId === clientId) {
       return inFlight.promise;
     }
+    const effectiveTimeoutMs =
+      Number.isFinite(timeoutOverrideMs) && timeoutOverrideMs > 0
+        ? timeoutOverrideMs
+        : timeoutMs;
     const run = (async () => {
       try {
-        const signal = AbortSignal.timeout(timeoutMs);
+        // Hydrate from Upstash Redis (`oliv:opensky:oauth_token`) before minting
+        if (
+          !forceRefresh &&
+          upstashTrackStore?.isEnabled?.() &&
+          typeof upstashTrackStore.getOAuthToken === 'function'
+        ) {
+          try {
+            const remote = await upstashTrackStore.getOAuthToken(
+              OPENSKY_OAUTH_UPSTASH_KEY,
+            );
+            if (
+              remote &&
+              remote.clientId === clientId &&
+              typeof remote.token === 'string' &&
+              remote.token.trim() &&
+              Number.isFinite(Number(remote.expiresAt)) &&
+              Number(remote.expiresAt) > now()
+            ) {
+              cached = {
+                clientId,
+                token: remote.token.trim(),
+                expiresAt: Number(remote.expiresAt),
+              };
+              return {
+                token: cached.token,
+                status: 200,
+                timedOut: false,
+                configured: true,
+                cached: true,
+                fromUpstash: true,
+              };
+            }
+          } catch {
+            /* fail-open to live OAuth2 mint */
+          }
+        }
+
+        const signal = AbortSignal.timeout(effectiveTimeoutMs);
         const res = await activeFetch(OPENSKY_OAUTH_TOKEN_URL, {
           method: 'POST',
           headers: {
@@ -2508,18 +2701,33 @@ export function createOpenSkyOAuthTokenManager({
         const expiresIn = Number(data?.expires_in);
         const rawSec =
           Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : 1800;
-        const effectiveTtlSec = Math.max(30, rawSec - 60);
+        const effectiveTtlSec = Math.max(30, rawSec - 120);
+        const expiresAt = now() + effectiveTtlSec * 1000;
         cached = {
           clientId,
           token,
-          expiresAt: now() + effectiveTtlSec * 1000,
+          expiresAt,
         };
+        if (
+          upstashTrackStore?.isEnabled?.() &&
+          typeof upstashTrackStore.setOAuthToken === 'function'
+        ) {
+          void Promise.resolve(
+            upstashTrackStore.setOAuthToken(
+              { clientId, token, expiresAt },
+              effectiveTtlSec,
+              OPENSKY_OAUTH_UPSTASH_KEY,
+            ),
+          ).catch(() => {});
+        }
         return {
           token,
           status: 200,
           timedOut: false,
           configured: true,
           cached: false,
+          fromUpstash: false,
+          ttlSeconds: effectiveTtlSec,
         };
       } catch (err) {
         const timedOut =
@@ -2541,8 +2749,18 @@ export function createOpenSkyOAuthTokenManager({
     return run;
   }
 
+  function warmUp(currentEnv = process.env) {
+    const clientId = sanitizeEnvSecret(currentEnv?.OPENSKY_CLIENT_ID);
+    const clientSecret = sanitizeEnvSecret(currentEnv?.OPENSKY_CLIENT_SECRET);
+    if (!clientId || !clientSecret) return Promise.resolve(null);
+    if (hasWarmToken(currentEnv)) return Promise.resolve(cached.token);
+    return getToken(currentEnv).catch(() => null);
+  }
+
   return {
     getToken,
+    hasWarmToken,
+    warmUp,
     invalidate,
     getCachedStatus,
   };
@@ -2675,7 +2893,10 @@ export function createCraftTracksMiddleware({
   resolveOpenSkyToken = null,
   timeoutMs = TRACK_UPSTREAM_TIMEOUT_MS,
   traceTimeoutMs = TRACE_SHARD_TIMEOUT_MS,
+  openSkyOAuthTimeoutMs = OPENSKY_OAUTH_TIMEOUT_MS,
   openSkyTimeoutMs = OPENSKY_TRACK_TIMEOUT_MS,
+  openSkyInteractiveBudgetMs = OPENSKY_INTERACTIVE_TAP_BUDGET_MS,
+  openSkyColdWaitMs = OPENSKY_COLD_FAST_WAIT_MS,
   routeTimeoutMs = ROUTE_LOOKUP_TIMEOUT_MS,
   now = () => Date.now(),
   maxEntries = TRACK_CACHE_MAX_ENTRIES,
@@ -2688,6 +2909,7 @@ export function createCraftTracksMiddleware({
   openSkyBreaker = null,
   openSkyTracksBreaker = null,
   openSkyTokenManager = null,
+  upstashTrackStore = null,
   traceHostBreaker = null,
   routeHostBreaker = null,
   adsbFiSerializer = null,
@@ -2700,7 +2922,7 @@ export function createCraftTracksMiddleware({
       ? fetchImpl
       : (...args) => globalThis.fetch(...args);
 
-  // Stage 3.0.6: OpenSky `/tracks/*` uses its own independent circuit breaker
+  // Stage 3.0.6 / 3.0.7: OpenSky `/tracks/*` uses its own independent circuit breaker
   // (10m on 401/403/429 or 2 consecutive timeouts) unless a caller explicitly
   // passes a custom legacy `openSkyBreaker` (e.g., Stage 3.0.3 tests).
   const effectiveOpenSkyBreaker =
@@ -2716,9 +2938,12 @@ export function createCraftTracksMiddleware({
     openSkyTokenManager ||
     createOpenSkyOAuthTokenManager({
       fetchImpl: activeFetch,
-      timeoutMs: openSkyTimeoutMs,
+      timeoutMs: openSkyOAuthTimeoutMs,
+      upstashTrackStore,
       now,
     });
+
+  const openSkyInFlight = new Map();
 
   const effectiveRouteBreaker =
     routeHostBreaker ||
@@ -2929,74 +3154,94 @@ export function createCraftTracksMiddleware({
         fromCache: false,
       };
     }
-    try {
-      const token = await resolveActiveOpenSkyToken(currentEnv);
-      if (!token) {
-        return {
-          callsign: '',
-          points: [],
-          skippedByBreaker: Boolean(effectiveOpenSkyBreaker?.isOpen?.(now())),
-          fromCache: false,
-        };
-      }
-      const signal = AbortSignal.timeout(openSkyTimeoutMs);
-      const url = `${OPENSKY_TRACKS_URL}?icao24=${encodeURIComponent(icao24)}&time=0`;
-      const resp = await activeFetch(url, {
-        headers: {
-          Accept: 'application/json',
-          'Accept-Encoding': 'gzip, br',
-          Authorization: `Bearer ${token}`,
-          'User-Agent': TRACK_USER_AGENT,
-        },
-        signal,
-      });
-      if (resp.ok) {
-        effectiveOpenSkyBreaker?.recordSuccess?.();
-        const raw = await readResponseJsonCapped(
-          resp,
-          MAX_UPSTREAM_TRACK_BYTES,
-          signal,
-        );
-        const parsed = parseOpenSkyTrackResponse(raw);
-        openSkyTrackCache.set(icao24, parsed, OPENSKY_TRACK_CACHE_TTL_MS);
-        return {
-          callsign: parsed.callsign,
-          points: parsed.points,
-          skippedByBreaker: false,
-          fromCache: false,
-        };
-      }
-      if (resp.status === 404) {
-        // 404 is normal when OpenSky does not have a track indexed for this hex yet
-        effectiveOpenSkyBreaker?.recordSuccess?.();
-        openSkyTrackCache.set(
-          icao24,
-          { callsign: '', points: [] },
-          OPENSKY_TRACK_CACHE_TTL_MS,
-        );
-      } else {
-        if (resp.status === 401) {
-          effectiveTokenManager.invalidate();
+    const existingFlight = openSkyInFlight.get(icao24);
+    if (existingFlight) return existingFlight;
+
+    const run = (async () => {
+      try {
+        const token = await resolveActiveOpenSkyToken(currentEnv);
+        if (!token) {
+          return {
+            callsign: '',
+            points: [],
+            skippedByBreaker: Boolean(effectiveOpenSkyBreaker?.isOpen?.(now())),
+            fromCache: false,
+          };
         }
-        recordOpenSkyHttpError(
-          resp.status,
-          `opensky_tracks_http_${resp.status}`,
-        );
+        const signal = AbortSignal.timeout(openSkyTimeoutMs);
+        const url = `${OPENSKY_TRACKS_URL}?icao24=${encodeURIComponent(icao24)}&time=0`;
+        const resp = await activeFetch(url, {
+          headers: {
+            Accept: 'application/json',
+            'Accept-Encoding': 'gzip, br',
+            Authorization: `Bearer ${token}`,
+            'User-Agent': TRACK_USER_AGENT,
+          },
+          signal,
+        });
+        if (resp.ok) {
+          effectiveOpenSkyBreaker?.recordSuccess?.();
+          const raw = await readResponseJsonCapped(
+            resp,
+            MAX_UPSTREAM_TRACK_BYTES,
+            signal,
+          );
+          const parsed = parseOpenSkyTrackResponse(raw);
+          openSkyTrackCache.set(icao24, parsed, OPENSKY_TRACK_CACHE_TTL_MS);
+          if (parsed.points.length > 0) {
+            trackRecorder?.recordFlightTrackPoints?.(
+              icao24,
+              parsed.callsign,
+              parsed.points,
+              now(),
+            );
+            responseCache.deletePrefix(`aircraft:${icao24}:`);
+          }
+          return {
+            callsign: parsed.callsign,
+            points: parsed.points,
+            skippedByBreaker: false,
+            fromCache: false,
+          };
+        }
+        if (resp.status === 404) {
+          // 404 is normal when OpenSky does not have a track indexed for this hex yet
+          effectiveOpenSkyBreaker?.recordSuccess?.();
+          openSkyTrackCache.set(
+            icao24,
+            { callsign: '', points: [] },
+            OPENSKY_TRACK_CACHE_TTL_MS,
+          );
+        } else {
+          if (resp.status === 401) {
+            effectiveTokenManager.invalidate();
+          }
+          recordOpenSkyHttpError(
+            resp.status,
+            `opensky_tracks_http_${resp.status}`,
+          );
+        }
+        void resp.body?.cancel?.().catch?.(() => {});
+      } catch (err) {
+        if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+          recordOpenSkyTimeout('opensky_tracks_timeout');
+        } else {
+          recordOpenSkyTimeout('opensky_tracks_network_error');
+        }
+      } finally {
+        if (openSkyInFlight.get(icao24) === run) {
+          openSkyInFlight.delete(icao24);
+        }
       }
-      void resp.body?.cancel?.().catch?.(() => {});
-    } catch (err) {
-      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
-        recordOpenSkyTimeout('opensky_tracks_timeout');
-      } else {
-        recordOpenSkyTimeout('opensky_tracks_network_error');
-      }
-    }
-    return {
-      callsign: '',
-      points: [],
-      skippedByBreaker: Boolean(effectiveOpenSkyBreaker?.isOpen?.(now())),
-      fromCache: false,
-    };
+      return {
+        callsign: '',
+        points: [],
+        skippedByBreaker: Boolean(effectiveOpenSkyBreaker?.isOpen?.(now())),
+        fromCache: false,
+      };
+    })();
+    openSkyInFlight.set(icao24, run);
+    return run;
   }
 
   async function fetchEdgeTraceRelay(icao24, currentEnv) {
@@ -3164,11 +3409,15 @@ export function createCraftTracksMiddleware({
     let tier1BPoints = [];
     const tier2Points = [];
     let openSkySkippedByBreaker = false;
+    let openSkyDeferred = false;
     let routeTurnaroundInvalidated = false;
 
-    // Stage 3.0.6: Run Tier 1A (`globe.adsb.lol` 4.5s gzip + optional `OLIV_EDGE_TRACE_RELAY_URL`)
-    // and Tier 1B (OpenSky OAuth2 `/api/tracks/all` 4.0s independent credit bucket + 120s cache)
-    // CONCURRENTLY so full takeoff-to-cruise history hydrates swiftly even if one host stalls.
+    // Stage 3.0.6 / 3.0.7: Run Tier 1A (`globe.adsb.lol` gzip + optional `OLIV_EDGE_TRACE_RELAY_URL`)
+    // and Tier 1B (OpenSky OAuth2 `/api/tracks/all` 12s OAuth / 8s tracks + Upstash 6h cache)
+    // CONCURRENTLY with a strict non-blocking interactive tap budget:
+    //  - Warm token -> wait at most 2,200 ms synchronously.
+    //  - Cold token -> fast 350 ms check (instant Upstash hit or immediate < 800 ms passive return)
+    //    while the background 12s OAuth + 8s track request populates server LRU + Upstash 6h cache.
     const tier1ATask = (async () => {
       let pts = [];
       let src = '';
@@ -3202,9 +3451,42 @@ export function createCraftTracksMiddleware({
       return { points: pts, source: src, callsign: cs };
     })();
 
-    const tier1BTask = fetchOpenSkyFullTrack(icao24, currentEnv);
+    const hasWarmToken =
+      typeof resolveOpenSkyToken === 'function' ||
+      Boolean(effectiveTokenManager?.hasWarmToken?.(currentEnv, now())) ||
+      Boolean(openSkyTrackCache.get(icao24));
+    const interactiveWaitMs = hasWarmToken
+      ? Math.max(50, Math.min(openSkyInteractiveBudgetMs, openSkyTimeoutMs))
+      : Math.max(50, Math.min(openSkyColdWaitMs, openSkyInteractiveBudgetMs));
 
-    const [tier1ARes, tier1BRes] = await Promise.all([tier1ATask, tier1BTask]);
+    const tier1BPromise = fetchOpenSkyFullTrack(icao24, currentEnv).catch(
+      () => ({
+        callsign: '',
+        points: [],
+        skippedByBreaker: Boolean(effectiveOpenSkyBreaker?.isOpen?.(now())),
+        fromCache: false,
+      }),
+    );
+    const OPENSKY_DEFERRED = Symbol('opensky_deferred');
+    let deferTimer = null;
+    const tier1BTask = Promise.race([
+      tier1BPromise,
+      new Promise((resolve) => {
+        deferTimer = setTimeout(
+          () => resolve(OPENSKY_DEFERRED),
+          interactiveWaitMs,
+        );
+        deferTimer.unref?.();
+      }),
+    ]).finally(() => {
+      if (deferTimer) clearTimeout(deferTimer);
+    });
+
+    const [tier1ARes, tier1BRace] = await Promise.all([tier1ATask, tier1BTask]);
+    const tier1BRes = tier1BRace === OPENSKY_DEFERRED ? null : tier1BRace;
+    if (tier1BRace === OPENSKY_DEFERRED) {
+      openSkyDeferred = true;
+    }
     if (tier1ARes) {
       if (!callsign && tier1ARes.callsign) callsign = tier1ARes.callsign;
       tier1APoints = tier1ARes.points;
@@ -3527,6 +3809,7 @@ export function createCraftTracksMiddleware({
       openSkyCircuitBroken:
         openSkySkippedByBreaker ||
         Boolean(effectiveOpenSkyBreaker?.isOpen?.(now())),
+      openSkyDeferred,
       tiersUsed: [...new Set(tiersUsed)],
       source: tiersUsed[0] || 'client_live_only',
       pointCount: merged.length,
@@ -3900,7 +4183,11 @@ export function createCraftTracksMiddleware({
         liveAltFt,
         liveSpeedKt,
       });
-      responseCache.set(cacheKey, result);
+      responseCache.set(
+        cacheKey,
+        result,
+        result?.openSkyDeferred ? 5_000 : ttlMs,
+      );
       return sendJson(res, 200, {
         ...result,
         cacheStatus: 'MISS',
@@ -4001,6 +4288,16 @@ export function createCraftTracksMiddleware({
     effectiveOpenWatersTrackGuard.getStats(now());
   handler.getOpenSkyTracksBreakerStatus = () =>
     effectiveOpenSkyBreaker?.getStatus?.(now()) || null;
+  handler.openSkyTokenManager = effectiveTokenManager;
+  handler.fetchOpenSkyTrackCoalesced = (icao24, overrideEnv = null) =>
+    fetchOpenSkyFullTrack(icao24, overrideEnv || env() || {});
+  handler.fetchTar1090TraceCoalesced = (
+    icao24,
+    baseUrl = GLOBE_ADSB_LOL_TRACES_BASE,
+    sourceTag = 'adsb_lol_trace',
+  ) => fetchTar1090TraceShards(icao24, baseUrl, sourceTag);
+  handler.warmUpOpenSky = (overrideEnv = null) =>
+    effectiveTokenManager.warmUp(overrideEnv || env() || {});
   handler.clearCache = () => {
     responseCache.clear();
     openSkyTrackCache.clear();
@@ -4009,4 +4306,237 @@ export function createCraftTracksMiddleware({
     effectiveTokenManager.invalidate();
   };
   return handler;
+}
+
+/**
+ * Stage 3.0.7 — Coalesced Stock Track Backfill Shield Middleware:
+ * Mounts ahead of upstream `trackBackfillProxies()` on:
+ *  - `/api/opensky-track` & `/api/flights/track` (`?icao24=<hex>`)
+ *  - `/api/adsblol/trace` & `/api/military/track` (`?hex=<hex>` or `?icao24=<hex>`)
+ *
+ * Reuses O.L.I.V.'s single coalesced `OpenSkyOAuthTokenManager` + track cache +
+ * `traceHostBreaker` + passive `trackRecorder` (eliminating duplicate concurrent
+ * OAuth2 requests on plane click) and returns schema-valid `HTTP 200` fallbacks
+ * instead of `HTTP 502`/`503` whenever `globe.adsb.lol` (403) or OpenSky is
+ * unreachable or cold.
+ */
+export function createStockTrackBackfillShieldMiddleware({
+  craftTracksHandler = null,
+  trackRecorder = null,
+  env = () => process.env,
+  interactiveBudgetMs = OPENSKY_INTERACTIVE_TAP_BUDGET_MS,
+  coldWaitMs = OPENSKY_COLD_FAST_WAIT_MS,
+  now = () => Date.now(),
+} = {}) {
+  return async function stockTrackBackfillShield(req, res, next) {
+    const method = String(req.method || 'GET').toUpperCase();
+    if (method !== 'GET') return next ? next() : undefined;
+    const rawUrl = String(req.originalUrl || req.url || '');
+    const parsedUrl = new URL(rawUrl, 'http://localhost');
+    const pathname = parsedUrl.pathname.replace(/\/+$/, '');
+
+    const isOpenSkyRoute =
+      pathname === '/api/opensky-track' || pathname === '/api/flights/track';
+    const isAdsbLolTraceRoute =
+      pathname === '/api/adsblol/trace' || pathname === '/api/military/track';
+    if (!isOpenSkyRoute && !isAdsbLolTraceRoute) {
+      return next ? next() : undefined;
+    }
+
+    const currentEnv = env() || {};
+    if (isAuthGateEnabled(currentEnv) && !req[OLIV_CLOUD_AUTH_VERIFIED]) {
+      return sendJson(res, 401, {
+        error: 'Authentication required',
+        code: 'oliv_auth_required',
+      });
+    }
+
+    if (isOpenSkyRoute) {
+      const icao24 = String(
+        parsedUrl.searchParams.get('icao24') ||
+          parsedUrl.searchParams.get('hex') ||
+          '',
+      )
+        .trim()
+        .toLowerCase();
+      if (!/^[0-9a-f]{4,8}$/.test(icao24)) {
+        return sendJson(res, 400, {
+          error: 'icao24 must be a hexadecimal string',
+        });
+      }
+
+      let points = [];
+      let callsign = '';
+      let shieldMode = 'fallback-empty';
+      try {
+        if (
+          typeof craftTracksHandler?.fetchOpenSkyTrackCoalesced === 'function'
+        ) {
+          const isWarm = Boolean(
+            craftTracksHandler.openSkyTokenManager?.hasWarmToken?.(
+              currentEnv,
+              now(),
+            ),
+          );
+          const budgetMs = isWarm ? interactiveBudgetMs : coldWaitMs;
+          const DEFERRED = Symbol('stock_opensky_deferred');
+          let timer = null;
+          const osTask = craftTracksHandler
+            .fetchOpenSkyTrackCoalesced(icao24, currentEnv)
+            .catch(() => null);
+          const outcome = await Promise.race([
+            osTask,
+            new Promise((resolve) => {
+              timer = setTimeout(() => resolve(DEFERRED), budgetMs);
+              timer.unref?.();
+            }),
+          ]).finally(() => {
+            if (timer) clearTimeout(timer);
+          });
+          if (
+            outcome &&
+            outcome !== DEFERRED &&
+            Array.isArray(outcome.points) &&
+            outcome.points.length > 0
+          ) {
+            points = outcome.points;
+            callsign = outcome.callsign || '';
+            shieldMode = outcome.fromCache
+              ? 'coalesced-cache'
+              : 'coalesced-opensky';
+          }
+        }
+        if (points.length === 0 && trackRecorder?.getFlightTrack) {
+          const recorded = await trackRecorder
+            .getFlightTrack(icao24)
+            .catch(() => null);
+          if (
+            recorded &&
+            Array.isArray(recorded.points) &&
+            recorded.points.length > 0
+          ) {
+            points = recorded.points;
+            callsign = callsign || recorded.callsign || '';
+            shieldMode = 'passive-ring';
+          }
+        }
+      } catch {
+        /* always degrade cleanly to schema-valid HTTP 200 */
+      }
+
+      const pathRows = points.map((pt) => [
+        Math.floor(Number(pt.t) || Math.floor(now() / 1000)),
+        Number(pt.lat),
+        Number(pt.lon),
+        Number.isFinite(Number(pt.altMeters)) ? Number(pt.altMeters) : 0,
+        Number.isFinite(Number(pt.heading)) ? Number(pt.heading) : null,
+        Boolean(pt.onGround),
+      ]);
+      const startTime = pathRows.length > 0 ? pathRows[0][0] : 0;
+      const endTime =
+        pathRows.length > 0 ? pathRows[pathRows.length - 1][0] : 0;
+      return sendJson(
+        res,
+        200,
+        {
+          icao24,
+          callsign: callsign || '',
+          startTime,
+          endTime,
+          path: pathRows,
+        },
+        { 'X-OLIV-Track-Shield': shieldMode },
+      );
+    }
+
+    // /api/adsblol/trace & /api/military/track
+    const hex = String(
+      parsedUrl.searchParams.get('hex') ||
+        parsedUrl.searchParams.get('icao24') ||
+        parsedUrl.searchParams.get('icao') ||
+        '',
+    )
+      .replace(/^~/, '')
+      .trim()
+      .toLowerCase();
+    if (!/^[0-9a-f]{4,8}$/.test(hex)) {
+      return sendJson(res, 400, {
+        error: 'hex must be a hexadecimal string',
+      });
+    }
+
+    let points = [];
+    let callsign = '';
+    let shieldMode = 'fallback-empty';
+    try {
+      if (
+        typeof craftTracksHandler?.fetchTar1090TraceCoalesced === 'function'
+      ) {
+        const resTrace = await craftTracksHandler
+          .fetchTar1090TraceCoalesced(
+            hex,
+            GLOBE_ADSB_LOL_TRACES_BASE,
+            'adsb_lol_trace',
+          )
+          .catch(() => null);
+        if (
+          resTrace &&
+          Array.isArray(resTrace.points) &&
+          resTrace.points.length > 0
+        ) {
+          points = resTrace.points;
+          callsign = resTrace.callsign || '';
+          shieldMode = 'coalesced-adsblol';
+        }
+      }
+      if (points.length === 0 && trackRecorder?.getFlightTrack) {
+        const recorded = await trackRecorder
+          .getFlightTrack(hex)
+          .catch(() => null);
+        if (
+          recorded &&
+          Array.isArray(recorded.points) &&
+          recorded.points.length > 0
+        ) {
+          points = recorded.points;
+          callsign = callsign || recorded.callsign || '';
+          shieldMode = 'passive-ring';
+        }
+      }
+    } catch {
+      /* always degrade cleanly to schema-valid HTTP 200 */
+    }
+
+    const baseSec =
+      points.length > 0
+        ? Math.floor(Number(points[0].t) || Math.floor(now() / 1000))
+        : Math.floor(now() / 1000);
+    const traceRows = points.map((pt) => {
+      const tSec = Math.floor(Number(pt.t) || baseSec);
+      const altVal = pt.onGround
+        ? 'ground'
+        : Number.isFinite(Number(pt.altMeters))
+          ? Math.round(Number(pt.altMeters) * FEET_PER_METER)
+          : 0;
+      return [
+        Math.max(0, tSec - baseSec),
+        Number(pt.lat),
+        Number(pt.lon),
+        altVal,
+        Number.isFinite(Number(pt.speed)) ? Number(pt.speed) : null,
+        Number.isFinite(Number(pt.heading)) ? Number(pt.heading) : null,
+      ];
+    });
+    return sendJson(
+      res,
+      200,
+      {
+        icao: hex,
+        ...(callsign ? { flight: callsign } : {}),
+        timestamp: baseSec,
+        trace: traceRows,
+      },
+      { 'X-OLIV-Track-Shield': shieldMode },
+    );
+  };
 }

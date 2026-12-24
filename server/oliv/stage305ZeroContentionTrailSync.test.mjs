@@ -357,8 +357,8 @@ test('Stage 3.0.5 Gate 1: Zero unsolicited boot timers, #2589 coalesced /api/mil
   assert.equal(mrFailover.headers['x-feed-source'], 'airplanes.live');
   assert.equal(mrFailover.json.ac[0].hex, '7cf802');
 
-  // After another 35s, if BOTH fail -> serve 15m stale-if-error cache with HTTP 200 & X-Data-Stale: 1 (NEVER 502)
-  milNow += 35_000;
+  // After > 120s (past Stage 3.0.7 non-stale grace window), if ALL fail -> serve 15m stale-if-error cache with HTTP 200 & X-Data-Stale: 1 (NEVER 502)
+  milNow += 125_000;
   failAirplanesLiveMil = true;
   const cStale = createMockReqRes('/');
   await milShield(cStale.req, cStale.res, () => {});
