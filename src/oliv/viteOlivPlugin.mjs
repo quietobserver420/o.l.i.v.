@@ -369,26 +369,87 @@ export function buildOlivRenderBridgeSnippet() {
       };
       const OLIV_MAX_TRAIL_POINTS = 2048;
       const OLIV_LIVE_TAIL_VERTS = 8;
+      const OLIV_LIVE_TAIL_MAX_BAND_VERTS = 12;
+      const OLIV_MAX_ORIGIN_ARC_VERTS = 192;
+      const OLIV_ORIGIN_ARC_MAX_STEP_KM = 20;
+      const OLIV_ORIGIN_ARC_CLIMB_KM = 150;
+      const OLIV_PICKUP_DOT_HIDE_PX = 18;
+      const OLIV_PICKUP_DOT_HIDE_M = 2_500;
       const OLIV_INV_WGS84_A = 1 / 6378137.0;
       const OLIV_INV_WGS84_B = 1 / 6356752.314245179;
+      const OLIV_ALT_BAND_COLORS = ['#ff5e57', '#ffaa33', '#ffd84d', '#29e3ff'];
+      const OLIV_ALT_BAND_THRESHOLDS = [500, 1500, 3000];
       const olivAircraftScratch = new Array(OLIV_MAX_TRAIL_POINTS);
       const olivVesselScratch = new Array(OLIV_MAX_TRAIL_POINTS);
-      const olivOriginArcScratch = new Array(32);
+      const olivOriginArcScratch = new Array(OLIV_MAX_ORIGIN_ARC_VERTS);
+      const olivOriginArcSurfaceScratch = new Array(OLIV_MAX_ORIGIN_ARC_VERTS);
+      const olivOriginArcVisiblePositions = [];
+      const olivOriginArcLats = new Float64Array(OLIV_MAX_ORIGIN_ARC_VERTS);
+      const olivOriginArcLons = new Float64Array(OLIV_MAX_ORIGIN_ARC_VERTS);
+      const olivOriginArcAlts = new Float64Array(OLIV_MAX_ORIGIN_ARC_VERTS);
+      const olivOriginArcMeta = {
+        active: false,
+        entityId: '',
+        totalCount: 0,
+        visibleCount: 0,
+        clippedCount: 0,
+        limbClipped: false,
+      };
+      const olivOriginArcLimbPt =
+        typeof Cesium.Cartesian3 === 'function'
+          ? new Cesium.Cartesian3()
+          : { x: 0, y: 0, z: 0 };
+      const olivOriginArcTestSurf =
+        typeof Cesium.Cartesian3 === 'function'
+          ? new Cesium.Cartesian3()
+          : { x: 0, y: 0, z: 0 };
+      let olivOriginArcOccluder = null;
       const olivLiveTailPositions = new Array(OLIV_LIVE_TAIL_VERTS);
+      const olivLiveTailBaroScratch = new Float64Array(OLIV_LIVE_TAIL_VERTS);
+      const olivLiveTailBandBuffers = [
+        new Array(OLIV_LIVE_TAIL_MAX_BAND_VERTS),
+        new Array(OLIV_LIVE_TAIL_MAX_BAND_VERTS),
+        new Array(OLIV_LIVE_TAIL_MAX_BAND_VERTS),
+        new Array(OLIV_LIVE_TAIL_MAX_BAND_VERTS),
+      ];
+      const olivLiveTailBandVisible = [[], [], [], []];
+      const olivLiveTailBandCounts = new Int32Array(4);
+      const olivLiveTailBandEntities = [null, null, null, null];
+      const OLIV_LIVE_TAIL_BAND_IDS = [
+        'oliv-craft-backfill-aircraft-live-tail-band-0',
+        'oliv-craft-backfill-aircraft-live-tail-band-1',
+        'oliv-craft-backfill-aircraft-live-tail-band-2',
+        'oliv-craft-backfill-aircraft-live-tail-band-3',
+      ];
       if (typeof Cesium.Cartesian3 === 'function') {
         for (let i = 0; i < OLIV_MAX_TRAIL_POINTS; i += 1) {
           olivAircraftScratch[i] = new Cesium.Cartesian3();
           olivVesselScratch[i] = new Cesium.Cartesian3();
         }
-        for (let i = 0; i < 32; i += 1) {
+        for (let i = 0; i < OLIV_MAX_ORIGIN_ARC_VERTS; i += 1) {
           olivOriginArcScratch[i] = new Cesium.Cartesian3();
+          olivOriginArcSurfaceScratch[i] = new Cesium.Cartesian3();
         }
         for (let i = 0; i < OLIV_LIVE_TAIL_VERTS; i += 1) {
           olivLiveTailPositions[i] = new Cesium.Cartesian3();
         }
+        for (let b = 0; b < 4; b += 1) {
+          for (let j = 0; j < OLIV_LIVE_TAIL_MAX_BAND_VERTS; j += 1) {
+            olivLiveTailBandBuffers[b][j] = new Cesium.Cartesian3();
+          }
+        }
       } else {
+        for (let i = 0; i < OLIV_MAX_ORIGIN_ARC_VERTS; i += 1) {
+          olivOriginArcScratch[i] = { x: 0, y: 0, z: 0 };
+          olivOriginArcSurfaceScratch[i] = { x: 0, y: 0, z: 0 };
+        }
         for (let i = 0; i < OLIV_LIVE_TAIL_VERTS; i += 1) {
           olivLiveTailPositions[i] = { x: 0, y: 0, z: 0 };
+        }
+        for (let b = 0; b < 4; b += 1) {
+          for (let j = 0; j < OLIV_LIVE_TAIL_MAX_BAND_VERTS; j += 1) {
+            olivLiveTailBandBuffers[b][j] = { x: 0, y: 0, z: 0 };
+          }
         }
       }
       const olivLiveTailAnchorEcef =
@@ -423,6 +484,18 @@ export function buildOlivRenderBridgeSnippet() {
         typeof Cesium.Cartesian2 === 'function'
           ? new Cesium.Cartesian2()
           : { x: 0, y: 0 };
+      const olivPickupDotWorldPos =
+        typeof Cesium.Cartesian3 === 'function'
+          ? new Cesium.Cartesian3()
+          : { x: 0, y: 0, z: 0 };
+      const olivPickupDotScreenA =
+        typeof Cesium.Cartesian2 === 'function'
+          ? new Cesium.Cartesian2()
+          : { x: 0, y: 0 };
+      const olivPickupDotScreenB =
+        typeof Cesium.Cartesian2 === 'function'
+          ? new Cesium.Cartesian2()
+          : { x: 0, y: 0 };
       const olivOriginPillWorldPos =
         typeof Cesium.Cartesian3 === 'function'
           ? new Cesium.Cartesian3()
@@ -441,6 +514,10 @@ export function buildOlivRenderBridgeSnippet() {
       let olivOriginPillHeightPx = 22;
       let olivDepPinEntity = null;
       let olivDepHorizonOccluded = false;
+      let olivPickupDotEntity = null;
+      let olivPickupDotActive = false;
+      let olivPickupDotGroundDistM = Number.POSITIVE_INFINITY;
+      let olivPickupDotHidden = false;
       let olivTakeoffPillActive = false;
       let olivTakeoffPillLabel = '';
       let olivTakeoffPillWidthPx = 82;
@@ -448,6 +525,13 @@ export function buildOlivRenderBridgeSnippet() {
       let olivTakeoffPillOffX = 18;
       let olivTakeoffPillOffY = -22;
       const olivActiveTrailHeadRef = { aircraft: null, vessel: null };
+      const olivAltBandIndex = (altM) => {
+        const a = Number.isFinite(altM) ? altM : 0;
+        if (a < 500) return 0;
+        if (a < 1500) return 1;
+        if (a <= 3000) return 2;
+        return 3;
+      };
       // Zero-allocation analytical WGS84 ellipsoid ray-horizon occlusion gate:
       // hides far-side <ORIGIN> DEP markers (SIN/KUL/LAX) cleanly behind Earth's limb
       // while keeping local ADL/MEL DEP visible above terrain via disableDepthTestDistance.
@@ -487,6 +571,275 @@ export function buildOlivRenderBridgeSnippet() {
         const mz = cz + t * vz;
         return mx * mx + my * my + mz * mz < 1.0 - 1e-9;
       };
+      // Zero-allocation surface-subpoint horizon check for dashed <ORIGIN> DEP arcs (JST185 fix):
+      // tests each elevated arc vertex's sea-level subpoint (lon, lat, 0) against WGS84
+      // EllipsoidalOccluder + unit-ellipsoid horizon ray and interpolates the exact limb vertex.
+      const olivIsSurfaceSubpointVisible = (camPos, surfPt, useOccluder) => {
+        if (!camPos || !surfPt) return true;
+        if (olivIsWgs84EllipsoidOccluded(camPos, surfPt)) return false;
+        const dot =
+          surfPt.x * camPos.x + surfPt.y * camPos.y + surfPt.z * camPos.z;
+        const pSq =
+          surfPt.x * surfPt.x + surfPt.y * surfPt.y + surfPt.z * surfPt.z;
+        if (!(dot > pSq)) return false;
+        if (useOccluder && olivOriginArcOccluder) {
+          return olivOriginArcOccluder.isPointVisible(surfPt);
+        }
+        return true;
+      };
+      const olivUpdateOriginArcHorizonClip = (camOverride = null) => {
+        if (!olivOriginArcMeta.active || olivOriginArcMeta.totalCount < 2) {
+          olivOriginArcVisiblePositions.length = 0;
+          olivOriginArcMeta.visibleCount = 0;
+          olivOriginArcMeta.clippedCount = 0;
+          olivOriginArcMeta.limbClipped = false;
+          return { visibleCount: 0, clippedCount: 0, limbClipped: false };
+        }
+        const total = olivOriginArcMeta.totalCount;
+        const camPos =
+          camOverride || viewer?.camera?.positionWC || viewer?.camera?.position;
+        if (!camPos || !Number.isFinite(camPos.x)) {
+          for (let i = 0; i < total; i += 1) {
+            olivOriginArcVisiblePositions[i] = olivOriginArcScratch[i];
+          }
+          olivOriginArcVisiblePositions.length = total;
+          olivOriginArcMeta.visibleCount = total;
+          olivOriginArcMeta.clippedCount = 0;
+          olivOriginArcMeta.limbClipped = false;
+          return { visibleCount: total, clippedCount: 0, limbClipped: false };
+        }
+        const useOccluder =
+          typeof Cesium.EllipsoidalOccluder === 'function' &&
+          Boolean(Cesium.Ellipsoid?.WGS84);
+        if (useOccluder) {
+          if (!olivOriginArcOccluder) {
+            olivOriginArcOccluder = new Cesium.EllipsoidalOccluder(
+              Cesium.Ellipsoid.WGS84,
+              camPos,
+            );
+          } else {
+            olivOriginArcOccluder.cameraPosition = camPos;
+          }
+        }
+        const endVis = olivIsSurfaceSubpointVisible(
+          camPos,
+          olivOriginArcSurfaceScratch[total - 1],
+          useOccluder,
+        );
+        const startVis = olivIsSurfaceSubpointVisible(
+          camPos,
+          olivOriginArcSurfaceScratch[0],
+          useOccluder,
+        );
+        let firstVis = -1;
+        let lastVis = -1;
+        if (endVis) {
+          lastVis = total - 1;
+          firstVis = total - 1;
+          for (let i = total - 2; i >= 0; i -= 1) {
+            if (
+              olivIsSurfaceSubpointVisible(
+                camPos,
+                olivOriginArcSurfaceScratch[i],
+                useOccluder,
+              )
+            ) {
+              firstVis = i;
+            } else {
+              break;
+            }
+          }
+        } else if (startVis) {
+          firstVis = 0;
+          lastVis = 0;
+          for (let i = 1; i < total; i += 1) {
+            if (
+              olivIsSurfaceSubpointVisible(
+                camPos,
+                olivOriginArcSurfaceScratch[i],
+                useOccluder,
+              )
+            ) {
+              lastVis = i;
+            } else {
+              break;
+            }
+          }
+        } else {
+          // Neither endpoint visible: scan for any visible middle span
+          for (let i = 0; i < total; i += 1) {
+            if (
+              olivIsSurfaceSubpointVisible(
+                camPos,
+                olivOriginArcSurfaceScratch[i],
+                useOccluder,
+              )
+            ) {
+              if (firstVis === -1) firstVis = i;
+              lastVis = i;
+            } else if (firstVis !== -1) {
+              break;
+            }
+          }
+        }
+
+        let outLen = 0;
+        let limbClipped = false;
+        if (firstVis === -1 || lastVis === -1) {
+          olivOriginArcVisiblePositions.length = 0;
+          olivOriginArcMeta.visibleCount = 0;
+          olivOriginArcMeta.clippedCount = total;
+          olivOriginArcMeta.limbClipped = true;
+        } else {
+          // If origin-side vertices before firstVis are hidden, bisect exact sea-level horizon limb
+          if (firstVis > 0 && typeof Cesium.Cartesian3?.fromDegrees === 'function') {
+            const hIdx = firstVis - 1;
+            const vIdx = firstVis;
+            const dLon = olivShortestDeltaLon(
+              olivOriginArcLons[hIdx],
+              olivOriginArcLons[vIdx],
+            );
+            let lo = 0;
+            let hi = 1;
+            for (let iter = 0; iter < 6; iter += 1) {
+              const mid = (lo + hi) * 0.5;
+              const latM =
+                olivOriginArcLats[hIdx] +
+                (olivOriginArcLats[vIdx] - olivOriginArcLats[hIdx]) * mid;
+              const lonM = olivWrapLon180(olivOriginArcLons[hIdx] + dLon * mid);
+              Cesium.Cartesian3.fromDegrees(
+                lonM,
+                latM,
+                0,
+                undefined,
+                olivOriginArcTestSurf,
+              );
+              if (
+                olivIsSurfaceSubpointVisible(
+                  camPos,
+                  olivOriginArcTestSurf,
+                  useOccluder,
+                )
+              ) {
+                hi = mid;
+              } else {
+                lo = mid;
+              }
+            }
+            const limbLat =
+              olivOriginArcLats[hIdx] +
+              (olivOriginArcLats[vIdx] - olivOriginArcLats[hIdx]) * hi;
+            const limbLon = olivWrapLon180(olivOriginArcLons[hIdx] + dLon * hi);
+            const limbAlt =
+              olivOriginArcAlts[hIdx] +
+              (olivOriginArcAlts[vIdx] - olivOriginArcAlts[hIdx]) * hi;
+            Cesium.Cartesian3.fromDegrees(
+              limbLon,
+              limbLat,
+              limbAlt,
+              undefined,
+              olivOriginArcLimbPt,
+            );
+            olivOriginArcVisiblePositions[outLen] = olivOriginArcLimbPt;
+            outLen += 1;
+            limbClipped = true;
+          }
+          for (let i = firstVis; i <= lastVis; i += 1) {
+            olivOriginArcVisiblePositions[outLen] = olivOriginArcScratch[i];
+            outLen += 1;
+          }
+          // If aircraft-side vertices after lastVis are hidden, bisect exact sea-level horizon limb
+          if (
+            lastVis < total - 1 &&
+            !limbClipped &&
+            typeof Cesium.Cartesian3?.fromDegrees === 'function'
+          ) {
+            const vIdx = lastVis;
+            const hIdx = lastVis + 1;
+            const dLon = olivShortestDeltaLon(
+              olivOriginArcLons[vIdx],
+              olivOriginArcLons[hIdx],
+            );
+            let lo = 0;
+            let hi = 1;
+            for (let iter = 0; iter < 6; iter += 1) {
+              const mid = (lo + hi) * 0.5;
+              const latM =
+                olivOriginArcLats[vIdx] +
+                (olivOriginArcLats[hIdx] - olivOriginArcLats[vIdx]) * mid;
+              const lonM = olivWrapLon180(olivOriginArcLons[vIdx] + dLon * mid);
+              Cesium.Cartesian3.fromDegrees(
+                lonM,
+                latM,
+                0,
+                undefined,
+                olivOriginArcTestSurf,
+              );
+              if (
+                olivIsSurfaceSubpointVisible(
+                  camPos,
+                  olivOriginArcTestSurf,
+                  useOccluder,
+                )
+              ) {
+                lo = mid;
+              } else {
+                hi = mid;
+              }
+            }
+            const limbLat =
+              olivOriginArcLats[vIdx] +
+              (olivOriginArcLats[hIdx] - olivOriginArcLats[vIdx]) * lo;
+            const limbLon = olivWrapLon180(olivOriginArcLons[vIdx] + dLon * lo);
+            const limbAlt =
+              olivOriginArcAlts[vIdx] +
+              (olivOriginArcAlts[hIdx] - olivOriginArcAlts[vIdx]) * lo;
+            Cesium.Cartesian3.fromDegrees(
+              limbLon,
+              limbLat,
+              limbAlt,
+              undefined,
+              olivOriginArcLimbPt,
+            );
+            olivOriginArcVisiblePositions[outLen] = olivOriginArcLimbPt;
+            outLen += 1;
+            limbClipped = true;
+          }
+          olivOriginArcVisiblePositions.length = outLen >= 2 ? outLen : 0;
+          olivOriginArcMeta.visibleCount = olivOriginArcVisiblePositions.length;
+          olivOriginArcMeta.clippedCount = Math.max(
+            0,
+            total - (lastVis - firstVis + 1),
+          );
+          olivOriginArcMeta.limbClipped =
+            limbClipped || olivOriginArcMeta.clippedCount > 0;
+        }
+        const ent =
+          olivOriginArcMeta.entityId &&
+          viewer?.entities?.getById?.(olivOriginArcMeta.entityId);
+        if (ent) {
+          const shouldShow = olivOriginArcVisiblePositions.length >= 2;
+          if (ent.show !== shouldShow) ent.show = shouldShow;
+          if (
+            typeof Cesium.CallbackProperty !== 'function' &&
+            ent.polyline &&
+            shouldShow
+          ) {
+            ent.polyline.positions = olivOriginArcVisiblePositions;
+          }
+        }
+        const st = olivCraftBackfillState.aircraft;
+        if (st) {
+          st.originArcVisibleVertexCount = olivOriginArcMeta.visibleCount;
+          st.originArcClippedVertexCount = olivOriginArcMeta.clippedCount;
+          st.originArcLimbClipped = olivOriginArcMeta.limbClipped;
+        }
+        return {
+          visibleCount: olivOriginArcMeta.visibleCount,
+          clippedCount: olivOriginArcMeta.clippedCount,
+          limbClipped: olivOriginArcMeta.limbClipped,
+        };
+      };
       const olivUpdateDepHorizonVisibility = (camOverride = null) => {
         if (!olivOriginPillActive || !olivDepPinEntity) {
           olivDepHorizonOccluded = false;
@@ -509,11 +862,145 @@ export function buildOlivRenderBridgeSnippet() {
         }
         return occluded;
       };
-      // Zero-allocation 8-vertex anti-cusp Hermite live tail evaluator (P_anchor -> P_mesh):
-      // Clamps entry & exit tangent deflections relative to chord to <= 65° and scales
-      // tangent magnitudes to 0.35 * chordDist * Math.cos(deflectionRad * 0.5) so loops
-      // and cusps cannot occur; mutates pre-allocated olivLiveTailPositions[0..7] in place.
-      const olivFillHermiteLiveTailInPlace = (ref, mx, my, mz, courseDeg) => {
+      // Zero-allocation < 18px / < 2.5km intermediate pickup-dot auto-hide (VOZ684 fix)
+      const olivUpdatePickupDotVisibility = () => {
+        if (!olivPickupDotActive || !olivPickupDotEntity) {
+          olivPickupDotHidden = false;
+          return false;
+        }
+        let hide = olivPickupDotGroundDistM < OLIV_PICKUP_DOT_HIDE_M;
+        if (!hide) {
+          const airRef = olivActiveTrailHeadRef.aircraft;
+          const projector =
+            viewer?.scene &&
+            (Cesium.SceneTransforms?.worldToWindowCoordinates ||
+              Cesium.SceneTransforms?.wgs84ToWindowCoordinates);
+          if (
+            airRef &&
+            Number.isFinite(airRef.lastX) &&
+            Number.isFinite(airRef.lastY) &&
+            Number.isFinite(airRef.lastZ) &&
+            typeof projector === 'function'
+          ) {
+            try {
+              olivLiveMeshScratch.x = airRef.lastX;
+              olivLiveMeshScratch.y = airRef.lastY;
+              olivLiveMeshScratch.z = airRef.lastZ;
+              const sA = projector(
+                viewer.scene,
+                olivPickupDotWorldPos,
+                olivPickupDotScreenA,
+              );
+              const sB = projector(
+                viewer.scene,
+                olivLiveMeshScratch,
+                olivPickupDotScreenB,
+              );
+              if (
+                sA &&
+                sB &&
+                Number.isFinite(sA.x) &&
+                Number.isFinite(sA.y) &&
+                Number.isFinite(sB.x) &&
+                Number.isFinite(sB.y)
+              ) {
+                const dx = sA.x - sB.x;
+                const dy = sA.y - sB.y;
+                if (dx * dx + dy * dy < OLIV_PICKUP_DOT_HIDE_PX * OLIV_PICKUP_DOT_HIDE_PX) {
+                  hide = true;
+                }
+              }
+            } catch {
+              /* ignore screen projection failure */
+            }
+          }
+        }
+        olivPickupDotHidden = hide;
+        const shouldShow = !hide;
+        if (olivPickupDotEntity.show !== shouldShow) {
+          olivPickupDotEntity.show = shouldShow;
+        }
+        const st = olivCraftBackfillState.aircraft;
+        if (st) {
+          st.pickupDotHidden = hide;
+          st.hasPickupDot = shouldShow;
+        }
+        return hide;
+      };
+      // Pre-allocate 4 live-tail polyline primitives ONCE at initialization (0 per-frame allocs).
+      const olivEnsureLiveTailBandEntities = () => {
+        if (!viewer?.entities) return false;
+        let ready = true;
+        for (let b = 0; b < 4; b += 1) {
+          const bid = OLIV_LIVE_TAIL_BAND_IDS[b];
+          let ent = olivLiveTailBandEntities[b] || viewer.entities.getById?.(bid) || null;
+          if (!ent) {
+            const bandIndex = b;
+            const posProp =
+              typeof Cesium.CallbackProperty === 'function'
+                ? new Cesium.CallbackProperty(
+                    () => olivLiveTailBandVisible[bandIndex],
+                    false,
+                  )
+                : olivLiveTailBandVisible[bandIndex];
+            ent = viewer.entities.add({
+              id: bid,
+              name: \`Flight Transponder Trail [live-tail-band-\${bandIndex}]\`,
+              show: false,
+              polyline: {
+                positions: posProp,
+                width: 2.8,
+                material: olivCssColor(OLIV_ALT_BAND_COLORS[bandIndex], 0.94),
+                clampToGround: false,
+                ...(Cesium.ArcType?.GEODESIC !== undefined
+                  ? { arcType: Cesium.ArcType.GEODESIC }
+                  : {}),
+              },
+            });
+          }
+          olivLiveTailBandEntities[b] = ent;
+          if (!ent) ready = false;
+        }
+        return ready;
+      };
+      const olivHideLiveTailBandEntities = () => {
+        for (let b = 0; b < 4; b += 1) {
+          olivLiveTailBandCounts[b] = 0;
+          olivLiveTailBandVisible[b].length = 0;
+          const ent = olivLiveTailBandEntities[b];
+          if (ent && ent.show !== false) ent.show = false;
+        }
+      };
+      const olivAppendLiveTailBandVert = (bandIdx, x, y, z) => {
+        const cnt = olivLiveTailBandCounts[bandIdx];
+        if (cnt >= OLIV_LIVE_TAIL_MAX_BAND_VERTS) return;
+        const vis = olivLiveTailBandVisible[bandIdx];
+        if (cnt > 0) {
+          const prev = vis[cnt - 1];
+          const dx = x - prev.x;
+          const dy = y - prev.y;
+          const dz = z - prev.z;
+          if (dx * dx + dy * dy + dz * dz < 1e-6) return;
+        }
+        const slot = olivLiveTailBandBuffers[bandIdx][cnt];
+        slot.x = x;
+        slot.y = y;
+        slot.z = z;
+        vis[cnt] = slot;
+        olivLiveTailBandCounts[bandIdx] = cnt + 1;
+      };
+      // Zero-allocation 8-vertex anti-cusp Hermite live tail evaluator + 4-band baroAltM
+      // splitter (8PO mountain descent fix): mutates olivLiveTailPositions[0..7] AND
+      // splits into the 4 pre-allocated live-tail band buffers strictly by baroAltM
+      // across 500 / 1,500 / 3,000 m with ZERO heap allocations per frame.
+      const olivFillHermiteLiveTailInPlace = (
+        ref,
+        mx,
+        my,
+        mz,
+        courseDeg,
+        liveBaroAltM = NaN,
+      ) => {
         const positions = ref.positions;
         const ax = olivLiveTailAnchorEcef.x;
         const ay = olivLiveTailAnchorEcef.y;
@@ -565,10 +1052,22 @@ export function buildOlivRenderBridgeSnippet() {
         const t1E = Math.sin(b1Rad) * mag1;
         const t1N = Math.cos(b1Rad) * mag1;
 
+        const startBaroM = Number.isFinite(ref.anchorBaroAltM)
+          ? Math.max(0, ref.anchorBaroAltM)
+          : 0;
+        const endBaroM = Number.isFinite(liveBaroAltM)
+          ? Math.max(0, liveBaroAltM)
+          : Number.isFinite(ref.liveBaroAltM)
+            ? Math.max(0, ref.liveBaroAltM)
+            : startBaroM;
+        ref.liveBaroAltM = endBaroM;
+        const dBaroTotal = endBaroM - startBaroM;
+
         const p0 = positions[0];
         p0.x = ax;
         p0.y = ay;
         p0.z = az;
+        olivLiveTailBaroScratch[0] = startBaroM;
         const lastIdx = OLIV_LIVE_TAIL_VERTS - 1;
         for (let k = 1; k < lastIdx; k += 1) {
           const u = k / lastIdx;
@@ -596,11 +1095,87 @@ export function buildOlivRenderBridgeSnippet() {
             e * olivLiveTailEast.z +
             n * olivLiveTailNorth.z +
             up * olivLiveTailUp.z;
+          olivLiveTailBaroScratch[k] = startBaroM + dBaroTotal * h01;
         }
         const pLast = positions[lastIdx];
         pLast.x = mx;
         pLast.y = my;
         pLast.z = mz;
+        olivLiveTailBaroScratch[lastIdx] = endBaroM;
+
+        // Split the 8-vertex Hermite tail strictly by baroAltM across 500 / 1,500 / 3,000 m
+        // into the 4 pre-allocated live-tail band slots (0 heap allocations).
+        olivLiveTailBandCounts[0] = 0;
+        olivLiveTailBandCounts[1] = 0;
+        olivLiveTailBandCounts[2] = 0;
+        olivLiveTailBandCounts[3] = 0;
+        for (let k = 1; k <= lastIdx; k += 1) {
+          const prevP = positions[k - 1];
+          const nextP = positions[k];
+          const bPrev = olivLiveTailBaroScratch[k - 1];
+          const bNext = olivLiveTailBaroScratch[k];
+          const dBaro = bNext - bPrev;
+          let cx = prevP.x;
+          let cy = prevP.y;
+          let cz = prevP.z;
+          let cb = bPrev;
+          if (Math.abs(dBaro) > 1e-6) {
+            if (dBaro > 0) {
+              for (let t = 0; t < OLIV_ALT_BAND_THRESHOLDS.length; t += 1) {
+                const th = OLIV_ALT_BAND_THRESHOLDS[t];
+                if (bPrev < th && th < bNext) {
+                  const frac = Math.max(0, Math.min(1, (th - bPrev) / dBaro));
+                  const sx = prevP.x + (nextP.x - prevP.x) * frac;
+                  const sy = prevP.y + (nextP.y - prevP.y) * frac;
+                  const sz = prevP.z + (nextP.z - prevP.z) * frac;
+                  const segBand = olivAltBandIndex((cb + th) * 0.5);
+                  olivAppendLiveTailBandVert(segBand, cx, cy, cz);
+                  olivAppendLiveTailBandVert(segBand, sx, sy, sz);
+                  cx = sx;
+                  cy = sy;
+                  cz = sz;
+                  cb = th;
+                }
+              }
+            } else {
+              for (let t = OLIV_ALT_BAND_THRESHOLDS.length - 1; t >= 0; t -= 1) {
+                const th = OLIV_ALT_BAND_THRESHOLDS[t];
+                if (bNext < th && th < bPrev) {
+                  const frac = Math.max(0, Math.min(1, (th - bPrev) / dBaro));
+                  const sx = prevP.x + (nextP.x - prevP.x) * frac;
+                  const sy = prevP.y + (nextP.y - prevP.y) * frac;
+                  const sz = prevP.z + (nextP.z - prevP.z) * frac;
+                  const segBand = olivAltBandIndex((cb + th) * 0.5);
+                  olivAppendLiveTailBandVert(segBand, cx, cy, cz);
+                  olivAppendLiveTailBandVert(segBand, sx, sy, sz);
+                  cx = sx;
+                  cy = sy;
+                  cz = sz;
+                  cb = th;
+                }
+              }
+            }
+          }
+          const tailBand = olivAltBandIndex((cb + bNext) * 0.5);
+          olivAppendLiveTailBandVert(tailBand, cx, cy, cz);
+          olivAppendLiveTailBandVert(tailBand, nextP.x, nextP.y, nextP.z);
+        }
+
+        let activeBandsMask = 0;
+        for (let b = 0; b < 4; b += 1) {
+          const cnt = olivLiveTailBandCounts[b];
+          const shouldShow = cnt >= 2;
+          olivLiveTailBandVisible[b].length = shouldShow ? cnt : 0;
+          if (shouldShow) activeBandsMask |= 1 << b;
+          const ent = olivLiveTailBandEntities[b];
+          if (ent) {
+            if (ent.show !== shouldShow) ent.show = shouldShow;
+            if (!ref.dynamicProperty && shouldShow && ent.polyline) {
+              ent.polyline.positions = olivLiveTailBandVisible[b];
+            }
+          }
+        }
+        ref.activeBandsMask = activeBandsMask;
       };
       const olivSyncOriginPillOcclusionRect = () => {
         const projector =
@@ -621,15 +1196,20 @@ export function buildOlivRenderBridgeSnippet() {
             if (!out || !Number.isFinite(out.x) || !Number.isFinite(out.y)) {
               globalThis.__OLIV_CLEAR_ORIGIN_PILL_RECT__?.();
             } else {
-              const left = out.x - olivOriginPillWidthPx * 0.5;
-              const top = out.y - 18 - olivOriginPillHeightPx * 0.5;
+              // Cover BOTH the airport dot at (out.x, out.y) AND the offset DEP pill with +14px padding
+              const pillLeft = out.x - olivOriginPillWidthPx * 0.5;
+              const pillTop = out.y - 18 - olivOriginPillHeightPx * 0.5;
+              const combinedBottom = Math.max(
+                pillTop + olivOriginPillHeightPx,
+                out.y + 5,
+              );
               globalThis.__OLIV_SET_ORIGIN_PILL_RECT__?.(
-                left,
-                top,
+                pillLeft,
+                pillTop,
                 olivOriginPillWidthPx,
-                olivOriginPillHeightPx,
+                combinedBottom - pillTop,
                 olivOriginPillLabel,
-                10,
+                14,
               );
               syncedAny = true;
             }
@@ -649,18 +1229,29 @@ export function buildOlivRenderBridgeSnippet() {
             if (!out2 || !Number.isFinite(out2.x) || !Number.isFinite(out2.y)) {
               globalThis.__OLIV_CLEAR_CUSTOM_TRAIL_PILL_RECT__?.(1);
             } else {
-              const left2 =
+              // Cover BOTH the TAKEOFF/DEP dot and the offset pill with +14px padding
+              const pillLeft2 =
                 out2.x + olivTakeoffPillOffX - olivTakeoffPillWidthPx * 0.5;
-              const top2 =
+              const pillTop2 =
                 out2.y + olivTakeoffPillOffY - olivTakeoffPillHeightPx * 0.5;
+              const minLeft2 = Math.min(pillLeft2, out2.x - 5);
+              const minTop2 = Math.min(pillTop2, out2.y - 5);
+              const maxRight2 = Math.max(
+                pillLeft2 + olivTakeoffPillWidthPx,
+                out2.x + 5,
+              );
+              const maxBottom2 = Math.max(
+                pillTop2 + olivTakeoffPillHeightPx,
+                out2.y + 5,
+              );
               globalThis.__OLIV_SET_CUSTOM_TRAIL_PILL_RECT__?.(
                 1,
-                left2,
-                top2,
-                olivTakeoffPillWidthPx,
-                olivTakeoffPillHeightPx,
+                minLeft2,
+                minTop2,
+                maxRight2 - minLeft2,
+                maxBottom2 - minTop2,
                 olivTakeoffPillLabel,
-                10,
+                14,
               );
               syncedAny = true;
             }
@@ -671,19 +1262,10 @@ export function buildOlivRenderBridgeSnippet() {
         return syncedAny;
       };
       globalThis.__OLIV_SYNC_ORIGIN_PILL_RECT__ = olivSyncOriginPillOcclusionRect;
-      const OLIV_ALT_BAND_COLORS = ['#ff5e57', '#ffaa33', '#ffd84d', '#29e3ff'];
-      const OLIV_ALT_BAND_THRESHOLDS = [500, 1500, 3000];
       const olivAircraftBandEntityIds = new Set();
       const olivVesselSegmentEntityIds = new Set();
       const olivHiddenDuplicateEntities = new Map();
       const olivStockTrailSuppressed = { aircraft: false, vessel: false };
-      const olivAltBandIndex = (altM) => {
-        const a = Number.isFinite(altM) ? altM : 0;
-        if (a < 500) return 0;
-        if (a < 1500) return 1;
-        if (a <= 3000) return 2;
-        return 3;
-      };
       const olivSuppressStockTrail = (kind, active) => {
         const key = kind === 'vessel' ? 'vessel' : 'aircraft';
         const flag = Boolean(active);
@@ -726,10 +1308,19 @@ export function buildOlivRenderBridgeSnippet() {
         if (d < -180) d += 360;
         return d;
       };
+      const olivExtractPointBaroM = (p, fallbackAlt) => {
+        if (!p) return Math.max(0, Number.isFinite(fallbackAlt) ? fallbackAlt : 0);
+        if (p.onGround === true) return 0;
+        if (Number.isFinite(p.baroAltM)) return Math.max(0, p.baroAltM);
+        if (Number.isFinite(p.baroAltFt)) return Math.max(0, p.baroAltFt * 0.3048);
+        if (Number.isFinite(p.altFt)) return Math.max(0, p.altFt * 0.3048);
+        return Math.max(0, Number.isFinite(fallbackAlt) ? fallbackAlt : 0);
+      };
       const olivBuild4BandAircraftSegments = (rawPoints, {
         altitudeOffsetM = 0,
         altitudeScale = 1,
         meshAltitudeM = null,
+        meshBaroAltM = null,
         finalPosition = null,
       } = {}) => {
         const offset = Number.isFinite(altitudeOffsetM) ? altitudeOffsetM : 0;
@@ -743,21 +1334,31 @@ export function buildOlivRenderBridgeSnippet() {
           if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
           const rawAlt = Math.max(
             0,
-            Number.isFinite(p.altMeters) ? p.altMeters : Number(p.alt) || 0,
+            Number.isFinite(p.renderAltM)
+              ? p.renderAltM
+              : Number.isFinite(p.altMeters)
+                ? p.altMeters
+                : Number(p.alt) || 0,
           );
           const alreadyEllipsoidal =
+            Number.isFinite(p.renderAltM) ||
             p.altDatum === 'ellipsoidal' ||
             p.source === 'rendered_icon_lock' ||
             p.source === 'live_hermite_tail';
-          const scaledAlt =
+          const renderAlt =
             p.onGround === true || alreadyEllipsoidal
               ? rawAlt
               : Math.max(0, rawAlt * scale + offset);
+          const baroAlt = olivExtractPointBaroM(
+            p,
+            Number.isFinite(p.altMeters) ? p.altMeters : rawAlt,
+          );
           pts.push({
             lat: p.lat,
             lon: olivWrapLon180(p.lon),
-            alt: scaledAlt,
-            rawAlt,
+            alt: renderAlt,
+            baroAlt,
+            rawAlt: baroAlt,
           });
         }
         if (
@@ -765,15 +1366,30 @@ export function buildOlivRenderBridgeSnippet() {
           Number.isFinite(finalPosition.lat) &&
           Number.isFinite(finalPosition.lon)
         ) {
-          const liveAlt = Math.max(
+          const liveRenderAlt = Math.max(
             0,
             Number.isFinite(meshAltitudeM)
               ? meshAltitudeM
-              : Number.isFinite(finalPosition.altMeters)
-                ? finalPosition.altMeters
-                : pts.length > 0
-                  ? pts[pts.length - 1].alt
-                  : 0,
+              : Number.isFinite(finalPosition.renderAltM)
+                ? finalPosition.renderAltM
+                : Number.isFinite(finalPosition.altMeters)
+                  ? finalPosition.altMeters
+                  : pts.length > 0
+                    ? pts[pts.length - 1].alt
+                    : 0,
+          );
+          const liveBaroAlt = Math.max(
+            0,
+            Number.isFinite(meshBaroAltM)
+              ? meshBaroAltM
+              : olivExtractPointBaroM(
+                  finalPosition,
+                  Number.isFinite(finalPosition.altMeters)
+                    ? finalPosition.altMeters
+                    : pts.length > 0
+                      ? pts[pts.length - 1].baroAlt
+                      : liveRenderAlt,
+                ),
           );
           const last = pts[pts.length - 1];
           if (
@@ -782,43 +1398,51 @@ export function buildOlivRenderBridgeSnippet() {
           ) {
             last.lat = finalPosition.lat;
             last.lon = olivWrapLon180(finalPosition.lon);
-            last.alt = liveAlt;
+            last.alt = liveRenderAlt;
+            last.baroAlt = liveBaroAlt;
           } else {
             pts.push({
               lat: finalPosition.lat,
               lon: olivWrapLon180(finalPosition.lon),
-              alt: liveAlt,
-              rawAlt: liveAlt,
+              alt: liveRenderAlt,
+              baroAlt: liveBaroAlt,
+              rawAlt: liveBaroAlt,
             });
           }
-        } else if (Number.isFinite(meshAltitudeM) && pts.length > 0) {
-          pts[pts.length - 1].alt = Math.max(0, meshAltitudeM);
+        } else if (pts.length > 0) {
+          if (Number.isFinite(meshAltitudeM)) {
+            pts[pts.length - 1].alt = Math.max(0, meshAltitudeM);
+          }
+          if (Number.isFinite(meshBaroAltM)) {
+            pts[pts.length - 1].baroAlt = Math.max(0, meshBaroAltM);
+          }
         }
         if (pts.length < 2) {
           return { points: pts, bands: [], insertedBoundaryCount: 0 };
         }
 
-        // Stage 3.0.7 — Exact Altitude-Threshold Plane Splitting (500m / 1,500m / 3,000m):
-        // Linearly insert exact boundary vertices sorted in traversal order wherever
-        // consecutive vertices cross any threshold, then group sub-segments strictly
-        // by midpoint altitude band so shared boundary vertices eliminate color bleed.
+        // Stage 3.0.8 — Decoupled Barometric-Exact Threshold Plane Splitting (8PO mountain fix):
+        // Position world Cartesian3 using renderAltM (alt), while evaluating and splitting
+        // all 4 altitude color bands EXCLUSIVELY by baroAltM at 500 / 1,500 / 3,000 m,
+        // linearly interpolating BOTH baroAlt and renderAlt together at every crossed plane.
         const splitPts = [pts[0]];
         let insertedBoundaryCount = 0;
         for (let i = 1; i < pts.length; i += 1) {
           const prev = pts[i - 1];
           const next = pts[i];
-          const dAlt = next.alt - prev.alt;
-          if (Math.abs(dAlt) > 1e-6) {
+          const dBaro = next.baroAlt - prev.baroAlt;
+          if (Math.abs(dBaro) > 1e-6) {
             const dLon = olivShortestDeltaLon(prev.lon, next.lon);
-            if (dAlt > 0) {
+            if (dBaro > 0) {
               for (let t = 0; t < OLIV_ALT_BAND_THRESHOLDS.length; t += 1) {
                 const th = OLIV_ALT_BAND_THRESHOLDS[t];
-                if (prev.alt < th && th < next.alt) {
-                  const frac = Math.max(0, Math.min(1, (th - prev.alt) / dAlt));
+                if (prev.baroAlt < th && th < next.baroAlt) {
+                  const frac = Math.max(0, Math.min(1, (th - prev.baroAlt) / dBaro));
                   splitPts.push({
                     lat: prev.lat + (next.lat - prev.lat) * frac,
                     lon: olivWrapLon180(prev.lon + dLon * frac),
-                    alt: th,
+                    alt: prev.alt + (next.alt - prev.alt) * frac,
+                    baroAlt: th,
                     rawAlt: th,
                     isBandBoundary: true,
                   });
@@ -828,12 +1452,13 @@ export function buildOlivRenderBridgeSnippet() {
             } else {
               for (let t = OLIV_ALT_BAND_THRESHOLDS.length - 1; t >= 0; t -= 1) {
                 const th = OLIV_ALT_BAND_THRESHOLDS[t];
-                if (next.alt < th && th < prev.alt) {
-                  const frac = Math.max(0, Math.min(1, (th - prev.alt) / dAlt));
+                if (next.baroAlt < th && th < prev.baroAlt) {
+                  const frac = Math.max(0, Math.min(1, (th - prev.baroAlt) / dBaro));
                   splitPts.push({
                     lat: prev.lat + (next.lat - prev.lat) * frac,
                     lon: olivWrapLon180(prev.lon + dLon * frac),
-                    alt: th,
+                    alt: prev.alt + (next.alt - prev.alt) * frac,
+                    baroAlt: th,
                     rawAlt: th,
                     isBandBoundary: true,
                   });
@@ -851,8 +1476,8 @@ export function buildOlivRenderBridgeSnippet() {
         for (let i = 1; i < splitPts.length; i += 1) {
           const prev = splitPts[i - 1];
           const next = splitPts[i];
-          const midAlt = (prev.alt + next.alt) * 0.5;
-          const segBand = olivAltBandIndex(midAlt);
+          const midBaro = (prev.baroAlt + next.baroAlt) * 0.5;
+          const segBand = olivAltBandIndex(midBaro);
           if (curBand === -1) {
             curBand = segBand;
             curPts = [prev, next];
@@ -877,6 +1502,11 @@ export function buildOlivRenderBridgeSnippet() {
         }
         return { points: splitPts, bands, insertedBoundaryCount };
       };
+      // Stage 3.0.8 — Geodesic-Shell Origin Arc Sampler (JST185 horizon sky-hook fix):
+      // Samples great-circle arcs at <= 20 km geodesic steps (25..192 vertices) with a smooth
+      // 150 km initial climb onto a constant-altitude WGS84 shell and populates both
+      // elevated (olivOriginArcScratch) and sea-level surface subpoint (olivOriginArcSurfaceScratch)
+      // buffers for zero-allocation EllipsoidalOccluder limb clipping.
       const olivBuildSmooth3DOriginArc = (
         fromLat,
         fromLon,
@@ -884,7 +1514,7 @@ export function buildOlivRenderBridgeSnippet() {
         toLat,
         toLon,
         toAltM,
-        steps = 28,
+        steps = null,
       ) => {
         const toRad = Math.PI / 180;
         const toDeg = 180 / Math.PI;
@@ -901,9 +1531,21 @@ export function buildOlivRenderBridgeSnippet() {
         const dot = Math.max(-1, Math.min(1, x1 * x2 + y1 * y2 + z1 * z2));
         const omega = Math.acos(dot);
         const sinOmega = Math.sin(omega);
+        const totalDistKm = (omega * 6378137.0) / 1000;
         const startAlt = Math.max(0, Number.isFinite(fromAltM) ? fromAltM : 0);
         const endAlt = Math.max(0, Number.isFinite(toAltM) ? toAltM : 0);
-        const count = Math.max(4, Math.min(64, Math.round(steps)));
+        const autoSteps = Math.max(
+          24,
+          Math.min(
+            OLIV_MAX_ORIGIN_ARC_VERTS - 1,
+            Math.ceil(totalDistKm / OLIV_ORIGIN_ARC_MAX_STEP_KM),
+          ),
+        );
+        const count =
+          Number.isFinite(steps) && steps >= 24
+            ? Math.min(OLIV_MAX_ORIGIN_ARC_VERTS - 1, Math.round(steps))
+            : autoSteps;
+        const climbKm = Math.min(OLIV_ORIGIN_ARC_CLIMB_KM, Math.max(1, totalDistKm));
         const cartesians = [];
         const altitudes = [];
         for (let i = 0; i <= count; i += 1) {
@@ -922,14 +1564,49 @@ export function buildOlivRenderBridgeSnippet() {
             latDeg = Math.atan2(z, Math.sqrt(x * x + y * y)) * toDeg;
             lonDeg = Math.atan2(y, x) * toDeg;
           }
-          // Smooth climb profile rising from airport elevation (~0m) cleanly into P_0 3D altitude
+          const distKm = u * totalDistKm;
+          const climbU = Math.min(1, distKm / climbKm);
           const climbFrac =
-            i === 0 ? 0 : i === count ? 1 : 1 - Math.pow(1 - u, 1.85);
+            i === 0
+              ? 0
+              : i === count || climbU >= 1
+                ? 1
+                : 1 - Math.pow(1 - climbU, 1.85);
           const altM = startAlt + (endAlt - startAlt) * climbFrac;
+          olivOriginArcLats[i] = latDeg;
+          olivOriginArcLons[i] = lonDeg;
+          olivOriginArcAlts[i] = altM;
+          const elevPt =
+            typeof Cesium.Cartesian3.fromDegrees === 'function'
+              ? Cesium.Cartesian3.fromDegrees(
+                  lonDeg,
+                  latDeg,
+                  altM,
+                  undefined,
+                  olivOriginArcScratch[i],
+                )
+              : olivOriginArcScratch[i];
+          if (typeof Cesium.Cartesian3.fromDegrees === 'function') {
+            Cesium.Cartesian3.fromDegrees(
+              lonDeg,
+              latDeg,
+              0,
+              undefined,
+              olivOriginArcSurfaceScratch[i],
+            );
+          }
+          olivOriginArcScratch[i] = elevPt;
           altitudes.push(Math.round(altM));
-          cartesians.push(Cesium.Cartesian3.fromDegrees(lonDeg, latDeg, altM));
+          cartesians.push(elevPt);
         }
-        return { cartesians, altitudes, startAltM: startAlt, endAltM: endAlt };
+        olivOriginArcMeta.totalCount = count + 1;
+        return {
+          cartesians,
+          altitudes,
+          startAltM: startAlt,
+          endAltM: endAlt,
+          vertexCount: count + 1,
+        };
       };
       const olivCraftBackfillState = {
         aircraft: null,
@@ -2200,6 +2877,7 @@ export function buildOlivRenderBridgeSnippet() {
           source = '',
           originLabel = '',
           originArc = null,
+          runwayOriginMarker = null,
           directOriginArcToIcon = false,
           originPixelOffset = null,
           anchoredOnly = false,
@@ -2213,6 +2891,7 @@ export function buildOlivRenderBridgeSnippet() {
           altitudeOffsetM = 0,
           altitudeScale = 1,
           meshAltitudeM = null,
+          meshBaroAltM = null,
           finalPosition = null,
           finalCartesian = null,
           totalWakeLengthKm = null,
@@ -2243,10 +2922,22 @@ export function buildOlivRenderBridgeSnippet() {
           olivTakeoffPillLabel = '';
           globalThis.__OLIV_CLEAR_CUSTOM_TRAIL_PILL_RECT__?.(1);
           if (!isVessel) {
+            olivHideLiveTailBandEntities();
             olivOriginPillActive = false;
             olivOriginPillLabel = '';
             olivDepPinEntity = null;
             olivDepHorizonOccluded = false;
+            olivOriginArcMeta.active = false;
+            olivOriginArcMeta.entityId = '';
+            olivOriginArcMeta.totalCount = 0;
+            olivOriginArcMeta.visibleCount = 0;
+            olivOriginArcMeta.clippedCount = 0;
+            olivOriginArcMeta.limbClipped = false;
+            olivOriginArcVisiblePositions.length = 0;
+            olivPickupDotEntity = null;
+            olivPickupDotActive = false;
+            olivPickupDotGroundDistM = Number.POSITIVE_INFINITY;
+            olivPickupDotHidden = false;
             globalThis.__OLIV_CLEAR_ORIGIN_PILL_RECT__?.();
           }
 
@@ -2653,10 +3344,10 @@ export function buildOlivRenderBridgeSnippet() {
             Number.isFinite(finalCartesian.y) &&
             Number.isFinite(finalCartesian.z);
 
-          // Stage 3.0.5 / 3.0.6 — 1-Point Direct Origin-Arc Continuity (CES740 Fix):
+          // Stage 3.0.5 / 3.0.6 / 3.0.8 — 1-Point Direct Origin-Arc Continuity (CES740 & JST185 Fix):
           // When 0 distinct prior breadcrumbs (>= 60 m from P_icon) exist and a validated
-          // ORIGIN DEP airport resolves, draw ONLY the 3D climb dashed geodesic arc directly
-          // from ORIGIN to P_mesh, continuously welded via zero-alloc CallbackProperty.
+          // ORIGIN DEP airport resolves, draw ONLY the 3D geodesic-shell dashed arc directly
+          // from ORIGIN to P_mesh, clipped at Earth's sea-level surface subpoint limb.
           if (
             directOriginArcToIcon &&
             originArc &&
@@ -2677,11 +3368,13 @@ export function buildOlivRenderBridgeSnippet() {
               0,
               Number.isFinite(meshAltitudeM)
                 ? meshAltitudeM
-                : Number.isFinite(finalPosition?.altMeters)
-                  ? finalPosition.altMeters
-                  : Number.isFinite(originArc.toAltMeters)
-                    ? originArc.toAltMeters
-                    : 0,
+                : Number.isFinite(finalPosition?.renderAltM)
+                  ? finalPosition.renderAltM
+                  : Number.isFinite(finalPosition?.altMeters)
+                    ? finalPosition.altMeters
+                    : Number.isFinite(originArc.toAltMeters)
+                      ? originArc.toAltMeters
+                      : 0,
             );
             if (Number.isFinite(targetLat) && Number.isFinite(targetLon)) {
               olivSuppressStockTrail('aircraft', true);
@@ -2704,7 +3397,7 @@ export function buildOlivRenderBridgeSnippet() {
                 targetLat,
                 targetLon,
                 targetAltM,
-                28,
+                null,
               );
               const arcPositions = climbArc.cartesians;
               if (hasLiveCartesian && arcPositions.length > 0) {
@@ -2713,13 +3406,20 @@ export function buildOlivRenderBridgeSnippet() {
                 tip.y = finalCartesian.y;
                 tip.z = finalCartesian.z;
               }
+              olivOriginArcMeta.active = true;
+              olivOriginArcMeta.entityId = originArcId;
+              const clipStats = olivUpdateOriginArcHorizonClip();
               const arcPositionsProp =
                 typeof Cesium.CallbackProperty === 'function'
-                  ? new Cesium.CallbackProperty(() => arcPositions, false)
-                  : arcPositions;
+                  ? new Cesium.CallbackProperty(
+                      () => olivOriginArcVisiblePositions,
+                      false,
+                    )
+                  : olivOriginArcVisiblePositions;
               viewer.entities.add({
                 id: originArcId,
                 name: \`Departure Origin Arc \${originArcLabel}\`,
+                show: olivOriginArcVisiblePositions.length >= 2,
                 polyline: {
                   positions: arcPositionsProp,
                   width: 2.2,
@@ -2760,10 +3460,15 @@ export function buildOlivRenderBridgeSnippet() {
                 color: trailHex,
                 originLabel: String(originLabel || ''),
                 hasOriginArc: true,
+                hasRunwayRamp: false,
                 directOriginArcToIcon: true,
                 hasPickupDot: false,
+                pickupDotHidden: true,
                 originArcLabel,
                 originArcVertexCount: arcPositions.length,
+                originArcVisibleVertexCount: clipStats.visibleCount,
+                originArcClippedVertexCount: clipStats.clippedCount,
+                originArcLimbClipped: clipStats.limbClipped,
                 originArcStartAltM: Math.round(climbArc.startAltM),
                 originArcEndAltM: Math.round(climbArc.endAltM),
                 firstVertexAltM: Math.round(targetAltM),
@@ -2790,7 +3495,7 @@ export function buildOlivRenderBridgeSnippet() {
             }
           }
 
-          // Aircraft 3D single-primitive 4-band altitude gradient trail + 8-vertex Hermite live tail
+          // Aircraft 3D 4-band barometric-exact trail + 4 pre-allocated Hermite live-tail band slots
           if (!Array.isArray(points) || points.length < 2) {
             olivSuppressStockTrail('aircraft', false);
             olivCraftBackfillState.aircraft = null;
@@ -2817,6 +3522,7 @@ export function buildOlivRenderBridgeSnippet() {
             altitudeOffsetM,
             altitudeScale,
             meshAltitudeM,
+            meshBaroAltM,
             finalPosition,
           });
           if (fullBuilt.points.length < 2) {
@@ -2834,6 +3540,14 @@ export function buildOlivRenderBridgeSnippet() {
             0,
             Number.isFinite(meshAltitudeM) ? meshAltitudeM : meshPt.alt,
           );
+          const meshBaroAlt = Math.max(
+            0,
+            Number.isFinite(meshBaroAltM)
+              ? meshBaroAltM
+              : Number.isFinite(meshPt.baroAlt)
+                ? meshPt.baroAlt
+                : meshAlt,
+          );
           let staticBuilt = null;
           let anchorPt = null;
           if (Array.isArray(staticPoints) && staticPoints.length >= 2) {
@@ -2848,11 +3562,14 @@ export function buildOlivRenderBridgeSnippet() {
             const sp0 = staticPoints[0];
             const rawAlt0 = Math.max(
               0,
-              Number.isFinite(sp0?.altMeters)
-                ? sp0.altMeters
-                : Number(sp0?.alt) || 0,
+              Number.isFinite(sp0?.renderAltM)
+                ? sp0.renderAltM
+                : Number.isFinite(sp0?.altMeters)
+                  ? sp0.altMeters
+                  : Number(sp0?.alt) || 0,
             );
             const alreadyEllip0 =
+              Number.isFinite(sp0?.renderAltM) ||
               sp0?.altDatum === 'ellipsoidal' ||
               sp0?.source === 'rendered_icon_lock';
             const scaledAlt0 =
@@ -2866,13 +3583,18 @@ export function buildOlivRenderBridgeSnippet() {
                         : 1) +
                       (Number.isFinite(altitudeOffsetM) ? altitudeOffsetM : 0),
                   );
+            const baroAlt0 = olivExtractPointBaroM(
+              sp0,
+              Number.isFinite(sp0?.altMeters) ? sp0.altMeters : rawAlt0,
+            );
             anchorPt = {
               lat: Number.isFinite(sp0?.lat) ? sp0.lat : fullBuilt.points[0].lat,
               lon: olivWrapLon180(
                 Number.isFinite(sp0?.lon) ? sp0.lon : fullBuilt.points[0].lon,
               ),
               alt: scaledAlt0,
-              rawAlt: rawAlt0,
+              baroAlt: baroAlt0,
+              rawAlt: baroAlt0,
             };
             staticBuilt = {
               points: [anchorPt],
@@ -2900,6 +3622,8 @@ export function buildOlivRenderBridgeSnippet() {
                       lat: p.lat,
                       lon: p.lon,
                       altMeters: p.alt,
+                      renderAltM: p.alt,
+                      baroAltM: p.baroAlt,
                       altDatum: 'ellipsoidal',
                     })),
                     { altitudeOffsetM: 0, altitudeScale: 1 },
@@ -2951,8 +3675,10 @@ export function buildOlivRenderBridgeSnippet() {
             if (!bandsUsed.includes(seg.color)) bandsUsed.push(seg.color);
           }
 
-          // Stage 3.0.7 — Pre-Allocated 8-Vertex Anti-Cusp Hermite Live Tail (P_anchor -> P_mesh):
-          // Computes local ENU frame at P_anchor once on selection/poll; preRender updates in-place with 0 allocs.
+          // Stage 3.0.8 — 4 Pre-Allocated Live-Tail Band Slots (8PO baro mountain split):
+          // Ensures the 4 live-tail polyline primitives exist (allocated ONCE at init)
+          // and splits P_anchor -> P_mesh strictly by baroAltM with ZERO per-frame allocs.
+          olivEnsureLiveTailBandEntities();
           Cesium.Cartesian3.fromDegrees(
             anchorPt.lon,
             anchorPt.lat,
@@ -3007,12 +3733,12 @@ export function buildOlivRenderBridgeSnippet() {
             );
           }
 
-          const liveTailBandIdx = olivAltBandIndex(meshAlt);
-          const liveTailHex = OLIV_ALT_BAND_COLORS[liveTailBandIdx] || trailHex;
-          const liveTailEntityId = bandEntityIds.length > 0 ? liveTailId : lineId;
           const initCourseDeg = Number.isFinite(liveTrackDeg)
             ? liveTrackDeg
             : globalThis.__OLIV_READ_SELECTED_AIRCRAFT_COURSE__?.();
+          const anchorBaroAlt = Number.isFinite(anchorPt.baroAlt)
+            ? anchorPt.baroAlt
+            : anchorPt.alt;
           olivActiveTrailHeadRef.aircraft = {
             id: String(id || ''),
             idLower,
@@ -3020,9 +3746,12 @@ export function buildOlivRenderBridgeSnippet() {
             isHermiteLiveTail: true,
             dynamicProperty: typeof Cesium.CallbackProperty === 'function',
             hadLiveLayerSelection,
-            entityId: liveTailEntityId,
+            entityId: OLIV_LIVE_TAIL_BAND_IDS[olivAltBandIndex(meshBaroAlt)],
             positions: olivLiveTailPositions,
             anchorBearingRad: resolvedAnchorBrgRad,
+            anchorBaroAltM: anchorBaroAlt,
+            liveBaroAltM: meshBaroAlt,
+            activeBandsMask: 0,
             liveTrackDeg: Number.isFinite(initCourseDeg) ? initCourseDeg : NaN,
             lastX: olivLiveMeshScratch.x,
             lastY: olivLiveMeshScratch.y,
@@ -3034,27 +3763,20 @@ export function buildOlivRenderBridgeSnippet() {
             olivLiveMeshScratch.y,
             olivLiveMeshScratch.z,
             initCourseDeg,
+            meshBaroAlt,
           );
-          const liveTailPositionsProp =
-            typeof Cesium.CallbackProperty === 'function'
-              ? new Cesium.CallbackProperty(() => olivLiveTailPositions, false)
-              : olivLiveTailPositions;
-          viewer.entities.add({
-            id: liveTailEntityId,
-            name: \`Flight Transponder Trail \${id} [live-tail]\`.trim(),
-            polyline: {
-              positions: liveTailPositionsProp,
-              width: 2.8,
-              material: olivCssColor(liveTailHex, 0.94),
-              clampToGround: false,
-              ...(Cesium.ArcType?.GEODESIC !== undefined
-                ? { arcType: Cesium.ArcType.GEODESIC }
-                : {}),
-            },
-          });
-          olivAircraftBandEntityIds.add(liveTailEntityId);
-          bandEntityIds.push(liveTailEntityId);
-          if (!bandsUsed.includes(liveTailHex)) bandsUsed.push(liveTailHex);
+          const liveTailActiveBands = [];
+          const bandIterOrder =
+            anchorBaroAlt > meshBaroAlt ? [3, 2, 1, 0] : [0, 1, 2, 3];
+          for (let oi = 0; oi < bandIterOrder.length; oi += 1) {
+            const b = bandIterOrder[oi];
+            if (olivLiveTailBandCounts[b] >= 2) {
+              const bColor = OLIV_ALT_BAND_COLORS[b];
+              liveTailActiveBands.push(b);
+              bandEntityIds.push(OLIV_LIVE_TAIL_BAND_IDS[b]);
+              if (!bandsUsed.includes(bColor)) bandsUsed.push(bColor);
+            }
+          }
           const finalTipVec = olivLiveTailPositions[OLIV_LIVE_TAIL_VERTS - 1];
 
           const firstPt =
@@ -3062,10 +3784,17 @@ export function buildOlivRenderBridgeSnippet() {
           const firstLat = firstPt.lat;
           const firstLon = firstPt.lon;
           const firstAlt = firstPt.alt;
+          const firstBaroAlt = Number.isFinite(firstPt.baroAlt)
+            ? firstPt.baroAlt
+            : firstAlt;
 
           let hasOriginArc = false;
+          let hasRunwayRamp = false;
           let originArcLabel = '';
           let originArcVertexCount = 0;
+          let originArcVisibleVertexCount = 0;
+          let originArcClippedVertexCount = 0;
+          let originArcLimbClipped = false;
           let originArcStartAltM = 0;
           let originArcEndAltM = 0;
           if (
@@ -3085,8 +3814,8 @@ export function buildOlivRenderBridgeSnippet() {
                     dashLength: 16,
                   })
                 : arcColor;
-            // Interpolate smooth 3D climb from departure-airport elevation (~0 m)
-            // directly into P_0's exact scaled 3D altitude so arc meets pickup dot cleanly.
+            // Interpolate smooth 150 km climb onto constant-altitude geodesic shell
+            // and clip far-side vertices using sea-level surface subpoints (JST185 fix).
             const fromAltM = Number.isFinite(originArc.fromAltMeters)
               ? Math.max(0, originArc.fromAltMeters)
               : 0;
@@ -3098,16 +3827,30 @@ export function buildOlivRenderBridgeSnippet() {
               firstLat,
               firstLon,
               toAltM,
-              28,
+              null,
             );
             originArcVertexCount = climbArc.cartesians.length;
             originArcStartAltM = climbArc.startAltM;
             originArcEndAltM = climbArc.endAltM;
+            olivOriginArcMeta.active = true;
+            olivOriginArcMeta.entityId = originArcId;
+            const clipStats = olivUpdateOriginArcHorizonClip();
+            originArcVisibleVertexCount = clipStats.visibleCount;
+            originArcClippedVertexCount = clipStats.clippedCount;
+            originArcLimbClipped = clipStats.limbClipped;
+            const arcPositionsProp =
+              typeof Cesium.CallbackProperty === 'function'
+                ? new Cesium.CallbackProperty(
+                    () => olivOriginArcVisiblePositions,
+                    false,
+                  )
+                : olivOriginArcVisiblePositions;
             viewer.entities.add({
               id: originArcId,
               name: \`Departure Origin Arc \${originArcLabel}\`,
+              show: olivOriginArcVisiblePositions.length >= 2,
               polyline: {
-                positions: climbArc.cartesians,
+                positions: arcPositionsProp,
                 width: 2.2,
                 material: dashMaterial,
                 clampToGround: false,
@@ -3117,24 +3860,65 @@ export function buildOlivRenderBridgeSnippet() {
               },
             });
             attachOriginAirportMarker(originArc, fromAltM, originArcLabel);
+          } else if (
+            runwayOriginMarker &&
+            Number.isFinite(runwayOriginMarker.lat) &&
+            Number.isFinite(runwayOriginMarker.lon)
+          ) {
+            // Stage 3.0.8 — 4-Band TMA Runway Climb Ramp Origin Marker (TGW59 MEL DEP fix):
+            // The 4-band runway climb ramp starts on the runway, so mount the <ORIGIN> DEP
+            // airport marker cleanly without drawing a redundant dashed arc.
+            hasRunwayRamp = true;
+            originArcLabel = String(
+              runwayOriginMarker.label || \`\${runwayOriginMarker.code || 'DEP'} DEP\`,
+            );
+            attachOriginAirportMarker(
+              {
+                fromLat: runwayOriginMarker.lat,
+                fromLon: runwayOriginMarker.lon,
+                color: '#F59E0B',
+              },
+              0,
+              originArcLabel,
+            );
           }
 
           let hasTrackStartBanner = false;
+          let hasPickupDot = false;
           const hideBulkyBanner =
             omitTrackStartBanner ||
             hasOriginArc ||
+            hasRunwayRamp ||
             String(originLabel || '').includes('TRACK START');
           const originDist = olivDistanceCondition(0, 6_000_000);
           const offX = Number.isFinite(originPixelOffset?.x) ? originPixelOffset.x : 18;
           const offY = Number.isFinite(originPixelOffset?.y) ? originPixelOffset.y : -22;
           const startBandHex =
-            OLIV_ALT_BAND_COLORS[olivAltBandIndex(firstAlt)] || trailHex;
-          if (hideBulkyBanner) {
-            // Subtle 6px 3D pickup dot meeting both the 3D climb origin arc and the first band vertex
-            viewer.entities.add({
+            OLIV_ALT_BAND_COLORS[olivAltBandIndex(firstBaroAlt)] || trailHex;
+          if (hasRunwayRamp) {
+            // Runway ramp already terminates at the <ORIGIN> DEP airport pin (no extra dot)
+            hasPickupDot = false;
+            olivPickupDotActive = false;
+          } else if (hideBulkyBanner) {
+            // Subtle 6px 3D pickup dot meeting both the 3D climb origin arc and first band vertex;
+            // auto-hidden whenever screen distance from aircraft icon < 18px OR < 2.5km (VOZ684 fix).
+            Cesium.Cartesian3.fromDegrees(
+              firstLon,
+              firstLat,
+              firstAlt,
+              undefined,
+              olivPickupDotWorldPos,
+            );
+            olivPickupDotGroundDistM = olivHaversineM(
+              firstLat,
+              firstLon,
+              meshLat,
+              meshLon,
+            );
+            olivPickupDotEntity = viewer.entities.add({
               id: originId,
               name: originLabel || 'Track Start',
-              position: Cesium.Cartesian3.fromDegrees(firstLon, firstLat, firstAlt),
+              position: olivPickupDotWorldPos,
               point: {
                 pixelSize: 6,
                 color: olivCssColor(startBandHex, 0.96),
@@ -3143,8 +3927,12 @@ export function buildOlivRenderBridgeSnippet() {
                 disableDepthTestDistance: Number.POSITIVE_INFINITY,
               },
             });
+            olivPickupDotActive = true;
+            const dotHidden = olivUpdatePickupDotVisibility();
+            hasPickupDot = !dotHidden;
           } else {
             hasTrackStartBanner = true;
+            hasPickupDot = true;
             const takeoffPos = Cesium.Cartesian3.fromDegrees(
               firstLon,
               firstLat,
@@ -3179,8 +3967,7 @@ export function buildOlivRenderBridgeSnippet() {
                   : {}),
               },
             });
-            // Register <CALLSIGN> TAKEOFF in overlayStabilizer occlusion slot 1 so
-            // unselected background pills & cluster badges (6, 4, 2) never overlap it.
+            // Register <CALLSIGN> TAKEOFF in overlayStabilizer occlusion slot 1 (+14px dot+pill)
             olivTakeoffPillActive = true;
             olivTakeoffPillLabel = takeoffText;
             olivTakeoffPillWidthPx = Math.max(58, takeoffText.length * 7 + 16);
@@ -3197,6 +3984,8 @@ export function buildOlivRenderBridgeSnippet() {
             bandCount: bandEntityIds.length,
             bandsUsed,
             bandEntityIds,
+            liveTailActiveBands,
+            liveTailBandCount: liveTailActiveBands.length,
             insertedBoundaryCount: Math.max(
               fullBuilt.insertedBoundaryCount || 0,
               staticBuilt.insertedBoundaryCount || 0,
@@ -3211,16 +4000,23 @@ export function buildOlivRenderBridgeSnippet() {
             color: trailHex,
             originLabel: String(originLabel || ''),
             hasOriginArc,
+            hasRunwayRamp,
             directOriginArcToIcon: false,
-            hasPickupDot: true,
+            hasPickupDot,
+            pickupDotHidden: olivPickupDotHidden,
             originArcLabel,
             originArcVertexCount,
+            originArcVisibleVertexCount,
+            originArcClippedVertexCount,
+            originArcLimbClipped,
             originArcStartAltM: Math.round(originArcStartAltM),
             originArcEndAltM: Math.round(originArcEndAltM),
             depMarkerHorizonOccluded: olivDepHorizonOccluded,
-            isDepMarkerVisible: hasOriginArc ? !olivDepHorizonOccluded : false,
+            isDepMarkerVisible: hasOriginArc || hasRunwayRamp ? !olivDepHorizonOccluded : false,
             firstVertexAltM: Math.round(firstAlt),
+            firstVertexBaroAltM: Math.round(firstBaroAlt),
             finalVertexAltM: Math.round(meshAlt),
+            finalVertexBaroAltM: Math.round(meshBaroAlt),
             finalVertexLat: meshLat,
             finalVertexLon: meshLon,
             finalVertexCartesian: finalTipVec
@@ -3240,9 +4036,9 @@ export function buildOlivRenderBridgeSnippet() {
           return olivCraftBackfillState.aircraft.pointCount;
         },
         /**
-         * Zero-allocation live head sync: mutates the 8-vertex Hermite live
-         * tail (aircraft) or final P_mesh vertex (vessel / origin arc) in place
-         * without rebuilding entities or allocating objects.
+         * Zero-allocation live head sync: mutates the 4 pre-allocated barometric
+         * Hermite live-tail band slots (aircraft) or final P_mesh vertex
+         * (vessel / origin arc) in place without rebuilding entities or allocating.
          */
         updateCraftTrailHeadPosition(kind, id, nextHead) {
           if (!olivBridge.isReady() || !viewer.entities || !nextHead) return false;
@@ -3258,7 +4054,15 @@ export function buildOlivRenderBridgeSnippet() {
           let alt =
             k === 'vessel'
               ? 0
-              : Math.max(0, Number(nextHead.altMeters) || 0);
+              : Math.max(0, Number(nextHead.renderAltM ?? nextHead.altMeters) || 0);
+          const nextBaro =
+            k === 'vessel'
+              ? 0
+              : Number.isFinite(nextHead.baroAltM)
+                ? Math.max(0, nextHead.baroAltM)
+                : Number.isFinite(nextHead.baroAltFt)
+                  ? Math.max(0, nextHead.baroAltFt * 0.3048)
+                  : NaN;
           if (hasXyz && (!Number.isFinite(lat) || !Number.isFinite(lon))) {
             olivLiveMeshScratch.x = nextHead.x;
             olivLiveMeshScratch.y = nextHead.y;
@@ -3279,26 +4083,45 @@ export function buildOlivRenderBridgeSnippet() {
           if (!hasXyz && (!Number.isFinite(lat) || !Number.isFinite(lon))) {
             return false;
           }
-          const ent = viewer.entities.getById?.(ref.entityId);
-          if (!ent || !ent.polyline) return false;
 
           if (ref.directOriginArc && Array.isArray(ref.positions)) {
+            const ent = viewer.entities.getById?.(ref.entityId);
+            if (!ent || !ent.polyline) return false;
             if (!Number.isFinite(lat) || !Number.isFinite(lon)) return false;
             const steps = Math.max(2, ref.positions.length - 1);
+            const totalDistKm =
+              olivHaversineM(ref.fromLat, ref.fromLon, lat, lon) / 1000;
+            const climbKm = Math.min(OLIV_ORIGIN_ARC_CLIMB_KM, Math.max(1, totalDistKm));
             for (let i = 0; i <= steps; i += 1) {
               const u = i / steps;
               const pLat = ref.fromLat + (lat - ref.fromLat) * u;
-              const pLon = ref.fromLon + (lon - ref.fromLon) * u;
-              const climbFrac = 1 - Math.pow(1 - u, 1.85);
+              const pLon = olivWrapLon180(
+                ref.fromLon + olivShortestDeltaLon(ref.fromLon, lon) * u,
+              );
+              const climbU = Math.min(1, (u * totalDistKm) / climbKm);
+              const climbFrac =
+                i === 0 ? 0 : i === steps || climbU >= 1 ? 1 : 1 - Math.pow(1 - climbU, 1.85);
               const pAlt = Math.max(
                 0,
                 ref.fromAltM + (alt - ref.fromAltM) * climbFrac,
               );
+              olivOriginArcLats[i] = pLat;
+              olivOriginArcLons[i] = pLon;
+              olivOriginArcAlts[i] = pAlt;
               const slot = olivOriginArcScratch[i] || ref.positions[i];
               const pt =
                 slot && typeof Cesium.Cartesian3.fromDegrees === 'function'
                   ? Cesium.Cartesian3.fromDegrees(pLon, pLat, pAlt, undefined, slot)
                   : Cesium.Cartesian3.fromDegrees(pLon, pLat, pAlt);
+              if (typeof Cesium.Cartesian3.fromDegrees === 'function') {
+                Cesium.Cartesian3.fromDegrees(
+                  pLon,
+                  pLat,
+                  0,
+                  undefined,
+                  olivOriginArcSurfaceScratch[i],
+                );
+              }
               olivOriginArcScratch[i] = pt;
               ref.positions[i] = pt;
             }
@@ -3308,9 +4131,8 @@ export function buildOlivRenderBridgeSnippet() {
               tip.y = nextHead.y;
               tip.z = nextHead.z;
             }
-            if (!ref.dynamicProperty) {
-              ent.polyline.positions = ref.positions;
-            }
+            olivOriginArcMeta.totalCount = steps + 1;
+            olivUpdateOriginArcHorizonClip();
             const tip = ref.positions[steps];
             ref.lastX = tip.x;
             ref.lastY = tip.y;
@@ -3332,6 +4154,9 @@ export function buildOlivRenderBridgeSnippet() {
             const courseDeg = Number.isFinite(nextHead.heading)
               ? nextHead.heading
               : globalThis.__OLIV_READ_SELECTED_AIRCRAFT_COURSE__?.();
+            const liveBaro = Number.isFinite(nextBaro)
+              ? nextBaro
+              : globalThis.__OLIV_READ_SELECTED_AIRCRAFT_BARO_ALT_M__?.();
             if (Number.isFinite(courseDeg)) ref.liveTrackDeg = courseDeg;
             olivFillHermiteLiveTailInPlace(
               ref,
@@ -3339,14 +4164,14 @@ export function buildOlivRenderBridgeSnippet() {
               olivLiveMeshScratch.y,
               olivLiveMeshScratch.z,
               courseDeg,
+              liveBaro,
             );
-            if (!ref.dynamicProperty) {
-              ent.polyline.positions = ref.positions;
-            }
             ref.lastX = olivLiveMeshScratch.x;
             ref.lastY = olivLiveMeshScratch.y;
             ref.lastZ = olivLiveMeshScratch.z;
           } else if (Array.isArray(ref.positions) && ref.positions.length >= 2) {
+            const ent = viewer.entities.getById?.(ref.entityId);
+            if (!ent || !ent.polyline) return false;
             const lastIdx = ref.positions.length - 1;
             const slot = ref.positions[lastIdx];
             if (hasXyz && k === 'aircraft' && slot) {
@@ -3377,6 +4202,9 @@ export function buildOlivRenderBridgeSnippet() {
               st.finalVertexAltM = Math.round(alt);
               st.matchedMeshAltM = Math.round(alt);
             }
+            if (k === 'aircraft' && Number.isFinite(ref.liveBaroAltM)) {
+              st.finalVertexBaroAltM = Math.round(ref.liveBaroAltM);
+            }
             if (st.finalVertexCartesian) {
               st.finalVertexCartesian.x = ref.lastX;
               st.finalVertexCartesian.y = ref.lastY;
@@ -3393,6 +4221,55 @@ export function buildOlivRenderBridgeSnippet() {
         },
         updateDepHorizonVisibility(camOverride = null) {
           return olivUpdateDepHorizonVisibility(camOverride);
+        },
+        updateOriginArcHorizonClip(camOverride = null) {
+          return olivUpdateOriginArcHorizonClip(camOverride);
+        },
+        updatePickupDotVisibility() {
+          return olivUpdatePickupDotVisibility();
+        },
+        getOriginArcPositions() {
+          const out = [];
+          for (let i = 0; i < olivOriginArcVisiblePositions.length; i += 1) {
+            const p = olivOriginArcVisiblePositions[i];
+            if (p) out.push({ x: p.x, y: p.y, z: p.z });
+          }
+          return {
+            active: olivOriginArcMeta.active,
+            totalCount: olivOriginArcMeta.totalCount,
+            visibleCount: olivOriginArcMeta.visibleCount,
+            clippedCount: olivOriginArcMeta.clippedCount,
+            limbClipped: olivOriginArcMeta.limbClipped,
+            positions: out,
+          };
+        },
+        getLiveTailBandState() {
+          const bands = [];
+          for (let b = 0; b < 4; b += 1) {
+            const ent = olivLiveTailBandEntities[b];
+            const vis = olivLiveTailBandVisible[b];
+            const pts = [];
+            for (let j = 0; j < vis.length; j += 1) {
+              const p = vis[j];
+              if (p) pts.push({ x: p.x, y: p.y, z: p.z });
+            }
+            bands.push({
+              band: b,
+              id: OLIV_LIVE_TAIL_BAND_IDS[b],
+              color: OLIV_ALT_BAND_COLORS[b],
+              preAllocated: Boolean(ent),
+              show: Boolean(ent?.show),
+              vertexCount: vis.length,
+              positions: pts,
+            });
+          }
+          return {
+            preAllocatedSlotCount: olivLiveTailBandEntities.filter(Boolean).length,
+            activeBandsMask: olivActiveTrailHeadRef.aircraft?.activeBandsMask || 0,
+            anchorBaroAltM: olivActiveTrailHeadRef.aircraft?.anchorBaroAltM ?? null,
+            liveBaroAltM: olivActiveTrailHeadRef.aircraft?.liveBaroAltM ?? null,
+            bands,
+          };
         },
         isWgs84EllipsoidOccluded(camEcef, ptEcef) {
           return olivIsWgs84EllipsoidOccluded(camEcef, ptEcef);
@@ -3437,10 +4314,22 @@ export function buildOlivRenderBridgeSnippet() {
             olivTakeoffPillLabel = '';
             globalThis.__OLIV_CLEAR_CUSTOM_TRAIL_PILL_RECT__?.(isVessel ? 1 : -1);
             if (!isVessel) {
+              olivHideLiveTailBandEntities();
               olivOriginPillActive = false;
               olivOriginPillLabel = '';
               olivDepPinEntity = null;
               olivDepHorizonOccluded = false;
+              olivOriginArcMeta.active = false;
+              olivOriginArcMeta.entityId = '';
+              olivOriginArcMeta.totalCount = 0;
+              olivOriginArcMeta.visibleCount = 0;
+              olivOriginArcMeta.clippedCount = 0;
+              olivOriginArcMeta.limbClipped = false;
+              olivOriginArcVisiblePositions.length = 0;
+              olivPickupDotEntity = null;
+              olivPickupDotActive = false;
+              olivPickupDotGroundDistM = Number.POSITIVE_INFINITY;
+              olivPickupDotHidden = false;
               globalThis.__OLIV_CLEAR_ORIGIN_PILL_RECT__?.();
             }
             olivCraftBackfillState[isVessel ? 'vessel' : 'aircraft'] = null;
@@ -3564,6 +4453,12 @@ export function buildOlivRenderBridgeSnippet() {
             viewer.entities?.removeById?.(prevId);
           }
           olivAircraftBandEntityIds.clear();
+          for (let b = 0; b < 4; b += 1) {
+            viewer.entities?.removeById?.(OLIV_LIVE_TAIL_BAND_IDS[b]);
+            olivLiveTailBandEntities[b] = null;
+            olivLiveTailBandCounts[b] = 0;
+            olivLiveTailBandVisible[b].length = 0;
+          }
           for (const prevId of olivVesselSegmentEntityIds) {
             viewer.entities?.removeById?.(prevId);
           }
@@ -3585,6 +4480,11 @@ export function buildOlivRenderBridgeSnippet() {
           olivOriginPillLabel = '';
           olivDepPinEntity = null;
           olivDepHorizonOccluded = false;
+          olivOriginArcMeta.active = false;
+          olivOriginArcMeta.entityId = '';
+          olivOriginArcVisiblePositions.length = 0;
+          olivPickupDotEntity = null;
+          olivPickupDotActive = false;
           olivTakeoffPillActive = false;
           olivTakeoffPillLabel = '';
           globalThis.__OLIV_CLEAR_CUSTOM_TRAIL_PILL_RECT__?.(-1);
@@ -3631,8 +4531,18 @@ export function buildOlivRenderBridgeSnippet() {
               const dx = p.x - airRef.lastX;
               const dy = p.y - airRef.lastY;
               const dz = p.z - airRef.lastZ;
-              // Early-return with 0 buffer writes when P_mesh moved < 0.5 m (distSq < 0.25)
-              if (dx * dx + dy * dy + dz * dz >= 0.25) {
+              const liveBaro =
+                airRef.isHermiteLiveTail &&
+                typeof globalThis.__OLIV_READ_SELECTED_AIRCRAFT_BARO_ALT_M__ ===
+                  'function'
+                  ? globalThis.__OLIV_READ_SELECTED_AIRCRAFT_BARO_ALT_M__()
+                  : NaN;
+              const baroChanged =
+                Number.isFinite(liveBaro) &&
+                Number.isFinite(airRef.liveBaroAltM) &&
+                Math.abs(liveBaro - airRef.liveBaroAltM) >= 1.0;
+              // Early-return with 0 buffer writes when P_mesh moved < 0.5 m (distSq < 0.25) and baro unchanged
+              if (dx * dx + dy * dy + dz * dz >= 0.25 || baroChanged) {
                 if (airRef.directOriginArc) {
                   if (typeof Cesium.Cartographic?.fromCartesian === 'function') {
                     const carto = Cesium.Cartographic.fromCartesian(
@@ -3645,15 +4555,31 @@ export function buildOlivRenderBridgeSnippet() {
                       const lon = Cesium.Math.toDegrees(carto.longitude);
                       const alt = Math.max(0, carto.height);
                       const steps = Math.max(2, airRef.positions.length - 1);
+                      const totalDistKm =
+                        olivHaversineM(airRef.fromLat, airRef.fromLon, lat, lon) / 1000;
+                      const climbKm = Math.min(
+                        OLIV_ORIGIN_ARC_CLIMB_KM,
+                        Math.max(1, totalDistKm),
+                      );
+                      const dLonTotal = olivShortestDeltaLon(airRef.fromLon, lon);
                       for (let i = 0; i <= steps; i += 1) {
                         const u = i / steps;
                         const pLat = airRef.fromLat + (lat - airRef.fromLat) * u;
-                        const pLon = airRef.fromLon + (lon - airRef.fromLon) * u;
-                        const climbFrac = 1 - Math.pow(1 - u, 1.85);
+                        const pLon = olivWrapLon180(airRef.fromLon + dLonTotal * u);
+                        const climbU = Math.min(1, (u * totalDistKm) / climbKm);
+                        const climbFrac =
+                          i === 0
+                            ? 0
+                            : i === steps || climbU >= 1
+                              ? 1
+                              : 1 - Math.pow(1 - climbU, 1.85);
                         const pAlt = Math.max(
                           0,
                           airRef.fromAltM + (alt - airRef.fromAltM) * climbFrac,
                         );
+                        olivOriginArcLats[i] = pLat;
+                        olivOriginArcLons[i] = pLon;
+                        olivOriginArcAlts[i] = pAlt;
                         const slot = olivOriginArcScratch[i] || airRef.positions[i];
                         if (
                           slot &&
@@ -3666,6 +4592,13 @@ export function buildOlivRenderBridgeSnippet() {
                             undefined,
                             slot,
                           );
+                          Cesium.Cartesian3.fromDegrees(
+                            pLon,
+                            pLat,
+                            0,
+                            undefined,
+                            olivOriginArcSurfaceScratch[i],
+                          );
                           airRef.positions[i] = slot;
                         }
                       }
@@ -3677,6 +4610,7 @@ export function buildOlivRenderBridgeSnippet() {
                     tip.y = p.y;
                     tip.z = p.z;
                   }
+                  olivUpdateOriginArcHorizonClip();
                 } else if (airRef.isHermiteLiveTail) {
                   const liveCourse =
                     typeof globalThis.__OLIV_READ_SELECTED_AIRCRAFT_COURSE__ ===
@@ -3692,6 +4626,7 @@ export function buildOlivRenderBridgeSnippet() {
                     p.y,
                     p.z,
                     liveCourse,
+                    liveBaro,
                   );
                 } else {
                   const tip = airRef.positions[airRef.positions.length - 1];
@@ -3704,7 +4639,7 @@ export function buildOlivRenderBridgeSnippet() {
                 airRef.lastX = p.x;
                 airRef.lastY = p.y;
                 airRef.lastZ = p.z;
-                if (!airRef.dynamicProperty) {
+                if (!airRef.dynamicProperty && !airRef.isHermiteLiveTail && !airRef.directOriginArc) {
                   const ent = viewer.entities?.getById?.(airRef.entityId);
                   if (ent?.polyline) ent.polyline.positions = airRef.positions;
                 }
@@ -3714,6 +4649,9 @@ export function buildOlivRenderBridgeSnippet() {
                     st.finalVertexCartesian.x = p.x;
                     st.finalVertexCartesian.y = p.y;
                     st.finalVertexCartesian.z = p.z;
+                  }
+                  if (Number.isFinite(airRef.liveBaroAltM)) {
+                    st.finalVertexBaroAltM = Math.round(airRef.liveBaroAltM);
                   }
                   st.headSyncCount = (st.headSyncCount || 0) + 1;
                 }
@@ -3781,7 +4719,11 @@ export function buildOlivRenderBridgeSnippet() {
         }
         olivUpdateChronosHorizonCulling();
         olivUpdateDepHorizonVisibility();
+        olivUpdateOriginArcHorizonClip();
+        olivUpdatePickupDotVisibility();
       };
+      // Pre-allocate the 4 barometric live-tail polyline primitives ONCE at bridge init
+      olivEnsureLiveTailBandEntities();
       viewer.scene?.preRender?.addEventListener?.(olivSyncLiveTrailHeadPerFrame);
       viewer.camera?.changed?.addEventListener?.(olivNotifyBridgeAltitude);
       viewer.selectedEntityChanged?.addEventListener?.(olivNotifyBridgeAltitude);
@@ -4207,10 +5149,23 @@ export function injectOlivRuntimeHooks(code, id) {
           ? rec.track
           : NaN;
     };
+    const _olivReadActiveBaroAltM = () => {
+      const activeIcao = flightState._trackedIcao;
+      if (!activeIcao) return NaN;
+      const rec = flightState.records.data.get(activeIcao);
+      if (!rec) return NaN;
+      if (rec.onGround === true) return 0;
+      return Number.isFinite(rec.altitude)
+        ? rec.altitude
+        : Number.isFinite(rec.altitudeFt)
+          ? rec.altitudeFt * 0.3048
+          : NaN;
+    };
     _olivReaders['${olivLayerKey}'] = {
       getSelectedId: () => flightState._trackedIcao || null,
       readEcef: _olivReadActiveEcef,
       readCourse: _olivReadActiveCourse,
+      readBaroAltM: _olivReadActiveBaroAltM,
       getState: _olivReadState,
     };
     globalThis.__OLIV_GET_SELECTED_AIRCRAFT_ID__ = () =>
@@ -4232,6 +5187,15 @@ export function injectOlivRuntimeHooks(code, id) {
       }
       if (_olivReaders.military?.getSelectedId?.()) {
         return _olivReaders.military.readCourse();
+      }
+      return NaN;
+    };
+    globalThis.__OLIV_READ_SELECTED_AIRCRAFT_BARO_ALT_M__ = () => {
+      if (_olivReaders.flights?.getSelectedId?.()) {
+        return _olivReaders.flights.readBaroAltM();
+      }
+      if (_olivReaders.military?.getSelectedId?.()) {
+        return _olivReaders.military.readBaroAltM();
       }
       return NaN;
     };
@@ -4380,7 +5344,8 @@ export function injectOlivRuntimeHooks(code, id) {
     );
   }
 
-  // Surface AMSA NAVIGATION AID (ATON), ANCHORED, and STALE · Xh/Xm badges inside the selected vessel card
+  // Stage 3.0.8: Hard 2.2 kt physical guard on ANCHORED/ATON, AIS 6-bit name sanitizer,
+  // and unclipped top-right header freshness pills (0 bottom-row `POS: ... · S...` clipping).
   if (
     normalized.endsWith('/src/layers/vessels/cards.js') &&
     !next.includes('__OLIV_SELECTED_VESSEL_STATUS__')
@@ -4397,57 +5362,90 @@ export function injectOlivRuntimeHooks(code, id) {
       : Number.isFinite(olivVesMeta?.posEpochSec)
         ? olivVesMeta.posEpochSec
         : null;
+    const olivNormPosEpoch =
+      olivPosEpoch && olivPosEpoch > 10_000_000_000
+        ? Math.floor(olivPosEpoch / 1000)
+        : olivPosEpoch;
     const olivAgeSec =
-      olivPosEpoch && olivPosEpoch > 1_000_000_000
-        ? Math.max(0, Math.floor(Date.now() / 1000) - olivPosEpoch)
+      olivNormPosEpoch && olivNormPosEpoch > 1_000_000_000
+        ? Math.max(0, Math.floor(Date.now() / 1000) - olivNormPosEpoch)
         : 0;
-    const olivStalePill =
+    const olivAgeTag =
       olivAgeSec > 1800
         ? olivAgeSec >= 3600
-          ? \`STALE · \${Math.round(olivAgeSec / 3600)}h\`
-          : \`STALE · \${Math.round(olivAgeSec / 60)}m\`
-        : olivVesMeta?.stalePill || '';
+          ? \`\${Math.floor(olivAgeSec / 3600)}h\`
+          : \`\${Math.max(30, Math.floor(olivAgeSec / 60))}m\`
+        : typeof olivVesMeta?.stalePill === 'string' &&
+            /^STALE\\s*·\\s*(.+)$/i.test(olivVesMeta.stalePill.trim())
+          ? olivVesMeta.stalePill.trim().replace(/^STALE\\s*·\\s*/i, '').trim()
+          : '';
+    const olivStalePill = olivAgeTag ? \`STALE · \${olivAgeTag}\` : '';
     const stale = (record.missedRefreshes || 0) > 0;
-    const staleTag = olivStalePill || (stale ? t('STALE') : '');
+    // Strip trailing \`· STALE ...\` from bottom row so MMSI/POS never truncates to \`S...\`
     details.push(
-      \`MMSI \${facts.mmsi || '--'} · \${formatPositionTime(facts.positionTime)}\${staleTag ? \` · \${staleTag}\` : ''}\`,
+      \`MMSI \${facts.mmsi || '--'} · \${formatPositionTime(facts.positionTime)}\`,
     );`,
     );
     next = next.replace(
       '      title: trimHudValue(displayVesselName(record), 32),\n      details,\n      selected: true,',
-      `      title: trimHudValue(displayVesselName(record), 32),
+      `      title: trimHudValue(
+        String(displayVesselName(record) || '')
+          .replace(/@+$/g, '')
+          .replace(/\\s*\\?{2,}[0-9@?]*$/g, '')
+          .replace(/\\?{2,}/g, ' ')
+          .replace(/\\s{2,}/g, ' ')
+          .trim(),
+        32,
+      ),
       ...(() => {
         const mmsiStr = String(record.mmsi || record.id || '');
-        const vesName = String(record.name || '');
+        const vesName = String(record.name || '')
+          .replace(/@+$/g, '')
+          .replace(/\\s*\\?{2,}[0-9@?]*$/g, '')
+          .replace(/\\?{2,}/g, ' ')
+          .trim();
         const vesType = String(record.type || '');
+        const speedKn =
+          facts.speedKn !== null &&
+          facts.speedKn !== undefined &&
+          Number.isFinite(Number(facts.speedKn))
+            ? Number(facts.speedKn)
+            : null;
+        // Unconditional hard 2.2 kt physical speed guard: underway or unknown-speed
+        // vessels NEVER classify as ANCHORED or ATON regardless of navStatus/dest.
+        const physicalUnderway = speedKn === null || speedKn > 2.2;
         const isAton =
-          olivVesMeta?.isAton === true ||
-          isFixed(mark) ||
-          record.virtual === true ||
-          globalThis.__OLIV_IS_AMSA_ATON__?.(
-            vesName,
-            vesType,
-            record.virtual === true,
-            mmsiStr,
-            facts.speedKn,
-            record.msg_type ?? record.msgType ?? 0,
-          ) === true;
+          !physicalUnderway &&
+          (olivVesMeta?.isAton === true ||
+            isFixed(mark) ||
+            record.virtual === true ||
+            globalThis.__OLIV_IS_AMSA_ATON__?.(
+              vesName,
+              vesType,
+              record.virtual === true,
+              mmsiStr,
+              speedKn,
+              record.msg_type ?? record.msgType ?? 0,
+            ) === true);
         const navSt = Number(record.nav_status ?? record.navStatus ?? NaN);
         const destForOrder = /FOR\\s*ORDER|ORDERS|ANCHOR/i.test(
           String(facts.destination || ''),
         );
         const isAnchored =
-          olivVesMeta?.isAnchored === true ||
-          olivVesMeta?.anchoredOnly === true ||
-          (facts.speedKn !== null && facts.speedKn < 0.5) ||
-          navSt === 1 ||
-          navSt === 5 ||
-          (destForOrder && facts.speedKn !== null && facts.speedKn <= 2.2);
+          !physicalUnderway &&
+          !isAton &&
+          (olivVesMeta?.isAnchored === true ||
+            olivVesMeta?.anchoredOnly === true ||
+            ((speedKn <= 1.8 ||
+              ((navSt === 1 || navSt === 5 || destForOrder) && speedKn <= 2.2)) &&
+              (speedKn <= 0.5 || navSt === 1 || navSt === 5)));
         const st = isAton
           ? 'NAVIGATION AID (ATON)'
           : isAnchored
-            ? olivVesMeta?.badge || 'ANCHORED'
-            : olivStalePill || null;
+            ? olivAgeTag
+              ? \`ANCHORED · \${olivAgeTag}\`
+              : 'ANCHORED'
+            : olivStalePill || (stale ? t('STALE') : null);
         return st ? { status: st } : {};
       })(),
       details,

@@ -171,7 +171,10 @@ test('Stage 3.0.2 Gate 2: tar1090 current-leg splitting, honest TAKEOFF vs TRACK
 
       // Aircraft A (7c1234): tar1090 trace_full has TWO flights separated by ground turnaround;
       // current leg genuinely starts on ground at Adelaide -> must slice to leg 2 ONLY & label TAKEOFF
-      if (u.includes('globe.adsb.lol/data/traces/34/trace_full_7c1234.json')) {
+      if (
+        u.includes('globe.adsb.lol/data/traces/34/trace_recent_7c1234.json') ||
+        u.includes('globe.adsb.lol/data/traces/34/trace_full_7c1234.json')
+      ) {
         const base = 1_760_000_000;
         return new Response(
           JSON.stringify({

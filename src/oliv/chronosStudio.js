@@ -1248,7 +1248,7 @@ export function installChronosStudio(
     const statusBadge = el(doc, 'span', {
       id: 'oliv-chronos-status-badge',
       className: 'ocs-badge ocs-badge-cyan',
-      textContent: 'STAGE 3.0.7 · 8 ENGINES',
+      textContent: 'STAGE 3.0.8 · 8 ENGINES',
     });
 
     const header = el(doc, 'header', { className: 'ocs-header' }, [

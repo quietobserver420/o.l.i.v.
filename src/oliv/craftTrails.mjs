@@ -51,6 +51,10 @@ export const PASSIVE_TAP_MIN_CADENCE_MS = 3_000;
 export const NOSE_PLANE_CLIP_RADIUS_M = 120_000;
 export const ICON_TAIL_MIN_SEP_M = 60;
 export const AIRCRAFT_ANCHOR_CLEARANCE_M = 150;
+export const TAIL_TRIM_MAX_POLL_FIXES = 2;
+export const TAIL_TRIM_MAX_DT_SEC = 15;
+export const TAIL_TRIM_MAX_DIST_M = 1_200;
+export const TAIL_TRIM_MAX_DEFLECTION_DEG = 25;
 export const ORIGIN_ARC_ADVANCE_PROMOTE_M = 100;
 export const LIVE_HEAD_SYNC_MIN_STEP_M = 50;
 export const TURN_LOOP_MIN_POINTS = 3;
@@ -58,6 +62,9 @@ export const TURN_LOOP_MIN_POINTS = 3;
 export const SPLINE_TURN_MIN_DEFLECTION_DEG = 3;
 export const SPLINE_MIN_SUBVERTICES = 6;
 export const SPLINE_MAX_SUBVERTICES = 12;
+export const HAIRPIN_MIN_TRACK_DIFF_DEG = 25;
+export const HAIRPIN_MAX_DT_SEC = 90;
+export const HAIRPIN_SUBDIVISIONS = 14;
 export const SPARSE_CLIMB_GAP_MIN_SEC = 180;
 export const SPARSE_CLIMB_GAP_MIN_DIST_M = 18_000;
 export const SPARSE_CLIMB_GAP_SUBDIVISIONS = 14;
@@ -72,6 +79,17 @@ export const ALTITUDE_BAND_COLORS = Object.freeze([
   '#ffd84d',
   '#29e3ff',
 ]);
+export const ORIGIN_ARC_MAX_STEP_KM = 20;
+export const ORIGIN_ARC_MAX_VERTICES = 192;
+export const ORIGIN_ARC_CLIMB_DIST_KM = 150;
+export const TMA_SID_EXEMPT_RADIUS_KM = 65;
+export const TMA_SID_EXEMPT_MAX_ALT_FT = 22_000;
+export const TMA_SID_MIN_ROUTE_DIST_KM = 80;
+export const RUNWAY_RAMP_MAX_DIST_KM = 45;
+export const RUNWAY_RAMP_MAX_ALT_FT = 18_000;
+export const RUNWAY_RAMP_SUBDIVISIONS = 14;
+export const PICKUP_DOT_HIDE_PX = 18;
+export const PICKUP_DOT_HIDE_METERS = 2_500;
 export const ANCHOR_VHOOK_MAX_ANGLE_DEG = 40;
 export const WGS84_SEMI_MAJOR_M = 6_378_137.0;
 export const WGS84_SEMI_MINOR_M = 6_356_752.314245179;
@@ -79,8 +97,14 @@ export const WGS84_SEMI_MINOR_M = 6_356_752.314245179;
 export const FIXED_WING_MIN_SPEED_KT = 110;
 export const LIGHT_AIRCRAFT_MIN_SPACING_M = 120;
 export const SPIKE_TIME_DEDUP_SEC = 1.5;
-export const SPIKE_WINDOW_MAX_SEC = 25;
-export const SPIKE_REVERSAL_DEG = 100;
+export const SPIKE_WINDOW_MAX_SEC = 20;
+export const SPIKE_MIN_IMPOSSIBLE_KT = 680;
+export const SPIKE_SPEED_MULT = 2.4;
+export const SPIKE_MIN_DT_SEC = 2;
+export const SPIKE_TURN_IN_MIN_DEG = 130;
+export const SPIKE_TURN_OUT_MIN_DEG = 110;
+export const SPIKE_SNAP_BACK_MAX_DEG = 25;
+export const SPIKE_REVERSAL_DEG = 130;
 export const SPIKE_CROSS_TRACK_M = 350;
 export const WAKE_UTURN_MIN_DEG = 110;
 export const WAKE_UTURN_MIN_SEGMENTS = 2;
@@ -95,9 +119,12 @@ export const ROTORCRAFT_HOVER_DEDUPE_M = 45;
 export const ANCHOR_SPEED_THRESHOLD_KT = 0.5;
 export const ANCHOR_SWELL_SPEED_KT = 1.8;
 export const ANCHOR_ORDER_SPEED_KT = 2.2;
+export const ANCHOR_HARD_SPEED_GUARD_KT = 2.2;
 export const ANCHOR_LOW_SPEED_KT = 2.5;
 export const ANCHOR_JITTER_RADIUS_M = 80;
 export const ANCHOR_SWING_RADIUS_M = 2_000;
+export const ANCHOR_BOUNDING_RADIUS_M = 1_800;
+export const ANCHOR_MIN_SPAN_SEC = 600;
 export const ANCHOR_MIN_DISPLACEMENT_M = 5_000;
 export const ANCHOR_TRANSIT_MIN_FIXES = 4;
 export const ANCHOR_TRANSIT_MIN_SPEED_KT = 4.0;
@@ -369,12 +396,38 @@ function evalCentripetalCatmullRom2D(
   };
 }
 
+function resolveVertexBaroAltM(pt) {
+  if (!pt || typeof pt !== 'object') return 0;
+  const directBaro = finiteNum(pt.baroAltM ?? pt.baroAltitudeM);
+  if (directBaro !== null) return Math.max(0, directBaro);
+  const directBaroFt = finiteNum(pt.baroAltFt ?? pt.altFt);
+  if (directBaroFt !== null) return Math.max(0, directBaroFt * 0.3048);
+  const fallback = finiteNum(pt.altMeters ?? pt.alt);
+  return fallback !== null ? Math.max(0, fallback) : 0;
+}
+
+function resolveVertexRenderAltM(pt) {
+  if (!pt || typeof pt !== 'object') return 0;
+  const directRender = finiteNum(pt.renderAltM ?? pt.renderAltitudeM);
+  if (directRender !== null) return Math.max(0, directRender);
+  const fallback = finiteNum(pt.altMeters ?? pt.alt);
+  if (fallback !== null) return Math.max(0, fallback);
+  return resolveVertexBaroAltM(pt);
+}
+
+function resolveVertexTrackDeg(pt) {
+  if (!pt || typeof pt !== 'object') return null;
+  const raw = finiteNum(pt.trackDeg ?? pt.heading ?? pt.track ?? pt.true_track);
+  if (raw === null) return null;
+  return ((raw % 360) + 360) % 360;
+}
+
 /**
- * Stage 3.0.7 — Smooth Sparse-Gap Climb Subdivision (`VOZ9393` Mid-Air Elbow Fix):
- * Whenever consecutive airborne fixes span a sparse climb/turn gap
+ * Stage 3.0.7 / 3.0.8 — Smooth Sparse-Gap Climb Subdivision (`VOZ9393` Mid-Air
+ * Elbow Fix): Whenever consecutive airborne fixes span a sparse climb/turn gap
  * (`dt > 180 s` and `dist > 18 km`), subdivide into `14` smooth 3D Hermite/PCHIP
- * intervals matching entry/exit track bearings so steep climb-outs have no
- * mid-air stick kink.
+ * intervals matching entry/exit track bearings while preserving decoupled
+ * `baroAltM` and `renderAltM`.
  */
 export function subdivideSparseClimbGaps(
   points = [],
@@ -397,8 +450,10 @@ export function subdivideSparseClimbGaps(
   const uLons = unwrapLongitudes(valid);
   const cumDist = new Array(valid.length);
   const alts = new Array(valid.length);
+  const baroAlts = new Array(valid.length);
   cumDist[0] = 0;
-  alts[0] = Math.max(0, finiteNum(valid[0].altMeters ?? valid[0].alt) ?? 0);
+  alts[0] = resolveVertexRenderAltM(valid[0]);
+  baroAlts[0] = resolveVertexBaroAltM(valid[0]);
   for (let i = 1; i < valid.length; i += 1) {
     const d = haversineMeters(
       valid[i - 1].lat,
@@ -407,9 +462,11 @@ export function subdivideSparseClimbGaps(
       valid[i].lon,
     );
     cumDist[i] = cumDist[i - 1] + Math.max(1, d);
-    alts[i] = Math.max(0, finiteNum(valid[i].altMeters ?? valid[i].alt) ?? 0);
+    alts[i] = resolveVertexRenderAltM(valid[i]);
+    baroAlts[i] = resolveVertexBaroAltM(valid[i]);
   }
   const altSlopes = computePchipSlopes(cumDist, alts);
+  const baroSlopes = computePchipSlopes(cumDist, baroAlts);
 
   const steps = Math.max(4, Math.round(subdivisions));
   const out = [valid[0]];
@@ -441,23 +498,25 @@ export function subdivideSparseClimbGaps(
         ((Math.atan2(bx - ax, by - ay) * 180) / Math.PI + 360) % 360;
 
       let entryBearing = chordBearing;
+      const aTrack = resolveVertexTrackDeg(a);
       if (
         i > 0 &&
         haversineMeters(valid[i - 1].lat, valid[i - 1].lon, a.lat, a.lon) >= 50
       ) {
         entryBearing = initialBearingDeg(valid[i - 1], a);
-      } else if (finiteNum(a.heading) !== null) {
-        entryBearing = ((finiteNum(a.heading) % 360) + 360) % 360;
+      } else if (aTrack !== null) {
+        entryBearing = aTrack;
       }
 
       let exitBearing = chordBearing;
+      const bTrack = resolveVertexTrackDeg(b);
       if (
         i + 2 < valid.length &&
         haversineMeters(b.lat, b.lon, valid[i + 2].lat, valid[i + 2].lon) >= 50
       ) {
         exitBearing = initialBearingDeg(b, valid[i + 2]);
-      } else if (finiteNum(b.heading) !== null) {
-        exitBearing = ((finiteNum(b.heading) % 360) + 360) % 360;
+      } else if (bTrack !== null) {
+        exitBearing = bTrack;
       }
 
       const d0Deg = Math.max(
@@ -509,11 +568,24 @@ export function subdivideSparseClimbGaps(
           altSlopes[i + 1],
           u,
         );
+        const baroM = evaluatePchipInterval(
+          cumDist[i],
+          cumDist[i + 1],
+          baroAlts[i],
+          baroAlts[i + 1],
+          baroSlopes[i],
+          baroSlopes[i + 1],
+          u,
+        );
+        const rAlt = Math.max(0, Math.round(altM * 10) / 10);
+        const bAlt = Math.max(0, Math.round(baroM * 10) / 10);
         out.push({
           t: Math.round(((a.t || 0) + dt * u) * 10) / 10,
           lat: Math.round(lat * 1e6) / 1e6,
           lon: Math.round(lon * 1e6) / 1e6,
-          altMeters: Math.max(0, Math.round(altM * 10) / 10),
+          altMeters: rAlt,
+          renderAltM: rAlt,
+          baroAltM: bAlt,
           ...(a.altDatum === 'ellipsoidal' && b.altDatum === 'ellipsoidal'
             ? { altDatum: 'ellipsoidal' }
             : {}),
@@ -529,8 +601,10 @@ export function subdivideSparseClimbGaps(
 }
 
 /**
- * Stage 3.0.7 — Anti-Cusp 8-Vertex Hermite Live Tail (`P_anchor -> P_mesh`):
- * Computes an 8-vertex cubic Hermite curve in local East-North-Up meters with:
+ * Stage 3.0.7 / 3.0.8 — Anti-Cusp 8-Vertex Hermite Live Tail (`P_anchor -> P_mesh`):
+ * Computes an 8-vertex cubic Hermite curve in local East-North-Up meters with
+ * decoupled `renderAltM` (3D welded world height) and `baroAltM` (barometric
+ * band altitude):
  *  - Entry tangent from static spline end bearing at `P_anchor` (clamped `<= 65°`
  *    relative to chord),
  *  - Exit tangent from live ground-track course `trackDeg` (clamped `<= 65°`
@@ -608,8 +682,28 @@ export function computeAntiCuspHermiteTailVertices(
   const t1x = Math.sin(b1Rad) * mag1;
   const t1y = Math.cos(b1Rad) * mag1;
 
-  const altA = Math.max(0, finiteNum(anchorPt.altMeters ?? anchorPt.alt) ?? 0);
-  const altB = Math.max(0, finiteNum(meshPt.altMeters ?? meshPt.alt) ?? altA);
+  const altA = resolveVertexRenderAltM(anchorPt);
+  const altB =
+    finiteNum(
+      meshPt.renderAltM ??
+        meshPt.renderAltitudeM ??
+        meshPt.altMeters ??
+        meshPt.alt,
+    ) !== null
+      ? resolveVertexRenderAltM(meshPt)
+      : altA;
+  const baroA = resolveVertexBaroAltM(anchorPt);
+  const baroB =
+    finiteNum(
+      meshPt.baroAltM ??
+        meshPt.baroAltitudeM ??
+        meshPt.baroAltFt ??
+        meshPt.altFt ??
+        meshPt.altMeters ??
+        meshPt.alt,
+    ) !== null
+      ? resolveVertexBaroAltM(meshPt)
+      : baroA;
   const tA = finiteNum(anchorPt.t) ?? 0;
   const tB = finiteNum(meshPt.t) ?? tA;
 
@@ -621,6 +715,8 @@ export function computeAntiCuspHermiteTailVertices(
         lat: anchorPt.lat,
         lon: wrapLongitude180(anchorPt.lon),
         altMeters: altA,
+        renderAltM: altA,
+        baroAltM: baroA,
         source: 'live_hermite_tail',
       };
       continue;
@@ -631,6 +727,8 @@ export function computeAntiCuspHermiteTailVertices(
         lat: meshPt.lat,
         lon: wrapLongitude180(meshPt.lon),
         altMeters: altB,
+        renderAltM: altB,
+        baroAltM: baroB,
         source: 'live_hermite_tail',
       };
       continue;
@@ -649,12 +747,22 @@ export function computeAntiCuspHermiteTailVertices(
       Math.min(89.999, lat0 + ey / METERS_PER_DEG_LAT),
     );
     const lon = wrapLongitude180(uLon0 + ex / mPerDegLon);
-    const altM = altA + (altB - altA) * (3 * u2 - 2 * u3);
+    const smoothU = 3 * u2 - 2 * u3;
+    const altM = Math.max(
+      0,
+      Math.round((altA + (altB - altA) * smoothU) * 10) / 10,
+    );
+    const baroM = Math.max(
+      0,
+      Math.round((baroA + (baroB - baroA) * smoothU) * 10) / 10,
+    );
     out[k] = {
       t: Math.round((tA + (tB - tA) * u) * 10) / 10,
       lat: Math.round(lat * 1e6) / 1e6,
       lon: Math.round(lon * 1e6) / 1e6,
-      altMeters: Math.max(0, Math.round(altM * 10) / 10),
+      altMeters: altM,
+      renderAltM: altM,
+      baroAltM: baroM,
       source: 'live_hermite_tail',
     };
   }
@@ -695,10 +803,13 @@ export function computeMaxSegmentDeflectionDeg(points = []) {
 }
 
 /**
- * Stage 3.0.7 — Antimeridian-Safe Local-Meter ENU Centripetal Catmull-Rom
- * (`alpha = 0.5`) + Monotone PCHIP Altitude + Sparse-Gap Climb Subdivision
- * + `>= 150 m` Anti-Loop Anchor Clearance (`QLK1950`, `MAS139`, `QFA94`, `UJI`,
- * `VOZ9393` fix). Runs strictly at poll/selection time (NEVER inside `preRender`).
+ * Stage 3.0.7 / 3.0.8 — Antimeridian-Safe Local-Meter ENU Centripetal
+ * Catmull-Rom (`alpha = 0.5`) + Heading-Tangent Guided 14-Step Hairpin Curves
+ * (`OXK` `144 kt` fix) + Monotone PCHIP Decoupled `renderAltM`/`baroAltM` +
+ * Circuit-Loop-Safe Tail-Anchor Clearance Trimming (`OXJ` fix, strictly capped
+ * to the final 1–2 poll fixes immediately preceding `P_mesh` with `dt <= 15s`,
+ * `distFromMesh < 1,200 m`, and local deflection `< 25°`). Runs strictly at
+ * poll/selection time (NEVER inside `preRender`).
  */
 export function buildAerodynamicAircraftSpline(
   points = [],
@@ -726,25 +837,46 @@ export function buildAerodynamicAircraftSpline(
       meshPoint: meshPoint || rawValid[rawValid.length - 1] || null,
       liveTailPoints: [],
       subdividedTurnCount: 0,
+      hairpinGuidedCount: 0,
       sparseClimbGapCount: 0,
       trimmedAnchorClearanceCount: 0,
       maxConsecutiveDeflectionDeg: 0,
     };
   }
 
+  // Tag raw poll indices so tail-anchor clearance trimming NEVER touches historical circuit loops
+  const taggedRaw = rawValid.map((pt, idx) => ({ ...pt, _rawPollIdx: idx }));
+  const rawCount = taggedRaw.length;
+  const tailEligiblePollStart = Math.max(
+    0,
+    rawCount - TAIL_TRIM_MAX_POLL_FIXES,
+  );
+
   // Step 1: Smooth sparse climb/turn gaps (`dt > 180s` and `dist > 18 km`) into 14 Hermite/PCHIP intervals
   const gapRes = subdivideSparseGaps
-    ? subdivideSparseClimbGaps(rawValid)
-    : { points: rawValid, sparseGapCount: 0 };
+    ? subdivideSparseClimbGaps(taggedRaw)
+    : { points: taggedRaw, sparseGapCount: 0 };
   const basePts = gapRes.points;
   const n = basePts.length;
 
-  // Step 2: Unwrap longitudes across ±180° and compute per-vertex PCHIP altitude slopes
+  // Propagate `_rawPollIdx` onto any sparse-gap interior vertices
+  let lastRawIdx = 0;
+  for (let i = 0; i < n; i += 1) {
+    if (Number.isInteger(basePts[i]._rawPollIdx)) {
+      lastRawIdx = basePts[i]._rawPollIdx;
+    } else {
+      basePts[i]._rawPollIdx = lastRawIdx;
+    }
+  }
+
+  // Step 2: Unwrap longitudes across ±180° and compute per-vertex PCHIP renderAltM & baroAltM slopes
   const uLons = unwrapLongitudes(basePts);
   const cumDist = new Array(n);
   const alts = new Array(n);
+  const baroAlts = new Array(n);
   cumDist[0] = 0;
-  alts[0] = Math.max(0, finiteNum(basePts[0].altMeters ?? basePts[0].alt) ?? 0);
+  alts[0] = resolveVertexRenderAltM(basePts[0]);
+  baroAlts[0] = resolveVertexBaroAltM(basePts[0]);
   const segBearings = new Array(n - 1);
   const segDists = new Array(n - 1);
   for (let i = 1; i < n; i += 1) {
@@ -758,12 +890,11 @@ export function buildAerodynamicAircraftSpline(
     segBearings[i - 1] =
       d >= 1 ? initialBearingDeg(basePts[i - 1], basePts[i]) : NaN;
     cumDist[i] = cumDist[i - 1] + Math.max(1, d);
-    alts[i] = Math.max(
-      0,
-      finiteNum(basePts[i].altMeters ?? basePts[i].alt) ?? 0,
-    );
+    alts[i] = resolveVertexRenderAltM(basePts[i]);
+    baroAlts[i] = resolveVertexBaroAltM(basePts[i]);
   }
   const altSlopes = computePchipSlopes(cumDist, alts);
+  const baroSlopes = computePchipSlopes(cumDist, baroAlts);
 
   // Compute interior corner bearing deflections
   const cornerDefl = new Array(n).fill(0);
@@ -775,13 +906,26 @@ export function buildAerodynamicAircraftSpline(
     }
   }
 
-  // Step 3: Local-meter ENU Centripetal Catmull-Rom (`alpha = 0.5`) on turning segments (`>= 3°`)
-  const splined = [basePts[0]];
+  // Step 3: Heading-Tangent Guided 14-Step Hairpin Curves (when consecutive fixes carry
+  // transponder `trackDeg` differing >= 25° across dt <= 90s) + Centripetal Catmull-Rom (`alpha = 0.5`)
+  const splined = [
+    {
+      ...basePts[0],
+      altMeters: alts[0],
+      renderAltM: alts[0],
+      baroAltM: baroAlts[0],
+    },
+  ];
   let subdividedTurnCount = 0;
+  let hairpinGuidedCount = 0;
 
   for (let i = 0; i < n - 1; i += 1) {
     const p1 = basePts[i];
     const p2 = basePts[i + 1];
+    const dtSeg = (finiteNum(p2.t) ?? 0) - (finiteNum(p1.t) ?? 0);
+    const h1 = resolveVertexTrackDeg(p1);
+    const h2 = resolveVertexTrackDeg(p2);
+    const trackDiffDeg = h1 !== null && h2 !== null ? angleDiffDeg(h1, h2) : 0;
     const segTurnDeg = Math.max(
       i > 0 ? cornerDefl[i] : 0,
       i + 1 < n - 1 ? cornerDefl[i + 1] : 0,
@@ -789,9 +933,118 @@ export function buildAerodynamicAircraftSpline(
     const alreadySmoothGap =
       p1._fromSparseGap === true &&
       p2._fromSparseGap === true &&
-      segTurnDeg < 6;
+      segTurnDeg < 6 &&
+      trackDiffDeg < HAIRPIN_MIN_TRACK_DIFF_DEG;
+
+    const wantsHairpinHermite =
+      h1 !== null &&
+      h2 !== null &&
+      trackDiffDeg >= HAIRPIN_MIN_TRACK_DIFF_DEG &&
+      dtSeg >= 0 &&
+      dtSeg <= HAIRPIN_MAX_DT_SEC &&
+      segDists[i] >= 5 &&
+      !alreadySmoothGap;
+
+    let emittedHairpin = false;
+    if (wantsHairpinHermite) {
+      const lat0 = (p1.lat + p2.lat) * 0.5;
+      const uLon0 = (uLons[i] + uLons[i + 1]) * 0.5;
+      const cosLat0 = Math.max(1e-4, Math.cos((lat0 * Math.PI) / 180));
+      const mPerDegLon = METERS_PER_DEG_LAT * cosLat0;
+      const x1 = (uLons[i] - uLon0) * mPerDegLon;
+      const y1 = (p1.lat - lat0) * METERS_PER_DEG_LAT;
+      const x2 = (uLons[i + 1] - uLon0) * mPerDegLon;
+      const y2 = (p2.lat - lat0) * METERS_PER_DEG_LAT;
+      const chordDist = Math.hypot(x2 - x1, y2 - y1);
+      const chordBrg =
+        chordDist > 1e-3
+          ? ((Math.atan2(x2 - x1, y2 - y1) * 180) / Math.PI + 360) % 360
+          : h1;
+      const d1Rad = (signedAngleDeltaDeg(chordBrg, h1) * Math.PI) / 180;
+      const d2Rad = (signedAngleDeltaDeg(chordBrg, h2) * Math.PI) / 180;
+      // Sanity check that transponder headings are forward-consistent with chord displacement
+      if (chordDist >= 5 && Math.cos(d1Rad) + Math.cos(d2Rad) >= -0.25) {
+        emittedHairpin = true;
+        hairpinGuidedCount += 1;
+        subdividedTurnCount += 1;
+        // Exact circular-arc cubic Hermite tangent magnitude: m = C / cos²(θ / 4)
+        // Guarantees circular turning arcs even for 180° hairpin reversals (m = 2C = 4R).
+        const sweepRad = Math.min(Math.PI, (trackDiffDeg * Math.PI) / 180);
+        const cosQuarter = Math.max(0.7, Math.cos(sweepRad * 0.25));
+        const hermiteMag = Math.min(
+          2.05 * chordDist,
+          chordDist / (cosQuarter * cosQuarter),
+        );
+        const h1Rad = (h1 * Math.PI) / 180;
+        const h2Rad = (h2 * Math.PI) / 180;
+        const t0x = Math.sin(h1Rad) * hermiteMag;
+        const t0y = Math.cos(h1Rad) * hermiteMag;
+        const t1x = Math.sin(h2Rad) * hermiteMag;
+        const t1y = Math.cos(h2Rad) * hermiteMag;
+
+        // 14-step Hermite arc (scales smoothly up to 30 steps for >84° single-gap reversals so deflection stays <= 8°)
+        const steps = Math.max(
+          HAIRPIN_SUBDIVISIONS,
+          Math.min(30, Math.ceil(trackDiffDeg / 6)),
+        );
+        const t1 = finiteNum(p1.t) ?? 0;
+        const t2 = finiteNum(p2.t) ?? t1;
+        const pollTag = p1._rawPollIdx ?? i;
+
+        for (let k = 1; k < steps; k += 1) {
+          const u = k / steps;
+          const u2 = u * u;
+          const u3 = u2 * u;
+          const h00 = 2 * u3 - 3 * u2 + 1;
+          const h10 = u3 - 2 * u2 + u;
+          const h01 = -2 * u3 + 3 * u2;
+          const h11 = u3 - u2;
+          const ex = h00 * x1 + h10 * t0x + h01 * x2 + h11 * t1x;
+          const ey = h00 * y1 + h10 * t0y + h01 * y2 + h11 * t1y;
+          const lat = Math.max(
+            -89.999,
+            Math.min(89.999, lat0 + ey / METERS_PER_DEG_LAT),
+          );
+          const lon = wrapLongitude180(uLon0 + ex / mPerDegLon);
+          const altM = evaluatePchipInterval(
+            cumDist[i],
+            cumDist[i + 1],
+            alts[i],
+            alts[i + 1],
+            altSlopes[i],
+            altSlopes[i + 1],
+            u,
+          );
+          const baroM = evaluatePchipInterval(
+            cumDist[i],
+            cumDist[i + 1],
+            baroAlts[i],
+            baroAlts[i + 1],
+            baroSlopes[i],
+            baroSlopes[i + 1],
+            u,
+          );
+          const rAlt = Math.max(0, Math.round(altM * 10) / 10);
+          const bAlt = Math.max(0, Math.round(baroM * 10) / 10);
+          splined.push({
+            t: Math.round((t1 + (t2 - t1) * u) * 10) / 10,
+            lat: Math.round(lat * 1e6) / 1e6,
+            lon: Math.round(lon * 1e6) / 1e6,
+            altMeters: rAlt,
+            renderAltM: rAlt,
+            baroAltM: bAlt,
+            ...(p1.altDatum === 'ellipsoidal' && p2.altDatum === 'ellipsoidal'
+              ? { altDatum: 'ellipsoidal' }
+              : {}),
+            source: 'hairpin_hermite_spline',
+            _rawPollIdx: pollTag,
+          });
+        }
+      }
+    }
 
     if (
+      !emittedHairpin &&
       segTurnDeg >= turnMinDeflectionDeg &&
       segDists[i] >= 5 &&
       !alreadySmoothGap
@@ -801,9 +1054,6 @@ export function buildAerodynamicAircraftSpline(
         minSubvertices,
         Math.min(maxSubvertices, Math.ceil(segTurnDeg / 4)),
       );
-      // Tight banking orbits (> 48 deg corner) can peak ~1.5x average curvature near
-      // knots under centripetal parameterization; allow extra refinement up to 18
-      // sub-vertices on sharp corners so consecutive sub-segments stay <= 8 deg.
       const subCount =
         segTurnDeg > 48
           ? Math.max(baseSubCount, Math.min(18, Math.ceil(segTurnDeg / 3.2)))
@@ -818,9 +1068,6 @@ export function buildAerodynamicAircraftSpline(
       const x2 = (uLons[i + 1] - uLon0) * mPerDegLon;
       const y2 = (p2.lat - lat0) * METERS_PER_DEG_LAT;
 
-      // Phantom reflection at track endpoints; when meshPoint is provided and
-      // >= 150 m ahead of the final static point, use it as the P3 lookahead
-      // so the static spline banks tangentially into the Hermite live tail.
       const x0 = i > 0 ? (uLons[i - 1] - uLon0) * mPerDegLon : 2 * x1 - x2;
       const y0 =
         i > 0 ? (basePts[i - 1].lat - lat0) * METERS_PER_DEG_LAT : 2 * y1 - y2;
@@ -846,6 +1093,7 @@ export function buildAerodynamicAircraftSpline(
 
       const t1 = finiteNum(p1.t) ?? 0;
       const t2 = finiteNum(p2.t) ?? t1;
+      const pollTag = p1._rawPollIdx ?? i;
 
       for (let k = 1; k <= subCount; k += 1) {
         const u = k / (subCount + 1);
@@ -874,39 +1122,60 @@ export function buildAerodynamicAircraftSpline(
           altSlopes[i + 1],
           u,
         );
+        const baroM = evaluatePchipInterval(
+          cumDist[i],
+          cumDist[i + 1],
+          baroAlts[i],
+          baroAlts[i + 1],
+          baroSlopes[i],
+          baroSlopes[i + 1],
+          u,
+        );
+        const rAlt = Math.max(0, Math.round(altM * 10) / 10);
+        const bAlt = Math.max(0, Math.round(baroM * 10) / 10);
         splined.push({
           t: Math.round((t1 + (t2 - t1) * u) * 10) / 10,
           lat: Math.round(lat * 1e6) / 1e6,
           lon: Math.round(lon * 1e6) / 1e6,
-          altMeters: Math.max(0, Math.round(altM * 10) / 10),
+          altMeters: rAlt,
+          renderAltM: rAlt,
+          baroAltM: bAlt,
           ...(p1.altDatum === 'ellipsoidal' && p2.altDatum === 'ellipsoidal'
             ? { altDatum: 'ellipsoidal' }
             : {}),
           source: 'aerodynamic_spline',
+          _rawPollIdx: pollTag,
         });
       }
     }
-    splined.push(p2);
+    splined.push({
+      ...p2,
+      altMeters: alts[i + 1],
+      renderAltM: alts[i + 1],
+      baroAltM: baroAlts[i + 1],
+    });
   }
 
-  // Strip internal `_fromSparseGap` markers cleanly
-  const cleanSplined = splined.map((pt) => {
-    if (!pt._fromSparseGap) return pt;
-    const copy = { ...pt };
-    delete copy._fromSparseGap;
-    return copy;
-  });
-
-  // Step 4: Enforce >= 150 m anti-loop anchor clearance between final static
-  // spline vertex P_anchor and live rendered 3D mesh P_mesh
-  const effMesh =
+  // Step 4: Stage 3.0.8 Circuit-Loop-Safe Tail-Anchor Clearance Trimming (`OXJ` fix):
+  // NEVER filter historical breadcrumbs by `dot(P_i - P_icon, u_heading) > 0`!
+  // Apply tail-anchor clearance trimming ONLY to the final 1–2 poll fixes immediately
+  // preceding `P_mesh` (`_rawPollIdx >= N - 2` where `dt <= 15s`, `distFromMesh < 1,200 m`,
+  // and local segment deflection `< 25°`).
+  const effMeshRaw =
     meshPoint &&
     Number.isFinite(meshPoint.lat) &&
     Number.isFinite(meshPoint.lon)
       ? meshPoint
-      : cleanSplined[cleanSplined.length - 1];
+      : splined[splined.length - 1];
+  const effMesh = {
+    ...effMeshRaw,
+    altMeters: resolveVertexRenderAltM(effMeshRaw),
+    renderAltM: resolveVertexRenderAltM(effMeshRaw),
+    baroAltM: resolveVertexBaroAltM(effMeshRaw),
+  };
 
   const effTrack = finiteNum(liveTrackDeg ?? effMesh?.heading);
+  const effMeshT = finiteNum(effMesh.t ?? splined[splined.length - 1]?.t);
   const cosMesh = Math.cos((effMesh.lat * Math.PI) / 180);
   const mPerDegLonMesh = METERS_PER_DEG_LAT * Math.max(1e-4, cosMesh);
   const hasHdg = effTrack !== null;
@@ -914,18 +1183,49 @@ export function buildAerodynamicAircraftSpline(
   const uEast = hasHdg ? Math.sin(hdgRad) : 0;
   const uNorth = hasHdg ? Math.cos(hdgRad) : 0;
 
-  let staticEnd = cleanSplined.length;
+  let staticEnd = splined.length;
   let trimmedAnchorClearanceCount = 0;
   while (staticEnd > 1) {
-    const cand = cleanSplined[staticEnd - 1];
+    const cand = splined[staticEnd - 1];
+    const pollIdx = Number.isInteger(cand._rawPollIdx) ? cand._rawPollIdx : 0;
+    if (pollIdx < tailEligiblePollStart) break;
+
+    const candT = finiteNum(cand.t);
+    const dtFromMesh =
+      effMeshT !== null && candT !== null ? effMeshT - candT : 0;
+    if (dtFromMesh > TAIL_TRIM_MAX_DT_SEC) break;
+
     const distM = haversineMeters(cand.lat, cand.lon, effMesh.lat, effMesh.lon);
+    if (distM >= TAIL_TRIM_MAX_DIST_M) break;
+
+    let localDeflDeg = 0;
+    if (staticEnd >= 2 && hasHdg) {
+      const prevCand = splined[staticEnd - 2];
+      const segD = haversineMeters(
+        prevCand.lat,
+        prevCand.lon,
+        cand.lat,
+        cand.lon,
+      );
+      if (segD >= 5) {
+        localDeflDeg = angleDiffDeg(
+          initialBearingDeg(prevCand, cand),
+          effTrack,
+        );
+      }
+    }
+
     const eastM = shortestDeltaLon(effMesh.lon, cand.lon) * mPerDegLonMesh;
     const northM = (cand.lat - effMesh.lat) * METERS_PER_DEG_LAT;
     const aheadOfNose =
       hasHdg &&
-      distM <= NOSE_PLANE_CLIP_RADIUS_M &&
+      localDeflDeg < TAIL_TRIM_MAX_DEFLECTION_DEG &&
       eastM * uEast + northM * uNorth > 0;
-    if (distM < anchorClearanceM || aheadOfNose) {
+    const nearAnchor =
+      distM < anchorClearanceM &&
+      (!hasHdg || localDeflDeg < TAIL_TRIM_MAX_DEFLECTION_DEG || distM < 40);
+
+    if (nearAnchor || aheadOfNose) {
       staticEnd -= 1;
       trimmedAnchorClearanceCount += 1;
     } else {
@@ -933,6 +1233,15 @@ export function buildAerodynamicAircraftSpline(
     }
   }
 
+  // Strip internal `_fromSparseGap` and `_rawPollIdx` markers cleanly
+  const stripInternal = (pt) => {
+    if (!pt._fromSparseGap && pt._rawPollIdx === undefined) return pt;
+    const copy = { ...pt };
+    delete copy._fromSparseGap;
+    delete copy._rawPollIdx;
+    return copy;
+  };
+  const cleanSplined = splined.map(stripInternal);
   const staticPoints = cleanSplined.slice(0, staticEnd);
   const anchorPoint = staticPoints[staticPoints.length - 1] || cleanSplined[0];
   let anchorBearingDeg = null;
@@ -951,7 +1260,7 @@ export function buildAerodynamicAircraftSpline(
   }
   if (anchorBearingDeg === null) {
     anchorBearingDeg =
-      finiteNum(anchorPoint?.heading) ??
+      resolveVertexTrackDeg(anchorPoint) ??
       (haversineMeters(
         anchorPoint.lat,
         anchorPoint.lon,
@@ -988,6 +1297,7 @@ export function buildAerodynamicAircraftSpline(
     meshPoint: effMesh,
     liveTailPoints,
     subdividedTurnCount,
+    hairpinGuidedCount,
     sparseClimbGapCount: gapRes.sparseGapCount,
     trimmedAnchorClearanceCount,
     maxConsecutiveDeflectionDeg:
@@ -1011,14 +1321,16 @@ export function altitudeBandIndexForMeters(altMeters) {
 }
 
 /**
- * Stage 3.0.7 — Exact Altitude-Threshold Plane Splitting (`500m` / `1,500m` / `3,000m`)
- * for 3D Color Ramps (`VOZ9393` & `MAS139` fix):
- *  - Scans every consecutive vertex pair `(V_a, V_b)` and linearly inserts exact
- *    boundary vertices wherever `altMeters` crosses `500 m`, `1,500 m`, or `3,000 m`,
- *    sorted in traversal order (`t = (thresholdM - altA) / (altB - altA)`).
+ * Stage 3.0.7 / 3.0.8 — Barometric-Exact Altitude-Threshold Plane Splitting
+ * (`500 m` / `1,500 m` / `3,000 m`) for 3D Color Ramps (`VOZ9393`, `MAS139`,
+ * & `8PO` mountain-descent fix):
+ *  - Decouples `baroAltM` (`baroAltFt * 0.3048`) from `renderAltM` (3D
+ *    mesh-welded ellipsoid height) on every vertex.
+ *  - Evaluates and splits all 4 altitude color bands **exclusively by `baroAltM`**
+ *    at `500 m` (`#ff5e57`), `1,500 m` (`#ffaa33`), and `3,000 m` (`#ffd84d`
+ *    below, `#29e3ff` above), interpolating BOTH `baroAltM` and `renderAltM`
+ *    together at every crossed `baroAltM` threshold (`t = (th - baroA) / (baroB - baroA)`).
  *  - Antimeridian-safe longitude interpolation across `±180°`.
- *  - Classifies each contiguous sub-polyline strictly by its midpoint altitude
- *    so shared boundary vertices guarantee zero color bleed or band misses.
  */
 export function splitTrackByAltitudeBands(
   points = [],
@@ -1036,60 +1348,91 @@ export function splitTrackByAltitudeBands(
   for (let i = 0; i < (Array.isArray(points) ? points.length : 0); i += 1) {
     const p = points[i];
     if (!p || !Number.isFinite(p.lat) || !Number.isFinite(p.lon)) continue;
-    const rawAlt = Math.max(0, finiteNum(p.altMeters ?? p.alt) ?? 0);
+    const explicitBaroM =
+      finiteNum(p.baroAltM) ??
+      (finiteNum(p.baroAltFt) !== null
+        ? finiteNum(p.baroAltFt) * 0.3048
+        : finiteNum(p.altFt) !== null
+          ? finiteNum(p.altFt) * 0.3048
+          : null);
+    const rawAlt = Math.max(
+      0,
+      finiteNum(p.renderAltM ?? p.altMeters ?? p.alt) ?? explicitBaroM ?? 0,
+    );
     const alreadyEllipsoidal =
+      p.renderAltM !== undefined ||
       p.altDatum === 'ellipsoidal' ||
       p.source === 'rendered_icon_lock' ||
-      p.source === 'live_hermite_tail';
-    const scaledAlt =
+      p.source === 'live_hermite_tail' ||
+      p.source === 'runway_climb_ramp';
+    const renderAltM =
       p.onGround === true || alreadyEllipsoidal
         ? rawAlt
         : Math.max(0, rawAlt * scale + offset);
+    const baroAltM =
+      p.onGround === true
+        ? 0
+        : explicitBaroM !== null
+          ? Math.max(0, explicitBaroM)
+          : Math.max(
+              0,
+              finiteNum(p.altMeters ?? p.alt) !== null
+                ? alreadyEllipsoidal
+                  ? finiteNum(p.altMeters ?? p.alt)
+                  : renderAltM
+                : renderAltM,
+            );
     pts.push({
       t: finiteNum(p.t) ?? 0,
       lat: p.lat,
       lon: wrapLongitude180(p.lon),
-      altMeters: scaledAlt,
-      alt: scaledAlt,
-      rawAlt,
+      altMeters: renderAltM,
+      alt: renderAltM,
+      renderAltM,
+      baroAltM,
+      rawAlt: baroAltM,
     });
   }
   if (pts.length < 2) {
     return { points: pts, bands: [], insertedBoundaryCount: 0 };
   }
 
-  // Insert exact boundary vertices at every strictly crossed threshold in traversal order
+  // Insert exact boundary vertices at every strictly crossed `baroAltM` threshold in traversal order
   const splitPts = [pts[0]];
   let insertedBoundaryCount = 0;
   for (let i = 1; i < pts.length; i += 1) {
     const a = pts[i - 1];
     const b = pts[i];
-    const altA = a.altMeters;
-    const altB = b.altMeters;
-    const dAlt = altB - altA;
-    if (Math.abs(dAlt) > 1e-6) {
+    const baroA = a.baroAltM;
+    const baroB = b.baroAltM;
+    const dBaro = baroB - baroA;
+    if (Math.abs(dBaro) > 1e-6) {
       const crossed = [];
-      if (dAlt > 0) {
+      if (dBaro > 0) {
         for (let k = 0; k < thresholds.length; k += 1) {
           const th = thresholds[k];
-          if (altA < th && th < altB) crossed.push(th);
+          if (baroA < th && th < baroB) crossed.push(th);
         }
       } else {
         for (let k = thresholds.length - 1; k >= 0; k -= 1) {
           const th = thresholds[k];
-          if (altB < th && th < altA) crossed.push(th);
+          if (baroB < th && th < baroA) crossed.push(th);
         }
       }
       const dLon = shortestDeltaLon(a.lon, b.lon);
       for (let c = 0; c < crossed.length; c += 1) {
         const th = crossed[c];
-        const frac = Math.max(0, Math.min(1, (th - altA) / dAlt));
+        const frac = Math.max(0, Math.min(1, (th - baroA) / dBaro));
+        const interpRenderM =
+          a.renderAltM + (b.renderAltM - a.renderAltM) * frac;
         const bnd = {
           t: Math.round((a.t + (b.t - a.t) * frac) * 10) / 10,
           lat: a.lat + (b.lat - a.lat) * frac,
           lon: wrapLongitude180(a.lon + dLon * frac),
-          altMeters: th,
-          alt: th,
+          altMeters: interpRenderM,
+          alt: interpRenderM,
+          renderAltM: interpRenderM,
+          baroAltM: th,
           rawAlt: th,
           isBandBoundary: true,
         };
@@ -1100,15 +1443,15 @@ export function splitTrackByAltitudeBands(
     splitPts.push(b);
   }
 
-  // Group sub-segments by midpoint altitude band, sharing exact boundary vertices
+  // Group sub-segments by midpoint `baroAltM` band, sharing exact boundary vertices
   const bands = [];
   let curBand = -1;
   let curPts = [];
   for (let i = 1; i < splitPts.length; i += 1) {
     const prev = splitPts[i - 1];
     const next = splitPts[i];
-    const midAlt = (prev.altMeters + next.altMeters) * 0.5;
-    const segBand = altitudeBandIndexForMeters(midAlt);
+    const midBaro = (prev.baroAltM + next.baroAltM) * 0.5;
+    const segBand = altitudeBandIndexForMeters(midBaro);
     if (curBand === -1) {
       curBand = segBand;
       curPts = [prev, next];
@@ -1140,8 +1483,31 @@ export function splitTrackByAltitudeBands(
 }
 
 /**
+ * Convert WGS84 geodetic coordinates `(latDeg, lonDeg, heightM)` into ECEF `{ x, y, z }`
+ * meters using pure math (no Cesium import outside the render bridge).
+ */
+export function geodeticToWgs84Ecef(latDeg, lonDeg, heightM = 0) {
+  const lat = (latDeg * Math.PI) / 180;
+  const lon = (lonDeg * Math.PI) / 180;
+  const sinLat = Math.sin(lat);
+  const cosLat = Math.cos(lat);
+  const sinLon = Math.sin(lon);
+  const cosLon = Math.cos(lon);
+  const a = WGS84_SEMI_MAJOR_M;
+  const b = WGS84_SEMI_MINOR_M;
+  const e2 = 1 - (b * b) / (a * a);
+  const n = a / Math.sqrt(Math.max(1e-12, 1 - e2 * sinLat * sinLat));
+  const h = Number.isFinite(heightM) ? heightM : 0;
+  return {
+    x: (n + h) * cosLat * cosLon,
+    y: (n + h) * cosLat * sinLon,
+    z: (n * (1 - e2) + h) * sinLat,
+  };
+}
+
+/**
  * Stage 3.0.7 — Zero-Allocation Analytical WGS84 Ellipsoid Horizon Occlusion Gate:
- * Maps camera ECEF `cameraEcef` and surface airport ECEF `targetEcef` into
+ * Maps camera ECEF `cameraEcef` and surface/target ECEF `targetEcef` into
  * scaled WGS84 unit-sphere space and tests ray-segment intersection with the
  * unit sphere. Returns `true` when `targetEcef` lies behind Earth's horizon
  * limb (`SIN DEP`, `KUL DEP`, `LAX DEP` from local AU camera) and `false` when
@@ -1189,6 +1555,419 @@ export function isWgs84EllipsoidOccluded(cameraEcef, targetEcef) {
 }
 
 /**
+ * Stage 3.0.8 — Surface-Subpoint `EllipsoidalOccluder` Geodesic-Shell Origin Arc
+ * (`JST185` `PER -> CHC` FL350 horizon sky-hook fix):
+ *  - Samples `<ORIGIN> DEP` great-circle arcs at `<= 20 km` geodesic steps (up to
+ *    `192` vertices, minimum `25` vertices) using unit-sphere SLERP.
+ *  - Applies a smooth `150 km` initial climb profile onto a constant-altitude WGS84
+ *    geodesic shell to `P_0`.
+ *  - Clips far-side arc vertices by testing each vertex's **sea-level surface
+ *    subpoint `(lon, lat, 0)`** against `isWgs84EllipsoidOccluded(cameraEcef, ...)`
+ *    and bisection-interpolates the exact sea-level horizon-limb termination vertex
+ *    so origin arcs sweep smoothly to Earth's visible limb with 0 sky-triangle hooks.
+ */
+export function buildSurfaceClippedOriginArc({
+  fromLat,
+  fromLon,
+  fromAltM = 0,
+  toLat,
+  toLon,
+  toAltM = 0,
+  cameraEcef = null,
+  maxStepKm = ORIGIN_ARC_MAX_STEP_KM,
+  maxVertices = ORIGIN_ARC_MAX_VERTICES,
+  climbDistKm = ORIGIN_ARC_CLIMB_DIST_KM,
+} = {}) {
+  if (
+    !Number.isFinite(fromLat) ||
+    !Number.isFinite(fromLon) ||
+    !Number.isFinite(toLat) ||
+    !Number.isFinite(toLon)
+  ) {
+    return {
+      fullVertices: [],
+      visibleVertices: [],
+      clippedCount: 0,
+      limbVertex: null,
+      totalDistKm: 0,
+      stepKm: 0,
+    };
+  }
+  const totalDistKm = haversineMeters(fromLat, fromLon, toLat, toLon) / 1000;
+  const clampedMaxVerts = Math.max(
+    25,
+    Math.min(ORIGIN_ARC_MAX_VERTICES, maxVertices),
+  );
+  const steps = Math.max(
+    24,
+    Math.min(
+      clampedMaxVerts - 1,
+      Math.ceil(totalDistKm / Math.max(1, maxStepKm)),
+    ),
+  );
+  const toRad = Math.PI / 180;
+  const toDeg = 180 / Math.PI;
+  const lat1 = fromLat * toRad;
+  const lon1 = fromLon * toRad;
+  const lat2 = toLat * toRad;
+  const lon2 = toLon * toRad;
+  const x1 = Math.cos(lat1) * Math.cos(lon1);
+  const y1 = Math.cos(lat1) * Math.sin(lon1);
+  const z1 = Math.sin(lat1);
+  const x2 = Math.cos(lat2) * Math.cos(lon2);
+  const y2 = Math.cos(lat2) * Math.sin(lon2);
+  const z2 = Math.sin(lat2);
+  const dot = Math.max(-1, Math.min(1, x1 * x2 + y1 * y2 + z1 * z2));
+  const omega = Math.acos(dot);
+  const sinOmega = Math.sin(omega);
+  const effFromAltM = Math.max(0, Number.isFinite(fromAltM) ? fromAltM : 0);
+  const effToAltM = Math.max(0, Number.isFinite(toAltM) ? toAltM : 0);
+  const effClimbKm = Math.min(
+    Math.max(1, climbDistKm),
+    Math.max(1, totalDistKm),
+  );
+
+  const sampleAt = (u) => {
+    const cu = Math.max(0, Math.min(1, u));
+    let latDeg;
+    let lonDeg;
+    if (sinOmega < 1e-6) {
+      latDeg = fromLat + (toLat - fromLat) * cu;
+      lonDeg = wrapLongitude180(
+        fromLon + shortestDeltaLon(fromLon, toLon) * cu,
+      );
+    } else {
+      const w1 = Math.sin((1 - cu) * omega) / sinOmega;
+      const w2 = Math.sin(cu * omega) / sinOmega;
+      const x = w1 * x1 + w2 * x2;
+      const y = w1 * y1 + w2 * y2;
+      const z = w1 * z1 + w2 * z2;
+      latDeg = Math.atan2(z, Math.hypot(x, y)) * toDeg;
+      lonDeg = Math.atan2(y, x) * toDeg;
+    }
+    const distKm = cu * totalDistKm;
+    const climbU = Math.min(1, distKm / effClimbKm);
+    const climbFrac = 1 - Math.pow(1 - climbU, 1.85);
+    const altM = effFromAltM + (effToAltM - effFromAltM) * climbFrac;
+    return {
+      u: cu,
+      lat: latDeg,
+      lon: wrapLongitude180(lonDeg),
+      altMeters: altM,
+      renderAltM: altM,
+      baroAltM: altM,
+    };
+  };
+
+  const fullVertices = new Array(steps + 1);
+  for (let i = 0; i <= steps; i += 1) {
+    fullVertices[i] = sampleAt(i / steps);
+  }
+
+  if (!cameraEcef) {
+    return {
+      fullVertices,
+      visibleVertices: fullVertices.slice(),
+      clippedCount: 0,
+      limbVertex: null,
+      totalDistKm: Math.round(totalDistKm * 10) / 10,
+      stepKm: Math.round((totalDistKm / steps) * 100) / 100,
+    };
+  }
+
+  const isSurfaceOccluded = (pt) =>
+    isWgs84EllipsoidOccluded(
+      cameraEcef,
+      geodeticToWgs84Ecef(pt.lat, pt.lon, 0),
+    );
+
+  // Walk backward from visible aircraft end (`steps`) toward origin (`0`) so
+  // any far-side origin behind Earth's sea-level limb clips cleanly at the limb.
+  const occludedFlags = new Array(fullVertices.length);
+  for (let i = 0; i < fullVertices.length; i += 1) {
+    occludedFlags[i] = isSurfaceOccluded(fullVertices[i]);
+  }
+
+  if (!occludedFlags[0] && !occludedFlags[fullVertices.length - 1]) {
+    // Check if any middle segment dips below horizon (rare grazing case)
+    const anyOcc = occludedFlags.some(Boolean);
+    if (!anyOcc) {
+      return {
+        fullVertices,
+        visibleVertices: fullVertices.slice(),
+        clippedCount: 0,
+        limbVertex: null,
+        totalDistKm: Math.round(totalDistKm * 10) / 10,
+        stepKm: Math.round((totalDistKm / steps) * 100) / 100,
+      };
+    }
+  }
+
+  // Locate contiguous visible tail terminating at the aircraft end
+  let lastVisible = fullVertices.length - 1;
+  while (lastVisible >= 0 && occludedFlags[lastVisible]) {
+    lastVisible -= 1;
+  }
+  if (lastVisible < 0) {
+    return {
+      fullVertices,
+      visibleVertices: [],
+      clippedCount: fullVertices.length,
+      limbVertex: null,
+      totalDistKm: Math.round(totalDistKm * 10) / 10,
+      stepKm: Math.round((totalDistKm / steps) * 100) / 100,
+    };
+  }
+  let firstVisible = lastVisible;
+  while (firstVisible > 0 && !occludedFlags[firstVisible - 1]) {
+    firstVisible -= 1;
+  }
+
+  const visibleVertices = [];
+  let limbVertex = null;
+  if (firstVisible > 0 && occludedFlags[firstVisible - 1]) {
+    // Bisect sea-level surface horizon crossing between occluded (firstVisible - 1) and visible (firstVisible)
+    let lo = fullVertices[firstVisible - 1].u;
+    let hi = fullVertices[firstVisible].u;
+    for (let iter = 0; iter < 12; iter += 1) {
+      const mid = (lo + hi) * 0.5;
+      if (isSurfaceOccluded(sampleAt(mid))) {
+        lo = mid;
+      } else {
+        hi = mid;
+      }
+    }
+    limbVertex = { ...sampleAt(hi), isHorizonLimb: true };
+    visibleVertices.push(limbVertex);
+  }
+  for (let i = firstVisible; i <= lastVisible; i += 1) {
+    visibleVertices.push(fullVertices[i]);
+  }
+  if (lastVisible < fullVertices.length - 1 && occludedFlags[lastVisible + 1]) {
+    let lo = fullVertices[lastVisible].u;
+    let hi = fullVertices[lastVisible + 1].u;
+    for (let iter = 0; iter < 12; iter += 1) {
+      const mid = (lo + hi) * 0.5;
+      if (isSurfaceOccluded(sampleAt(mid))) {
+        hi = mid;
+      } else {
+        lo = mid;
+      }
+    }
+    const endLimb = { ...sampleAt(lo), isHorizonLimb: true };
+    if (!limbVertex) limbVertex = endLimb;
+    visibleVertices.push(endLimb);
+  }
+
+  const clippedCount = Math.max(
+    0,
+    firstVisible + (fullVertices.length - 1 - lastVisible),
+  );
+  return {
+    fullVertices,
+    visibleVertices,
+    clippedCount,
+    limbVertex,
+    totalDistKm: Math.round(totalDistKm * 10) / 10,
+    stepKm: Math.round((totalDistKm / steps) * 100) / 100,
+  };
+}
+
+/**
+ * Stage 3.0.8 — Curved 4-Band 3D TMA SID Runway Climb Ramp (`TGW59` `MEL -> SIN` fix):
+ * When a validated departure's earliest airborne fix `P_0` is within `<= 45 km` of
+ * `ORIGIN` and `P_0.baroAltFt <= 18,000 ft`, builds a smooth local-meter cubic Hermite
+ * climb ramp from `ORIGIN` (`baroAltM = 0`, `renderAltM = 0`, `onGround: true`) into `P_0`
+ * so `splitTrackByAltitudeBands` renders all crossed coral -> amber -> gold -> cyan bands
+ * and displays `<ORIGIN> DEP` cleanly at the runway.
+ */
+export function buildRunwayClimbRamp(
+  originAirport,
+  firstFix,
+  {
+    nextFix = null,
+    steps = RUNWAY_RAMP_SUBDIVISIONS,
+    maxDistKm = RUNWAY_RAMP_MAX_DIST_KM,
+    maxAltFt = RUNWAY_RAMP_MAX_ALT_FT,
+  } = {},
+) {
+  if (
+    !originAirport ||
+    !firstFix ||
+    !Number.isFinite(originAirport.lat) ||
+    !Number.isFinite(originAirport.lon) ||
+    !Number.isFinite(firstFix.lat) ||
+    !Number.isFinite(firstFix.lon)
+  ) {
+    return null;
+  }
+  const distM = haversineMeters(
+    originAirport.lat,
+    originAirport.lon,
+    firstFix.lat,
+    firstFix.lon,
+  );
+  const distKm = distM / 1000;
+  const p0BaroM = resolveVertexBaroAltM(firstFix);
+  const p0RenderM = resolveVertexRenderAltM(firstFix);
+  const p0BaroFt = p0BaroM * FEET_PER_METER;
+  if (distKm < 0.5 || distKm > maxDistKm || p0BaroFt > maxAltFt) {
+    return null;
+  }
+
+  const refLat = (originAirport.lat + firstFix.lat) * 0.5;
+  const cosRef = Math.cos((refLat * Math.PI) / 180);
+  const mPerDegLon = METERS_PER_DEG_LAT * Math.max(1e-4, cosRef);
+  const dxM = shortestDeltaLon(originAirport.lon, firstFix.lon) * mPerDegLon;
+  const dyM = (firstFix.lat - originAirport.lat) * METERS_PER_DEG_LAT;
+  const chordM = Math.hypot(dxM, dyM);
+  if (chordM < 50) return null;
+
+  const chordBrg = initialBearingDeg(originAirport, firstFix);
+  let arrivalBrg = resolveVertexTrackDeg(firstFix);
+  if (
+    arrivalBrg === null &&
+    nextFix &&
+    Number.isFinite(nextFix.lat) &&
+    Number.isFinite(nextFix.lon) &&
+    haversineMeters(firstFix.lat, firstFix.lon, nextFix.lat, nextFix.lon) >= 200
+  ) {
+    arrivalBrg = initialBearingDeg(firstFix, nextFix);
+  }
+  if (arrivalBrg === null) arrivalBrg = chordBrg;
+
+  // Smooth departure tangent from runway transitioning into arrival track at P_0
+  const turnDelta = angleDiffDeg(chordBrg, arrivalBrg);
+  const departBrg = turnDelta <= 45 ? chordBrg : chordBrg;
+  const depRad = (departBrg * Math.PI) / 180;
+  const arrRad = (arrivalBrg * Math.PI) / 180;
+  const tangentMag = chordM * (turnDelta > 35 ? 0.58 : 0.45);
+  const t0x = Math.sin(depRad) * tangentMag;
+  const t0y = Math.cos(depRad) * tangentMag;
+  const t1x = Math.sin(arrRad) * tangentMag;
+  const t1y = Math.cos(arrRad) * tangentMag;
+
+  const effSteps = Math.max(6, Math.min(24, Math.round(steps)));
+  const p0T = finiteNum(firstFix.t) ?? Math.floor(Date.now() / 1000);
+  const estClimbSec = Math.max(60, Math.round(distM / 115)); // ~220 kt avg climb speed
+  const depT = p0T - estClimbSec;
+  const rampPoints = [];
+  for (let s = 0; s <= effSteps; s += 1) {
+    const u = s / effSteps;
+    const u2 = u * u;
+    const u3 = u2 * u;
+    const h00 = 2 * u3 - 3 * u2 + 1;
+    const h10 = u3 - 2 * u2 + u;
+    const h01 = -2 * u3 + 3 * u2;
+    const h11 = u3 - u2;
+    const mx = h00 * 0 + h10 * t0x + h01 * dxM + h11 * t1x;
+    const my = h00 * 0 + h10 * t0y + h01 * dyM + h11 * t1y;
+    const climbCurve = Math.pow(u, 0.92);
+    const baroAltM = Math.max(0, p0BaroM * climbCurve);
+    const renderAltM = Math.max(0, p0RenderM * climbCurve);
+    rampPoints.push({
+      t: Math.round((depT + estClimbSec * u) * 10) / 10,
+      lat: originAirport.lat + my / METERS_PER_DEG_LAT,
+      lon: wrapLongitude180(originAirport.lon + mx / mPerDegLon),
+      altMeters: renderAltM,
+      renderAltM,
+      baroAltM,
+      ...(s === 0 ? { onGround: true } : {}),
+      source: 'runway_climb_ramp',
+    });
+  }
+  const depCode =
+    originAirport.iata || originAirport.icao || originAirport.code || 'DEP';
+  return {
+    points: rampPoints,
+    originMarker: {
+      code: depCode,
+      name: originAirport.name || depCode,
+      lat: originAirport.lat,
+      lon: originAirport.lon,
+      label: `${depCode} DEP`, // i18n-ignore: aviation departure code
+    },
+    distanceKm: Math.round(distKm * 10) / 10,
+  };
+}
+
+/**
+ * Stage 3.0.8 — Hide intermediate pickup dot `P_0` whenever its screen distance
+ * from the rendered aircraft icon is `< 18 px` OR ground distance `< 2.5 km`
+ * (`VOZ684` fix).
+ */
+export function shouldHidePickupDot(distMeters = NaN, screenDistPx = NaN) {
+  if (Number.isFinite(distMeters) && distMeters < PICKUP_DOT_HIDE_METERS) {
+    return true;
+  }
+  if (Number.isFinite(screenDistPx) && screenDistPx < PICKUP_DOT_HIDE_PX) {
+    return true;
+  }
+  return false;
+}
+
+/**
+ * Stage 3.0.8 — AIS 6-bit vessel name sanitizer (`SUSANI???0` -> `SUSANI`):
+ * Strips trailing `@` padding and corrupt `???` transponder decode tails.
+ */
+export function sanitizeClientVesselName(rawName) {
+  if (rawName === null || rawName === undefined) return '';
+  return String(rawName)
+    .replace(/@+$/g, '')
+    .replace(/\s*\?{2,}[0-9@?]*$/g, '')
+    .replace(/\?{2,}/g, ' ')
+    .replace(/\s{2,}/g, ' ')
+    .trim();
+}
+
+/**
+ * Stage 3.0.8 — Unclipped Top-Right Vessel Card Header Status Formatter:
+ *  - Unconditionally refuses `ANCHORED` / `ATON` whenever `speedKt > 2.2 kt`.
+ *  - Underway & `POS` age `> 30m` (`V GAS OHIO` `15.3 kt`, `11h` old): `STALE · 11h`.
+ *  - Anchored & `POS` age `<= 30m` (`NORD MIYABI`, `CSK VALIANT`): `ANCHORED`.
+ *  - Anchored & `POS` age `> 30m` (`NIKOLAOS A`, `POAVOSA WISDOM`): `ANCHORED · Xh`.
+ */
+export function formatVesselCardHeaderStatus({
+  isAton = false,
+  isAnchored = false,
+  isStationaryBeacon = false,
+  speedKt = null,
+  posEpochSec = null,
+  nowSec = Math.floor(Date.now() / 1000),
+  stalePill = '',
+} = {}) {
+  const spd = finiteNum(speedKt);
+  const physicalUnderway = spd !== null && spd > ANCHOR_HARD_SPEED_GUARD_KT;
+  const effAton = Boolean(isAton) && !physicalUnderway && spd !== null;
+  if (effAton) return 'NAVIGATION AID (ATON)';
+
+  let ageTag = '';
+  const rawPos = finiteNum(posEpochSec);
+  if (rawPos !== null) {
+    const pos =
+      rawPos > 10_000_000_000 ? Math.floor(rawPos / 1000) : Math.floor(rawPos);
+    const ageSec = Math.floor(nowSec) - pos;
+    if (ageSec > STALE_POS_THRESHOLD_SEC) {
+      ageTag =
+        ageSec >= 3_600
+          ? `${Math.floor(ageSec / 3_600)}h`
+          : `${Math.max(30, Math.floor(ageSec / 60))}m`;
+    }
+  } else if (typeof stalePill === 'string' && stalePill.trim()) {
+    const m = stalePill.trim().match(/^STALE\s*·\s*(.+)$/i);
+    if (m) ageTag = m[1].trim();
+  }
+
+  const effAnchored = Boolean(isAnchored) && !physicalUnderway && spd !== null;
+  if (effAnchored) {
+    const base = isStationaryBeacon ? 'STATIONARY' : 'ANCHORED';
+    return ageTag ? `${base} · ${ageTag}` : base;
+  }
+  if (ageTag) return `STALE · ${ageTag}`;
+  return '';
+}
+
+/**
  * Expand Australian regional airline callsign aliases (`QLKxxxx -> QFAxxxx`,
  * `NWKxxxx -> QFAxxxx`) for route lookup fallback (strictly gated through the
  * 3-invariant kinematic corridor validator).
@@ -1208,31 +1987,16 @@ export function expandClientCallsignAliases(rawCallsign) {
 }
 
 /**
- * Local flat-ENU perpendicular distance (meters) from point `cur` to segment `prev -> next`.
- */
-function pointToSegmentCrossTrackMeters(prev, cur, next) {
-  const cosLat = Math.cos(((prev.lat + next.lat) * 0.5 * Math.PI) / 180);
-  const degToRad = Math.PI / 180;
-  const ax = 0;
-  const ay = 0;
-  const bx = (next.lon - prev.lon) * degToRad * EARTH_RADIUS_M * cosLat;
-  const by = (next.lat - prev.lat) * degToRad * EARTH_RADIUS_M;
-  const px = (cur.lon - prev.lon) * degToRad * EARTH_RADIUS_M * cosLat;
-  const py = (cur.lat - prev.lat) * degToRad * EARTH_RADIUS_M;
-  const lenSq = bx * bx + by * by;
-  if (lenSq < 1) return Math.hypot(px - ax, py - ay);
-  const t = Math.max(0, Math.min(1, (px * bx + py * by) / lenSq));
-  const projX = t * bx;
-  const projY = t * by;
-  return Math.hypot(px - projX, py - projY);
-}
-
-/**
- * Stage 3.0.6 — Transponder-Time Deduplication & 1-Pass Kinematic Spike Filter:
+ * Stage 3.0.6 / 3.0.8 — Transponder-Time Deduplication & Turn-Apex-Safe
+ * Kinematic Spike Filter (`FIN146` & `OXK` `144 kt` fix):
  *  - Sorts monotonically by transponder fix time and deduplicates within `<= 1.5s`.
- *  - Fixed-wing (`>= 110 kts`, e.g., `FIN146`): drops single-point lateral /
- *    backtrack spikes within `25s` that reverse `> 100°` or jump `> 350 m`
- *    cross-track from the local `prev -> next` segment.
+ *  - Protects `110–180 kt` banked turn apexes (`OXK` banking `3.5°/s`): NEVER drops
+ *    fixes merely for turning `> 100°` or `> 350 m` cross-track within `25s`.
+ *  - Drops a fixed-wing breadcrumb as an ADS-B spike ONLY when it shows either:
+ *    (a) physically impossible groundspeed (`impliedSpeedKt > Math.max(680, 2.4 * craftSpeedKt)`
+ *        over `dt >= 2s`), OR
+ *    (b) a true single-fix out-and-back glitch (`turnIn > 130°` AND `turnOut > 110°`
+ *        snapping back within `< 25°` of `P_{i-1} -> P_{i+1}` inside `20s`).
  *  - Low-speed light aircraft / helicopters (`< 110 kts`, e.g., `8TO`): requires
  *    `>= 120 m` minimum spacing between consecutive passive/interior points.
  */
@@ -1244,8 +2008,11 @@ export function filterAircraftKinematicSpikes(
     fixedWingMinKt = FIXED_WING_MIN_SPEED_KT,
     lightMinSpacingM = LIGHT_AIRCRAFT_MIN_SPACING_M,
     spikeWindowSec = SPIKE_WINDOW_MAX_SEC,
-    reversalDeg = SPIKE_REVERSAL_DEG,
-    crossTrackM = SPIKE_CROSS_TRACK_M,
+    minImpossibleKt = SPIKE_MIN_IMPOSSIBLE_KT,
+    speedMultiplier = SPIKE_SPEED_MULT,
+    turnInMinDeg = SPIKE_TURN_IN_MIN_DEG,
+    turnOutMinDeg = SPIKE_TURN_OUT_MIN_DEG,
+    snapBackMaxDeg = SPIKE_SNAP_BACK_MAX_DEG,
   } = {},
 ) {
   const valid = Array.isArray(points)
@@ -1322,6 +2089,10 @@ export function filterAircraftKinematicSpikes(
   let removedSpacingCount = 0;
 
   if (isFixedWing) {
+    const maxAllowedKt = Math.max(
+      minImpossibleKt,
+      speedMultiplier * (effSpeedKt ?? 0),
+    );
     const cleaned = [deduped[0]];
     for (let i = 1; i < deduped.length; i += 1) {
       const cur = deduped[i];
@@ -1331,69 +2102,112 @@ export function filterAircraftKinematicSpikes(
       }
       const prev = cleaned[cleaned.length - 1];
       const next = deduped[i + 1];
+      const dtIn = (cur.t || 0) - (prev.t || 0);
+      const dtOut = (next.t || 0) - (cur.t || 0);
       const dtSpan = (next.t || 0) - (prev.t || 0);
-      if (dtSpan > 0 && dtSpan <= spikeWindowSec) {
-        const dPrevCur = haversineMeters(prev.lat, prev.lon, cur.lat, cur.lon);
-        const dCurNext = haversineMeters(cur.lat, cur.lon, next.lat, next.lon);
-        const dPrevNext = haversineMeters(
-          prev.lat,
-          prev.lon,
-          next.lat,
-          next.lon,
-        );
-        let isSpike = false;
-        if (dPrevCur >= 20 && dCurNext >= 20) {
-          const b1 = initialBearingDeg(prev, cur);
-          const b2 = initialBearingDeg(cur, next);
-          if (angleDiffDeg(b1, b2) > reversalDeg) {
-            isSpike = true;
-          }
-        }
-        if (!isSpike) {
-          const xTrackM = pointToSegmentCrossTrackMeters(prev, cur, next);
+      const dPrevCur = haversineMeters(prev.lat, prev.lon, cur.lat, cur.lon);
+      const dCurNext = haversineMeters(cur.lat, cur.lon, next.lat, next.lon);
+      const dPrevNext = haversineMeters(prev.lat, prev.lon, next.lat, next.lon);
+
+      let isSpike = false;
+
+      // (a) Physically impossible groundspeed over dt >= 2s
+      const impliedInKt =
+        dtIn >= SPIKE_MIN_DT_SEC ? (dPrevCur / dtIn) * 1.943844 : 0;
+      const impliedOutKt =
+        dtOut >= SPIKE_MIN_DT_SEC ? (dCurNext / dtOut) * 1.943844 : 0;
+      const impliedSpanKt =
+        dtSpan >= SPIKE_MIN_DT_SEC ? (dPrevNext / dtSpan) * 1.943844 : 0;
+      if (
+        (dtIn >= SPIKE_MIN_DT_SEC && impliedInKt > maxAllowedKt) ||
+        (dtOut >= SPIKE_MIN_DT_SEC &&
+          impliedOutKt > maxAllowedKt &&
+          impliedSpanKt <= maxAllowedKt)
+      ) {
+        isSpike = true;
+      }
+
+      // (b) True single-fix out-and-back glitch inside 20s:
+      // turnIn > 130° AND turnOut > 110° snapping back within < 25° of prev -> next
+      if (
+        !isSpike &&
+        dtSpan > 0 &&
+        dtSpan <= spikeWindowSec &&
+        dPrevCur >= 20 &&
+        dCurNext >= 20 &&
+        dPrevNext >= 20
+      ) {
+        const bPrevCur = initialBearingDeg(prev, cur);
+        const bCurNext = initialBearingDeg(cur, next);
+        const bBase = initialBearingDeg(prev, next);
+        let bIncoming = bBase;
+        let hasPrevPrev = false;
+        if (cleaned.length >= 2) {
+          const prevPrev = cleaned[cleaned.length - 2];
           if (
-            Number.isFinite(xTrackM) &&
-            xTrackM > crossTrackM &&
-            dPrevCur + dCurNext > dPrevNext + crossTrackM * 0.5
+            haversineMeters(prevPrev.lat, prevPrev.lon, prev.lat, prev.lon) >=
+            20
           ) {
-            isSpike = true;
+            bIncoming = initialBearingDeg(prevPrev, prev);
+            hasPrevPrev = true;
           }
         }
-        if (isSpike && i + 2 < deduped.length) {
+        const turnIn = angleDiffDeg(bIncoming, bPrevCur);
+        const turnOut = angleDiffDeg(bPrevCur, bCurNext);
+        let snapBackDeg = angleDiffDeg(bCurNext, bBase);
+        if (hasPrevPrev) {
+          snapBackDeg = angleDiffDeg(bIncoming, bBase);
+        } else if (i + 2 < deduped.length) {
           const nextNext = deduped[i + 2];
-          const dtLook = (nextNext.t || 0) - (prev.t || 0);
-          if (dtLook > 0 && dtLook <= spikeWindowSec * 2) {
-            const dCurNN = haversineMeters(
-              cur.lat,
-              cur.lon,
-              nextNext.lat,
-              nextNext.lon,
+          if (
+            haversineMeters(next.lat, next.lon, nextNext.lat, nextNext.lon) >=
+            20
+          ) {
+            snapBackDeg = angleDiffDeg(
+              bBase,
+              initialBearingDeg(next, nextNext),
             );
-            const xTrackNN = pointToSegmentCrossTrackMeters(
-              prev,
-              cur,
-              nextNext,
-            );
-            const bCurNN =
-              dCurNN >= 20 ? initialBearingDeg(cur, nextNext) : null;
-            const bPrevCur =
-              dPrevCur >= 20 ? initialBearingDeg(prev, cur) : null;
-            if (
-              bPrevCur !== null &&
-              bCurNN !== null &&
-              angleDiffDeg(bPrevCur, bCurNN) <= 45 &&
-              Number.isFinite(xTrackNN) &&
-              xTrackNN <= crossTrackM
-            ) {
-              // `cur` lies smoothly on `prev -> cur -> nextNext`; `next` is the actual spike.
-              isSpike = false;
-            }
           }
         }
-        if (isSpike) {
-          removedSpikeCount += 1;
-          continue;
+        if (
+          turnIn > turnInMinDeg &&
+          turnOut > turnOutMinDeg &&
+          snapBackDeg < snapBackMaxDeg
+        ) {
+          isSpike = true;
         }
+      }
+
+      // Lookahead guard: if `cur` lies smoothly on `prev -> cur -> nextNext` at valid speed,
+      // `next` (not `cur`) is the glitch.
+      if (isSpike && i + 2 < deduped.length && impliedInKt <= maxAllowedKt) {
+        const nextNext = deduped[i + 2];
+        const dtCurNN = (nextNext.t || 0) - (cur.t || 0);
+        if (dtCurNN >= SPIKE_MIN_DT_SEC && dtCurNN <= spikeWindowSec * 2) {
+          const dCurNN = haversineMeters(
+            cur.lat,
+            cur.lon,
+            nextNext.lat,
+            nextNext.lon,
+          );
+          const impliedCurNNKt = (dCurNN / dtCurNN) * 1.943844;
+          if (
+            impliedCurNNKt <= maxAllowedKt &&
+            dPrevCur >= 20 &&
+            dCurNN >= 20 &&
+            angleDiffDeg(
+              initialBearingDeg(prev, cur),
+              initialBearingDeg(cur, nextNext),
+            ) <= 45
+          ) {
+            isSpike = false;
+          }
+        }
+      }
+
+      if (isSpike) {
+        removedSpikeCount += 1;
+        continue;
       }
       cleaned.push(cur);
     }
@@ -1712,66 +2526,102 @@ export function validateClientRouteKinematics(
     const dOP0 = haversineKm(origin, effP0);
     const dON = haversineKm(origin, effPNow);
     const p0AltFt =
-      finiteNum(effP0.altFt) ??
-      (finiteNum(effP0.altMeters) !== null
-        ? finiteNum(effP0.altMeters) * FEET_PER_METER
+      finiteNum(effP0.baroAltFt ?? effP0.altFt) ??
+      (finiteNum(effP0.baroAltM ?? effP0.altMeters) !== null
+        ? finiteNum(effP0.baroAltM ?? effP0.altMeters) * FEET_PER_METER
         : null);
-    // Stage 3.0.6: Relax Invariant C to reject only impossible > 1,000 ft/km climb gradients
-    // (`> 31,000 ft` within `< 32 km`), restoring `ADL DEP` on fast domestic climb-outs like `JST775`.
-    if (p0AltFt !== null && p0AltFt > 31_000 && dOP0 < 32) {
+    const nowAltFt =
+      finiteNum(effPNow.baroAltFt ?? effPNow.altFt) ??
+      (finiteNum(effPNow.baroAltM ?? effPNow.altMeters) !== null
+        ? finiteNum(effPNow.baroAltM ?? effPNow.altMeters) * FEET_PER_METER
+        : null);
+    // Stage 3.0.6: Reject impossible > 1,000 ft/km climb gradients (`> 31,000 ft` within `< 32 km`).
+    if (
+      (p0AltFt !== null && p0AltFt > 31_000 && dOP0 < 32) ||
+      (nowAltFt !== null && nowAltFt > 31_000 && dON < 32)
+    ) {
       return checkInbound('invariant_c_high_cruise_overflight');
     }
-    if (dOP0 > 45) {
-      if (dOP0 > dON + 25)
-        return checkInbound('invariant_a_distance_regression');
-      if (Number.isFinite(trackDeg)) {
-        const kink = angleDiffDeg(initialBearingDeg(origin, effP0), trackDeg);
-        if (kink > 55)
-          return checkInbound(`invariant_a_kink_${Math.round(kink)}deg`);
-      }
-      if (Number.isFinite(effLiveTrack)) {
-        const liveDiff = angleDiffDeg(
-          initialBearingDeg(origin, effPNow),
-          effLiveTrack,
-        );
-        if (liveDiff > 60)
-          return checkInbound(`invariant_a_live_${Math.round(liveDiff)}deg`);
-      }
-    }
-    if (dest) {
-      const dOD = haversineKm(origin, dest);
-      const dND = haversineKm(effPNow, dest);
-      if (dON > 60 && dOD > 1) {
-        const corridorDiff = angleDiffDeg(
-          initialBearingDeg(origin, effPNow),
-          initialBearingDeg(origin, dest),
-        );
-        if (corridorDiff > 40) {
-          return checkInbound(
-            `invariant_b_corridor_${Math.round(corridorDiff)}deg`,
+
+    // Stage 3.0.8: `65 km` TMA SID Exemption (`TGW59` Runway-16-to-NW SID turn fix):
+    // Within `65 km` of candidate `ORIGIN` at `baroAltFt <= 22,000 ft` (requiring
+    // non-overflight `baroAltFt <= 31,000 || dO0 >= 32` and `dOD > 80 km`), exempt
+    // `ORIGIN` from Invariants A & B angular corridor rejections.
+    const dOD = dest ? haversineKm(origin, dest) : null;
+    const inTmaSidZone =
+      dON <= TMA_SID_EXEMPT_RADIUS_KM &&
+      (nowAltFt === null || nowAltFt <= TMA_SID_EXEMPT_MAX_ALT_FT) &&
+      (p0AltFt === null || p0AltFt <= TMA_SID_EXEMPT_MAX_ALT_FT) &&
+      (dOD === null || dOD > TMA_SID_MIN_ROUTE_DIST_KM);
+
+    if (!inTmaSidZone) {
+      if (dOP0 > 45) {
+        if (dOP0 > dON + 25)
+          return checkInbound('invariant_a_distance_regression');
+        if (Number.isFinite(trackDeg)) {
+          const kink = angleDiffDeg(initialBearingDeg(origin, effP0), trackDeg);
+          if (kink > 55)
+            return checkInbound(`invariant_a_kink_${Math.round(kink)}deg`);
+        }
+        if (Number.isFinite(effLiveTrack)) {
+          const liveDiff = angleDiffDeg(
+            initialBearingDeg(origin, effPNow),
+            effLiveTrack,
           );
-        }
-        const xTrack = crossTrackDistanceKm(effPNow, origin, dest);
-        if (Number.isFinite(xTrack) && xTrack > Math.max(140, 0.18 * dOD)) {
-          return checkInbound(`invariant_b_xtrack_${Math.round(xTrack)}km`);
-        }
-        if (dON + dND > Math.max(dOD * 1.3, dOD + 160)) {
-          return checkInbound('invariant_b_detour_sum');
+          if (liveDiff > 60)
+            return checkInbound(`invariant_a_live_${Math.round(liveDiff)}deg`);
         }
       }
-      if (dND > 50 && Number.isFinite(effLiveTrack)) {
-        const destDiff = angleDiffDeg(
-          effLiveTrack,
-          initialBearingDeg(effPNow, dest),
-        );
-        if (destDiff > 55)
-          return checkInbound(`invariant_b_dest_${Math.round(destDiff)}deg`);
+      if (dest) {
+        const dND = haversineKm(effPNow, dest);
+        if (dON > 60 && dOD > 1) {
+          const corridorDiff = angleDiffDeg(
+            initialBearingDeg(origin, effPNow),
+            initialBearingDeg(origin, dest),
+          );
+          if (corridorDiff > 40) {
+            return checkInbound(
+              `invariant_b_corridor_${Math.round(corridorDiff)}deg`,
+            );
+          }
+          const xTrack = crossTrackDistanceKm(effPNow, origin, dest);
+          if (Number.isFinite(xTrack) && xTrack > Math.max(140, 0.18 * dOD)) {
+            return checkInbound(`invariant_b_xtrack_${Math.round(xTrack)}km`);
+          }
+          if (dON + dND > Math.max(dOD * 1.3, dOD + 160)) {
+            return checkInbound('invariant_b_detour_sum');
+          }
+        }
+        if (dND > 50 && Number.isFinite(effLiveTrack)) {
+          const destDiff = angleDiffDeg(
+            effLiveTrack,
+            initialBearingDeg(effPNow, dest),
+          );
+          if (destDiff > 55)
+            return checkInbound(`invariant_b_dest_${Math.round(destDiff)}deg`);
+        }
       }
     }
+    return {
+      valid: true,
+      reason: inTmaSidZone ? 'tma_sid_departure_ok' : 'kinematic_corridor_ok',
+      tmaSidExempt: inTmaSidZone,
+      inboundOnly: false,
+      inboundAirport: null,
+      routeLabel:
+        origin?.code && dest?.code
+          ? `${origin.code} → ${dest.code}`
+          : origin?.code
+            ? `${origin.code} DEP`
+            : dest?.code
+              ? `→ ${dest.code}`
+              : null,
+    };
   }
   return {
     valid: true,
     reason: 'kinematic_corridor_ok',
+    tmaSidExempt: false,
     inboundOnly: false,
     inboundAirport: null,
     routeLabel:
@@ -1899,7 +2749,9 @@ export function smoothLowSpeedClientAircraftTrack(
 }
 
 /**
- * Pure browser AMSA-style ATON classification helper.
+ * Pure browser AMSA-style ATON classification helper with Stage 3.0.8 hard
+ * `2.2 kt` physical speed guard (`!Number.isFinite(speedKt) || speedKt > 2.2`
+ * NEVER classifies as ATON).
  */
 export function classifyClientVesselAton({
   mmsi = '',
@@ -1909,12 +2761,19 @@ export function classifyClientVesselAton({
   speedKt = null,
   isVirtual = false,
 } = {}) {
+  const spd = finiteNum(speedKt);
+  if (spd === null || spd > ANCHOR_HARD_SPEED_GUARD_KT) {
+    return {
+      isAton: false,
+      cardStatusBadge: null,
+    };
+  }
   const isAton = isAmsaAtonContact(
     name,
     shipType,
     isVirtual,
     mmsi,
-    speedKt !== null && speedKt !== undefined ? Number(speedKt) : NaN,
+    spd,
     aisMsgType ?? 0,
   );
   return {
@@ -1962,8 +2821,14 @@ function normalizeClientPoint(pt, defaultSource = 'client_live') {
         : Math.round(rawT * 10) / 10
       : Math.floor(Date.now() / 1000);
   const altMeters = finiteNum(pt.altMeters ?? pt.alt ?? pt.altitude);
+  const baroAltM =
+    finiteNum(pt.baroAltM) ??
+    (finiteNum(pt.baroAltFt ?? pt.altFt) !== null
+      ? finiteNum(pt.baroAltFt ?? pt.altFt) * 0.3048
+      : null);
+  const renderAltM = finiteNum(pt.renderAltM);
   const speed = finiteNum(pt.speed ?? pt.sog ?? pt.gs);
-  const heading = finiteNum(pt.heading ?? pt.track ?? pt.cog);
+  const heading = finiteNum(pt.trackDeg ?? pt.heading ?? pt.track ?? pt.cog);
   const onGround = Boolean(pt.onGround ?? pt.on_ground ?? false);
   const altDatum = pt.altDatum === 'ellipsoidal' ? 'ellipsoidal' : null;
   return {
@@ -1973,8 +2838,19 @@ function normalizeClientPoint(pt, defaultSource = 'client_live') {
     ...(altMeters !== null
       ? { altMeters: Math.max(0, Math.round(altMeters)) }
       : {}),
+    ...(baroAltM !== null
+      ? { baroAltM: Math.max(0, Math.round(baroAltM * 10) / 10) }
+      : {}),
+    ...(renderAltM !== null
+      ? { renderAltM: Math.max(0, Math.round(renderAltM * 10) / 10) }
+      : {}),
     ...(altDatum ? { altDatum } : {}),
-    ...(heading !== null ? { heading: Math.round(heading * 10) / 10 } : {}),
+    ...(heading !== null
+      ? {
+          heading: Math.round(heading * 10) / 10,
+          trackDeg: Math.round(heading * 10) / 10,
+        }
+      : {}),
     ...(speed !== null ? { speed: Math.round(speed * 10) / 10 } : {}),
     ...(onGround ? { onGround: true } : {}),
     source: String(pt.source || defaultSource),
@@ -2249,14 +3125,19 @@ export function createPassiveClientBreadcrumbTap({
     const out = [];
     for (let i = 0; i < entry.tuples.length; i += 1) {
       const tup = entry.tuples[i];
+      const altVal = tup[3] ?? 0;
       out.push({
         t: tup[0],
         lon: tup[1],
         lat: tup[2],
-        altMeters: tup[3] ?? 0,
-        ...(tup[6] === 'ellipsoidal' ? { altDatum: 'ellipsoidal' } : {}),
+        altMeters: altVal,
+        ...(tup[6] === 'ellipsoidal'
+          ? { altDatum: 'ellipsoidal', renderAltM: altVal }
+          : { baroAltM: altVal }),
         ...(tup[4] !== null && tup[4] !== undefined ? { speed: tup[4] } : {}),
-        ...(tup[5] !== null && tup[5] !== undefined ? { heading: tup[5] } : {}),
+        ...(tup[5] !== null && tup[5] !== undefined
+          ? { heading: tup[5], trackDeg: tup[5] }
+          : {}),
         source: 'passive_client_tap',
       });
     }
@@ -2290,66 +3171,29 @@ export function createPassiveClientBreadcrumbTap({
 }
 
 /**
- * Determine if a contiguous slice of `>= 3` points ahead of the nose forms a
- * genuine verified curved turn loop (`>= 90°` cumulative bearing turn AND
- * heading divergence from `headingDeg`), rather than straight-line server
- * nose-overshoot along `u_heading`.
- */
-function isVerifiedTurnLoopSlice(slice, headingDeg) {
-  if (!Array.isArray(slice) || slice.length < TURN_LOOP_MIN_POINTS) {
-    return false;
-  }
-  const bearings = [];
-  for (let i = 1; i < slice.length; i += 1) {
-    if (
-      haversineMeters(
-        slice[i - 1].lat,
-        slice[i - 1].lon,
-        slice[i].lat,
-        slice[i].lon,
-      ) < 50
-    ) {
-      continue;
-    }
-    const b = initialBearingDeg(slice[i - 1], slice[i]);
-    if (Number.isFinite(b)) bearings.push(b);
-  }
-  if (bearings.length < 2) return false;
-  let cumulativeTurn = 0;
-  let maxDivergence = 0;
-  for (let i = 0; i < bearings.length; i += 1) {
-    if (Number.isFinite(headingDeg)) {
-      const div = angleDiffDeg(bearings[i], headingDeg);
-      if (Number.isFinite(div) && div > maxDivergence) maxDivergence = div;
-    }
-    if (i > 0) {
-      const stepTurn = angleDiffDeg(bearings[i - 1], bearings[i]);
-      if (Number.isFinite(stepTurn)) cumulativeTurn += stepTurn;
-    }
-  }
-  return cumulativeTurn >= 90 && maxDivergence >= 75;
-}
-
-/**
- * Stage 3.0.5 — Hard-Lock Trail Geometry to Rendered Craft Icon (`P_icon`):
+ * Stage 3.0.5 / 3.0.8 — Circuit-Loop-Safe Hard-Lock Trail Geometry to Rendered
+ * Craft Icon (`P_icon`, `OXJ` fix):
  *  1. Timestamp clip: discard any breadcrumb with `t_i > t_icon` (when `t_icon > 0`).
- *  2. Forward nose-plane clip: clip trailing breadcrumbs within `120 km` of `P_icon`
- *     whose local East-North vector from `P_icon` projects ahead of the craft's nose
- *     (`dot(P_i - P_icon, u_heading) > 0` without a verified `>= 3`-point turn loop)
- *     OR lies within `< 60 m` of `P_icon`.
+ *  2. NEVER delete historical breadcrumbs in the forward half-plane (`dot > 0`)!
+ *     Apply tail-anchor clearance trimming ONLY to the final 1–2 poll fixes
+ *     immediately preceding `P_icon` (`index >= N - 2`, `dt <= 15s`,
+ *     `distFromMesh < 1,200 m`, and local segment deflection `< 25°`) so
+ *     `90°–360°` training circuits, holding patterns, SID turns, and helicopter
+ *     orbits remain 100% intact when an aircraft turns back toward earlier fixes.
  *  3. Exact tail termination (zero gap): whenever `>= 1` valid prior breadcrumb
- *     (`>= 60 m` from `P_icon`) remains, append `P_icon` as the exact final vertex
- *     so the polyline meets the rendered 3D icon flush (`0.0 m` gap).
+ *     remains, append `P_icon` (preserving decoupled `renderAltM` and `baroAltM`)
+ *     as the exact final vertex so the polyline meets the 3D icon flush (`0.0 m`).
  *  4. 1-Point Direct Origin-Arc Continuity (`CES740` fix): when `0` distinct prior
- *     breadcrumbs (`>= 60 m` from `P_icon`) exist, set `directOriginArcToIcon: true`
- *     so the dashed `ORIGIN DEP` geodesic arc connects directly from `ORIGIN` to
- *     `P_icon` with zero floating pickup dot or turnaround hook under the craft.
+ *     breadcrumbs remain, set `directOriginArcToIcon: true`.
  */
 export function lockTrailToRenderedIcon(
   points = [],
   iconState = null,
   {
-    noseClipRadiusM = NOSE_PLANE_CLIP_RADIUS_M,
+    maxTailPollFixes = TAIL_TRIM_MAX_POLL_FIXES,
+    maxTailDtSec = TAIL_TRIM_MAX_DT_SEC,
+    maxTailDistM = TAIL_TRIM_MAX_DIST_M,
+    maxTailDeflectionDeg = TAIL_TRIM_MAX_DEFLECTION_DEG,
     minSepM = ICON_TAIL_MIN_SEP_M,
   } = {},
 ) {
@@ -2387,6 +3231,17 @@ export function lockTrailToRenderedIcon(
     (valid.length > 0 && Number.isFinite(valid[valid.length - 1].altMeters)
       ? valid[valid.length - 1].altMeters
       : 0);
+  const iconBaroAltM =
+    finiteNum(
+      iconState?.baroAltM ??
+        iconState?.baroAltitudeM ??
+        (finiteNum(iconState?.baroAltFt ?? iconState?.altFt) !== null
+          ? finiteNum(iconState?.baroAltFt ?? iconState?.altFt) * 0.3048
+          : null),
+    ) ??
+    (valid.length > 0
+      ? resolveVertexBaroAltM(valid[valid.length - 1])
+      : iconAltM);
   const rawTIcon = finiteNum(
     iconState?.tIconSec ?? iconState?.t ?? iconState?.lastPositionEpoch,
   );
@@ -2411,8 +3266,16 @@ export function lockTrailToRenderedIcon(
     lat: Math.round(iconLat * 1e6) / 1e6,
     lon: Math.round(iconLon * 1e6) / 1e6,
     altMeters: Math.max(0, Math.round(iconAltM)),
+    renderAltM: Math.max(0, Math.round(iconAltM * 10) / 10),
+    baroAltM:
+      iconState?.onGround === true
+        ? 0
+        : Math.max(0, Math.round(iconBaroAltM * 10) / 10),
     ...(headingDeg !== null
-      ? { heading: Math.round(headingDeg * 10) / 10 }
+      ? {
+          heading: Math.round(headingDeg * 10) / 10,
+          trackDeg: Math.round(headingDeg * 10) / 10,
+        }
       : {}),
     ...(iconState?.onGround === true ? { onGround: true } : {}),
     source: 'rendered_icon_lock',
@@ -2430,7 +3293,10 @@ export function lockTrailToRenderedIcon(
     timeValid.push(pt);
   }
 
-  // 2. Forward nose-plane clip & `< 60 m` near-icon clip from trailing end
+  // 2. Stage 3.0.8 Circuit-Loop-Safe Tail-Anchor Clearance Trimming:
+  // ONLY inspect the final 1–2 poll fixes (`index >= N - 2`) within `dt <= 15s`,
+  // `dist < 1,200 m`, and local segment deflection `< 25°`. NEVER scan backward
+  // through historical breadcrumbs in the forward half-plane!
   const cosLat = Math.cos((iconLat * Math.PI) / 180);
   const degToRad = Math.PI / 180;
   const hasHeading = headingDeg !== null;
@@ -2439,70 +3305,52 @@ export function lockTrailToRenderedIcon(
   const uNorth = hasHeading ? Math.cos(hdgRad) : 0;
 
   const dotAheadOfIcon = (pt) => {
-    const eastM = (pt.lon - iconLon) * degToRad * EARTH_RADIUS_M * cosLat;
+    const eastM =
+      shortestDeltaLon(iconLon, pt.lon) * degToRad * EARTH_RADIUS_M * cosLat;
     const northM = (pt.lat - iconLat) * degToRad * EARTH_RADIUS_M;
     return eastM * uEast + northM * uNorth;
   };
 
-  let endIdx = timeValid.length;
+  const rawCount = timeValid.length;
+  const tailFloorIdx = Math.max(
+    0,
+    rawCount - Math.max(1, Math.round(maxTailPollFixes)),
+  );
+  let endIdx = rawCount;
   let strippedNearIconCount = 0;
   let strippedNoseOvershootCount = 0;
 
-  // First trim any trailing points within `< 60 m` of `P_icon`
-  while (endIdx > 0) {
+  while (endIdx > tailFloorIdx) {
     const pt = timeValid[endIdx - 1];
     const distM = haversineMeters(pt.lat, pt.lon, iconLat, iconLon);
+    const dtFromIcon =
+      tIconSec > 0 && Number.isFinite(pt.t) ? tIconSec - pt.t : 0;
+    if (dtFromIcon > maxTailDtSec) break;
+
     if (distM < minSepM) {
       endIdx -= 1;
       strippedNearIconCount += 1;
-    } else {
-      break;
+      continue;
     }
-  }
 
-  // Next identify trailing contiguous run within `<= 120 km` projecting ahead
-  // of `P_icon`'s nose (`dot(P_i - P_icon, u_heading) > 0`).
-  if (hasHeading && endIdx > 0) {
-    let aheadStart = endIdx;
-    while (aheadStart > 0) {
-      const pt = timeValid[aheadStart - 1];
-      const distM = haversineMeters(pt.lat, pt.lon, iconLat, iconLon);
-      if (distM < minSepM) {
-        aheadStart -= 1;
+    if (hasHeading && distM < maxTailDistM && dotAheadOfIcon(pt) > 0) {
+      let localDeflDeg = 0;
+      if (endIdx >= 2) {
+        const prevPt = timeValid[endIdx - 2];
+        if (haversineMeters(prevPt.lat, prevPt.lon, pt.lat, pt.lon) >= 5) {
+          localDeflDeg = angleDiffDeg(
+            initialBearingDeg(prevPt, pt),
+            headingDeg,
+          );
+        }
+      }
+      if (localDeflDeg < maxTailDeflectionDeg) {
+        endIdx -= 1;
+        strippedNoseOvershootCount += 1;
         continue;
       }
-      if (distM <= noseClipRadiusM && dotAheadOfIcon(pt) > 0) {
-        aheadStart -= 1;
-      } else {
-        break;
-      }
     }
-    if (aheadStart < endIdx) {
-      const trailingAheadSlice = timeValid.slice(aheadStart, endIdx);
-      if (!isVerifiedTurnLoopSlice(trailingAheadSlice, headingDeg)) {
-        for (let i = aheadStart; i < endIdx; i += 1) {
-          const distM = haversineMeters(
-            timeValid[i].lat,
-            timeValid[i].lon,
-            iconLat,
-            iconLon,
-          );
-          if (distM < minSepM) strippedNearIconCount += 1;
-          else strippedNoseOvershootCount += 1;
-        }
-        endIdx = aheadStart;
-      }
-    }
-    // Re-strip any newly exposed trailing `< 60 m` points
-    while (endIdx > 0) {
-      const pt = timeValid[endIdx - 1];
-      if (haversineMeters(pt.lat, pt.lon, iconLat, iconLon) < minSepM) {
-        endIdx -= 1;
-        strippedNearIconCount += 1;
-      } else {
-        break;
-      }
-    }
+    break;
   }
 
   const priorPoints = timeValid.slice(0, endIdx);
@@ -2575,10 +3423,11 @@ export function classifyAircraftOrigin(
       originArc: null,
     };
   }
+  const firstBaroM =
+    finiteNum(first.baroAltM) ??
+    (finiteNum(first.altMeters) !== null ? finiteNum(first.altMeters) : null);
   const firstAltFeet =
-    first.altMeters !== undefined && first.altMeters !== null
-      ? Math.round(first.altMeters * FEET_PER_METER)
-      : null;
+    firstBaroM !== null ? Math.round(firstBaroM * FEET_PER_METER) : null;
   const startsOnGround = Boolean(
     !directOriginArcToIcon &&
     (first.onGround === true ||
@@ -2624,7 +3473,7 @@ export function classifyAircraftOrigin(
           fromLon: originAirport.lon,
           toLat: first.lat,
           toLon: first.lon,
-          toAltMeters: first.altMeters ?? 0,
+          toAltMeters: resolveVertexRenderAltM(first),
           distanceKm: Math.round(distKm * 10) / 10,
           label: `${depCode} DEP`, // i18n-ignore: aviation departure code
           color: arcColor,
@@ -2648,7 +3497,7 @@ export function classifyAircraftOrigin(
           fromLon: sArc.fromLon,
           toLat: first.lat,
           toLon: first.lon,
-          toAltMeters: first.altMeters ?? 0,
+          toAltMeters: resolveVertexRenderAltM(first),
           distanceKm: Math.round(distKm * 10) / 10,
           label: sArc.label || `${sArc.fromCode || 'ORIG'} DEP`, // i18n-ignore: aviation departure code
           color: arcColor,
@@ -2668,19 +3517,17 @@ export function classifyAircraftOrigin(
 }
 
 /**
- * Stage 3.0.5 — Strict `>= 5.0 km / >= 4.0 kt` Transit Gate on `ANCHORED`
- * Vessels & AMSA ATON Beacons (`CLEAROCEAN MARAUDER` fix):
- *  - Detects AMSA ATON contacts -> `NAVIGATION AID (ATON)` card badge, `points: []`,
- *    `hideStartDot: true`.
- *  - Classifies `ANCHORED` when `speed <= 1.8 kt`, `navStatus in [1, 5]`, or
- *    `FOR ORDER`/`ORDERS`/`ANCHOR` destination with `speed <= 2.2 kt`.
+ * Stage 3.0.5 / 3.0.8 — Hard `2.2 kt` Physical Guard + Strict `>= 5.0 km / >= 4.0 kt`
+ * Transit Gate on `ANCHORED` Vessels & AMSA ATON Beacons (`MSC KATYA R.`,
+ * `V GAS OHIO`, & `CLEAROCEAN MARAUDER` fix):
+ *  - UNCONDITIONAL HARD PHYSICAL SPEED GUARD: if `!Number.isFinite(speedKt) || speedKt > 2.2`,
+ *    NEVER classify as `ANCHORED` or `ATON` regardless of `navStatus`, `destination`,
+ *    or point spread!
+ *  - Below `<= 2.2 kt` (non-ATON), classifies `ANCHORED` ONLY when:
+ *    `(speedKt <= 1.8 || ((navStatus in [1, 5] || FOR_ORDER/ANCHOR dest) && speedKt <= 2.2))`
+ *    AND `(speedKt <= 0.5 || navStatus in [1, 5] || (distinctFixes >= 2 && spanSec >= 600 && boundingRadiusM <= 1800))`.
  *  - Requires `>= 4` consecutive fixes with `speed >= 4.0 kt` covering `>= 5.0 km`
  *    net displacement away from the current hull within the past `6 hours`.
- *  - Without a verified recent transit, clears wake polyline to `[]` and hides
- *    the start dot completely (`hideStartDot: true`).
- *  - When a genuine recent transit exists, truncates cleanly where speed dropped
- *    `< 3.0 kt` entering the `2,000 m` anchorage zone and connects one straight
- *    segment directly to the hull (zero post-arrival chain squiggles).
  */
 export function filterClientVesselAnchorJitter(
   points = [],
@@ -2713,47 +3560,86 @@ export function filterClientVesselAnchorJitter(
         .sort((a, b) => (a.t || 0) - (b.t || 0))
     : [];
   const latestSpeed =
-    speedKt !== null && Number.isFinite(Number(speedKt))
+    speedKt !== null &&
+    speedKt !== undefined &&
+    Number.isFinite(Number(speedKt))
       ? Number(speedKt)
       : sorted.length > 0 && Number.isFinite(sorted[sorted.length - 1].speed)
         ? sorted[sorted.length - 1].speed
         : null;
 
-  const aton = classifyClientVesselAton({
-    mmsi,
-    name,
-    shipType,
-    aisMsgType,
-    speedKt: latestSpeed,
-    isVirtual,
-  });
-  if (aton.isAton) {
-    const anchorRef = sorted.length > 0 ? sorted[sorted.length - 1] : null;
-    return {
-      points: [],
-      isAton: true,
-      isAnchored: true,
-      totalDisplacementMeters: 0,
-      suppressWakeSpike: true,
-      hasExternalApproach: false,
-      hasVerifiedRecentTransit: false,
-      hideStartDot: true,
-      anchorPosition: anchorRef,
-      statusBadge: 'NAVIGATION AID (ATON)',
-      cardStatusBadge: 'NAVIGATION AID (ATON)',
-      suppressAnchoredBillboard: true,
-    };
+  // Stage 3.0.8 UNCONDITIONAL PHYSICAL SPEED GUARD:
+  // If `!Number.isFinite(speedKt) || speedKt > 2.2`, NEVER classify as ANCHORED or ATON!
+  const physicallyBlockedFromAnchor =
+    latestSpeed === null ||
+    !Number.isFinite(latestSpeed) ||
+    latestSpeed > ANCHOR_HARD_SPEED_GUARD_KT;
+
+  if (!physicallyBlockedFromAnchor) {
+    const aton = classifyClientVesselAton({
+      mmsi,
+      name,
+      shipType,
+      aisMsgType,
+      speedKt: latestSpeed,
+      isVirtual,
+    });
+    if (aton.isAton) {
+      const anchorRef = sorted.length > 0 ? sorted[sorted.length - 1] : null;
+      return {
+        points: [],
+        isAton: true,
+        isAnchored: true,
+        totalDisplacementMeters: 0,
+        suppressWakeSpike: true,
+        hasExternalApproach: false,
+        hasVerifiedRecentTransit: false,
+        hideStartDot: true,
+        anchorPosition: anchorRef,
+        statusBadge: 'NAVIGATION AID (ATON)',
+        cardStatusBadge: 'NAVIGATION AID (ATON)',
+        suppressAnchoredBillboard: true,
+      };
+    }
   }
 
   const navStatusNum = finiteNum(navStatus);
   const isNavAnchored = navStatusNum === 1 || navStatusNum === 5;
   const isOrderDest = ANCHOR_DEST_RE.test(String(destination || ''));
 
+  const anchorRef = sorted.length > 0 ? sorted[sorted.length - 1] : null;
+  let distinctFixes = 0;
+  let boundingRadiusM = 0;
+  for (let i = 0; i < sorted.length; i += 1) {
+    const pt = sorted[i];
+    if (
+      i === 0 ||
+      Math.abs((pt.t || 0) - (sorted[i - 1].t || 0)) >= 1 ||
+      pt.lat !== sorted[i - 1].lat ||
+      pt.lon !== sorted[i - 1].lon
+    ) {
+      distinctFixes += 1;
+    }
+    if (anchorRef) {
+      const d = haversineMeters(pt.lat, pt.lon, anchorRef.lat, anchorRef.lon);
+      if (d > boundingRadiusM) boundingRadiusM = d;
+    }
+  }
+  const spanSec =
+    sorted.length >= 2
+      ? Math.max(0, (sorted[sorted.length - 1].t || 0) - (sorted[0].t || 0))
+      : 0;
+
   const isAnchored =
-    Boolean(isStationaryBeacon) ||
-    isNavAnchored ||
-    (latestSpeed !== null && latestSpeed <= swellSpeedKt) ||
-    (isOrderDest && (latestSpeed === null || latestSpeed <= orderSpeedKt));
+    !physicallyBlockedFromAnchor &&
+    (Boolean(isStationaryBeacon) ||
+      ((latestSpeed <= swellSpeedKt ||
+        ((isNavAnchored || isOrderDest) && latestSpeed <= orderSpeedKt)) &&
+        (latestSpeed <= anchorSpeedKt ||
+          isNavAnchored ||
+          (distinctFixes >= 2 &&
+            spanSec >= ANCHOR_MIN_SPAN_SEC &&
+            boundingRadiusM <= ANCHOR_BOUNDING_RADIUS_M))));
 
   const badgeLabel = isAnchored
     ? isStationaryBeacon
@@ -2777,7 +3663,6 @@ export function filterClientVesselAnchorJitter(
       suppressAnchoredBillboard: isAnchored,
     };
   }
-  const anchorRef = sorted[sorted.length - 1];
 
   if (!isAnchored) {
     const microFiltered = [];
@@ -3410,6 +4295,82 @@ export function installCraftTrails(
     return { callsign: '', points: [] };
   };
 
+  const mapVrsOrAdsbdbAirport = (ap) => {
+    if (!ap || typeof ap !== 'object') return null;
+    const iata = String(ap.iata_code || ap.iata || '')
+      .trim()
+      .toUpperCase();
+    const icao = String(ap.icao_code || ap.icao || '')
+      .trim()
+      .toUpperCase();
+    const code =
+      iata ||
+      icao ||
+      String(ap.code || '')
+        .trim()
+        .toUpperCase();
+    const lat = finiteNum(ap.latitude ?? ap.lat);
+    const lon = finiteNum(ap.longitude ?? ap.lon ?? ap.lng);
+    if (!code || lat === null || lon === null) return null;
+    return {
+      code,
+      iata: iata || null,
+      icao: icao || null,
+      name: String(ap.name || code).trim(),
+      lat,
+      lon,
+    };
+  };
+
+  const parseVrsClientRoutePayload = (data, candidate, clean) => {
+    if (!data || typeof data !== 'object') return null;
+    const rawList = Array.isArray(data)
+      ? data
+      : Array.isArray(data._airports)
+        ? data._airports
+        : Array.isArray(data.airports)
+          ? data.airports
+          : Array.isArray(data.route_airports)
+            ? data.route_airports
+            : Array.isArray(data.stops)
+              ? data.stops
+              : [];
+    const airports = rawList.map(mapVrsOrAdsbdbAirport).filter(Boolean);
+    if (airports.length >= 2) {
+      const multiLegs = [];
+      for (let k = 0; k < airports.length - 1; k += 1) {
+        multiLegs.push({
+          originAirport: airports[k],
+          destinationAirport: airports[k + 1],
+        });
+      }
+      return {
+        originAirport: airports[0],
+        destinationAirport: airports[airports.length - 1],
+        multiLegs,
+        source:
+          candidate !== clean
+            ? 'browser_vrs_standing_data_alias'
+            : 'browser_vrs_standing_data',
+        ...(candidate !== clean ? { resolvedAlias: candidate } : {}),
+      };
+    }
+    const originAirport = mapVrsOrAdsbdbAirport(data.origin);
+    const destinationAirport = mapVrsOrAdsbdbAirport(data.destination);
+    if (originAirport || destinationAirport) {
+      return {
+        originAirport,
+        destinationAirport,
+        source:
+          candidate !== clean
+            ? 'browser_vrs_standing_data_alias'
+            : 'browser_vrs_standing_data',
+        ...(candidate !== clean ? { resolvedAlias: candidate } : {}),
+      };
+    }
+    return null;
+  };
+
   const fetchClientCallsignRoute = async (rawCallsign, signal) => {
     const clean = String(rawCallsign || '')
       .trim()
@@ -3421,27 +4382,6 @@ export function installCraftTrails(
       return cached.value;
     }
     const candidates = [clean, ...expandClientCallsignAliases(clean)];
-    const mapAp = (ap) => {
-      if (!ap || typeof ap !== 'object') return null;
-      const iata = String(ap.iata_code || ap.iata || '')
-        .trim()
-        .toUpperCase();
-      const icao = String(ap.icao_code || ap.icao || '')
-        .trim()
-        .toUpperCase();
-      const code = iata || icao;
-      const lat = finiteNum(ap.latitude ?? ap.lat);
-      const lon = finiteNum(ap.longitude ?? ap.lon ?? ap.lng);
-      if (!code || lat === null || lon === null) return null;
-      return {
-        code,
-        iata: iata || null,
-        icao: icao || null,
-        name: String(ap.name || code).trim(),
-        lat,
-        lon,
-      };
-    };
     for (let i = 0; i < candidates.length; i += 1) {
       const candidate = candidates[i];
       try {
@@ -3454,29 +4394,53 @@ export function installCraftTrails(
           signal && timeoutSignal && typeof AbortSignal.any === 'function'
             ? AbortSignal.any([signal, timeoutSignal])
             : timeoutSignal || signal;
-        const resp = await doFetch(
-          `https://api.adsbdb.com/v0/callsign/${encodeURIComponent(candidate)}`,
-          {
-            headers: { Accept: 'application/json' },
-            ...(combinedSignal ? { signal: combinedSignal } : {}),
-          },
-        );
-        if (!resp || !resp.ok) continue;
-        const data = await resp.json().catch(() => null);
-        const fr = data?.response?.flightroute || data?.flightroute || null;
-        if (!fr || typeof fr !== 'object') continue;
-        const originAirport = mapAp(fr.origin);
-        const destinationAirport = mapAp(fr.destination);
-        if (!originAirport && !destinationAirport) continue;
-        const value = {
-          originAirport,
-          destinationAirport,
-          source:
-            candidate !== clean
-              ? 'browser_adsbdb_cors_alias'
-              : 'browser_adsbdb_cors',
-          ...(candidate !== clean ? { resolvedAlias: candidate } : {}),
-        };
+
+        const prefix2 = candidate.slice(0, 2);
+        const vrsPromise = (async () => {
+          const resp = await doFetch(
+            `https://vrs-standing-data.adsb.lol/routes/${encodeURIComponent(prefix2)}/${encodeURIComponent(candidate)}.json`,
+            {
+              headers: { Accept: 'application/json' },
+              ...(combinedSignal ? { signal: combinedSignal } : {}),
+            },
+          );
+          if (!resp || !resp.ok) return null;
+          const data = await resp.json().catch(() => null);
+          return parseVrsClientRoutePayload(data, candidate, clean);
+        })().catch(() => null);
+
+        const adsbdbPromise = (async () => {
+          const resp = await doFetch(
+            `https://api.adsbdb.com/v0/callsign/${encodeURIComponent(candidate)}`,
+            {
+              headers: { Accept: 'application/json' },
+              ...(combinedSignal ? { signal: combinedSignal } : {}),
+            },
+          );
+          if (!resp || !resp.ok) return null;
+          const data = await resp.json().catch(() => null);
+          const fr = data?.response?.flightroute || data?.flightroute || null;
+          if (!fr || typeof fr !== 'object') return null;
+          const originAirport = mapVrsOrAdsbdbAirport(fr.origin);
+          const destinationAirport = mapVrsOrAdsbdbAirport(fr.destination);
+          if (!originAirport && !destinationAirport) return null;
+          return {
+            originAirport,
+            destinationAirport,
+            source:
+              candidate !== clean
+                ? 'browser_adsbdb_cors_alias'
+                : 'browser_adsbdb_cors',
+            ...(candidate !== clean ? { resolvedAlias: candidate } : {}),
+          };
+        })().catch(() => null);
+
+        const [vrsRes, adsbdbRes] = await Promise.all([
+          vrsPromise,
+          adsbdbPromise,
+        ]);
+        const value = vrsRes || adsbdbRes;
+        if (!value) continue;
         clientRouteCache.set(clean, { at: Date.now(), value });
         if (clientRouteCache.size > 128) {
           clientRouteCache.delete(clientRouteCache.keys().next().value);
@@ -3505,6 +4469,7 @@ export function installCraftTrails(
     source,
     originLabel,
     originArc = null,
+    runwayOriginMarker = null,
     directOriginArcToIcon = false,
     originPixelOffset = null,
     anchoredOnly = false,
@@ -3512,6 +4477,7 @@ export function installCraftTrails(
     isAton = false,
     statusBadge = '',
     cardStatusBadge = '',
+    headerStatusBadge = '',
     stalePill = '',
     posEpochSec = null,
     routeLabel = '',
@@ -3526,6 +4492,7 @@ export function installCraftTrails(
     altitudeOffsetM = 0,
     altitudeScale = 1,
     meshAltitudeM = null,
+    meshBaroAltM = null,
     finalPosition = null,
     finalCartesian = null,
     totalWakeLengthKm = null,
@@ -3548,6 +4515,7 @@ export function installCraftTrails(
         source,
         originLabel,
         originArc,
+        runwayOriginMarker,
         directOriginArcToIcon,
         originPixelOffset,
         anchoredOnly,
@@ -3561,6 +4529,7 @@ export function installCraftTrails(
         altitudeOffsetM,
         altitudeScale,
         meshAltitudeM,
+        meshBaroAltM,
         finalPosition,
         finalCartesian,
         totalWakeLengthKm,
@@ -3587,6 +4556,9 @@ export function installCraftTrails(
             source,
             originLabel,
             originArc: originArc ? { ...originArc } : null,
+            runwayOriginMarker: runwayOriginMarker
+              ? { ...runwayOriginMarker }
+              : null,
             directOriginArcToIcon: Boolean(directOriginArcToIcon),
             originPromoteAnchor: directOriginArcToIcon ? { ...headPos } : null,
             lastSyncedHead: { ...headPos },
@@ -3596,14 +4568,18 @@ export function installCraftTrails(
             altitudeOffsetM,
             altitudeScale,
             meshAltitudeM,
+            meshBaroAltM,
             omitTrackStartBanner: Boolean(omitTrackStartBanner),
           }
         : null;
     } else if (kind === 'vessel') {
-      if (cardStatusBadge || stalePill || isAton) {
+      const resolvedHeaderBadge =
+        headerStatusBadge || cardStatusBadge || stalePill || '';
+      if (resolvedHeaderBadge || cardStatusBadge || stalePill || isAton) {
         targetWindow.__OLIV_SELECTED_VESSEL_STATUS__ = {
           mmsi: id,
           badge: cardStatusBadge || '',
+          headerBadge: resolvedHeaderBadge,
           isAton: Boolean(isAton),
           isAnchored: Boolean(anchoredOnly || cardStatusBadge === 'ANCHORED'),
           anchoredOnly: Boolean(anchoredOnly),
@@ -3637,6 +4613,8 @@ export function installCraftTrails(
       source: source || 'unknown',
       originLabel: originLabel || '',
       hasOriginArc: Boolean(originArc),
+      hasRunwayRamp: Boolean(runwayOriginMarker),
+      runwayOriginMarker: runwayOriginMarker ? { ...runwayOriginMarker } : null,
       directOriginArcToIcon: Boolean(directOriginArcToIcon),
       originArc: originArc ? { ...originArc } : null,
       originStatus: originStatus ? { ...originStatus } : null,
@@ -3653,6 +4631,8 @@ export function installCraftTrails(
       isAton: Boolean(isAton),
       statusBadge: statusBadge || '',
       cardStatusBadge: cardStatusBadge || '',
+      headerStatusBadge:
+        headerStatusBadge || cardStatusBadge || stalePill || '',
       stalePill: stalePill || '',
       posEpochSec,
       omitTrackStartBanner: Boolean(omitTrackStartBanner),
@@ -3664,6 +4644,7 @@ export function installCraftTrails(
       lookbackHours,
       altitudeOffsetM,
       altitudeScale,
+      meshBaroAltM,
       updatedAt: Date.now(),
     };
     return state[kind];
@@ -3698,6 +4679,10 @@ export function installCraftTrails(
         ) ??
         sync.lastSyncedHead.altMeters ??
         0;
+      const nextBaroAltM =
+        finiteNum(live.baroAltitudeM ?? live.baroAltM) ??
+        sync.lastSyncedHead.baroAltM ??
+        nextAltM;
       const stepM = haversineMeters(
         sync.lastSyncedHead.lat,
         sync.lastSyncedHead.lon,
@@ -3711,6 +4696,8 @@ export function installCraftTrails(
         lat: nextLat,
         lon: nextLon,
         altMeters: Math.max(0, Math.round(nextAltM)),
+        renderAltM: Math.max(0, Math.round(nextAltM * 10) / 10),
+        baroAltM: Math.max(0, Math.round(nextBaroAltM * 10) / 10),
         ...(live.meshCartesian &&
         Number.isFinite(live.meshCartesian.x) &&
         Number.isFinite(live.meshCartesian.y) &&
@@ -4104,6 +5091,11 @@ export function installCraftTrails(
                 lon: Number(latestMesh.lon),
                 renderAltitudeM:
                   renderAltM !== null ? renderAltM : (sameFixBaroAltM ?? 0),
+                baroAltM:
+                  sameFixBaroAltM ??
+                  finiteNum(livePoint?.baroAltM ?? livePoint?.altMeters) ??
+                  renderAltM ??
+                  0,
                 tIconSec: finiteNum(latestMesh.tIconSec) ?? 0,
                 headingDeg: effHeading,
                 onGround: latestMesh.onGround === true,
@@ -4114,14 +5106,17 @@ export function installCraftTrails(
               ? {
                   lat: Number(livePoint.lat),
                   lon: Number(livePoint.lon),
-                  renderAltitudeM: finiteNum(livePoint.altMeters) ?? 0,
+                  renderAltitudeM:
+                    finiteNum(livePoint.renderAltM ?? livePoint.altMeters) ?? 0,
+                  baroAltM:
+                    finiteNum(livePoint.baroAltM ?? livePoint.altMeters) ?? 0,
                   tIconSec: finiteNum(livePoint.t) ?? 0,
                   headingDeg: effHeading,
                   onGround: livePoint.onGround === true,
                 }
               : null;
 
-        // Apply Timestamp + Forward Nose-Plane Clip + Exact Tail Termination + 1-Point Direct Origin-Arc Continuity
+        // Apply Timestamp + Circuit-Loop-Safe Tail Trim + Exact Tail Termination + 1-Point Direct Origin-Arc Continuity
         const locked = lockTrailToRenderedIcon(smoothed.points, iconState);
         const merged = locked.points;
         const finalPosition = locked.iconPoint
@@ -4129,6 +5124,8 @@ export function installCraftTrails(
               lat: locked.iconPoint.lat,
               lon: locked.iconPoint.lon,
               altMeters: locked.iconPoint.altMeters,
+              renderAltM: locked.iconPoint.renderAltM,
+              baroAltM: locked.iconPoint.baroAltM,
             }
           : null;
         const finalCartesian =
@@ -4140,7 +5137,8 @@ export function installCraftTrails(
             ? latestMesh.meshCartesian
             : null;
 
-        // Browser-side CORS route fallback — strictly gated through the 3-Invariant Kinematic Gate!
+        // Browser-side CORS route fallback (`vrs-standing-data.adsb.lol` + `adsbdb.com`) —
+        // strictly gated through the 3-Invariant Kinematic Gate (+ 65 km TMA SID exemption)!
         if (!serverOriginAirport && !serverInboundOnly && resolvedCallsign) {
           const clientRoute = await fetchClientCallsignRoute(
             resolvedCallsign,
@@ -4150,28 +5148,53 @@ export function installCraftTrails(
             return null;
           }
           if (clientRoute) {
-            const verdict = validateClientRouteKinematics(clientRoute, {
-              p0: merged[0] || livePoint || null,
-              pNow:
-                finalPosition || merged[merged.length - 1] || livePoint || null,
-              liveTrackDeg: effHeading,
-              points: merged,
-            });
-            if (verdict.valid) {
+            const legCandidates =
+              Array.isArray(clientRoute.multiLegs) &&
+              clientRoute.multiLegs.length > 0
+                ? clientRoute.multiLegs
+                : [clientRoute];
+            let matchedLeg = null;
+            let bestInbound = null;
+            for (let li = 0; li < legCandidates.length; li += 1) {
+              const leg = legCandidates[li];
+              const verdict = validateClientRouteKinematics(leg, {
+                p0: merged[0] || livePoint || null,
+                pNow:
+                  finalPosition ||
+                  merged[merged.length - 1] ||
+                  livePoint ||
+                  null,
+                liveTrackDeg: effHeading,
+                points: merged,
+              });
+              if (verdict.valid) {
+                matchedLeg = leg;
+                break;
+              }
+              if (
+                !bestInbound &&
+                verdict.inboundOnly &&
+                verdict.inboundAirport
+              ) {
+                bestInbound = verdict;
+              }
+            }
+            if (matchedLeg) {
               serverRouteRejected = false;
-              if (clientRoute.originAirport) {
-                serverOriginAirport = clientRoute.originAirport;
+              if (matchedLeg.originAirport) {
+                serverOriginAirport = matchedLeg.originAirport;
               }
-              if (!serverDestAirport && clientRoute.destinationAirport) {
-                serverDestAirport = clientRoute.destinationAirport;
+              if (!serverDestAirport && matchedLeg.destinationAirport) {
+                serverDestAirport = matchedLeg.destinationAirport;
               }
-            } else if (verdict.inboundOnly && verdict.inboundAirport) {
+            } else if (bestInbound) {
               serverOriginAirport = null;
-              serverDestAirport = verdict.inboundAirport;
+              serverDestAirport = bestInbound.inboundAirport;
               serverInboundOnly = true;
               serverRouteRejected = false;
               serverRouteLabel =
-                verdict.routeLabel || `→ ${verdict.inboundAirport.code}`;
+                bestInbound.routeLabel ||
+                `→ ${bestInbound.inboundAirport.code}`;
             } else {
               serverRouteRejected = true;
             }
@@ -4190,16 +5213,34 @@ export function installCraftTrails(
           directOriginArcToIcon: locked.directOriginArcToIcon,
           iconPoint: locked.iconPoint,
         });
+
+        // Stage 3.0.8 TMA SID 4-Band 3D Runway Climb Ramp (`TGW59` `MEL -> SIN` fix):
+        // Whenever a validated departure's earliest airborne fix P_0 is within
+        // <= 45 km of ORIGIN and <= 18,000 ft barometric, prepend a curved 4-band
+        // 3D climb ramp from ORIGIN (baroAltM = 0) into P_0 and display `<ORIGIN> DEP`.
+        const runwayRamp =
+          !serverInboundOnly &&
+          serverOriginAirport &&
+          !originMeta.startsOnGround &&
+          merged.length >= 1
+            ? buildRunwayClimbRamp(serverOriginAirport, merged[0], {
+                nextFix: merged[1] || null,
+              })
+            : null;
+        const runwayOriginMarker = runwayRamp ? runwayRamp.originMarker : null;
+        const effectiveOriginArc =
+          serverInboundOnly || runwayRamp ? null : originMeta.originArc;
         const directOriginArcActive = Boolean(
+          !runwayRamp &&
           locked.directOriginArcToIcon &&
           !serverInboundOnly &&
-          originMeta.originArc,
+          effectiveOriginArc,
         );
         const origCode = serverInboundOnly
           ? ''
           : serverOriginAirport?.code ||
             serverOriginAirport?.iata ||
-            originMeta.originArc?.fromCode ||
+            effectiveOriginArc?.fromCode ||
             '';
         const destCode =
           serverDestAirport?.code || serverDestAirport?.iata || '';
@@ -4213,13 +5254,16 @@ export function installCraftTrails(
                 : destCode
                   ? `→ ${destCode}`
                   : '');
-        // Stage 3.0.7: Antimeridian-safe local-meter ENU Centripetal Catmull-Rom +
-        // Monotone PCHIP altitude + Sparse-Gap Climb Subdivision + >= 150 m
-        // anti-loop anchor clearance (poll/select time ONLY, never per-frame)
+        // Stage 3.0.7 / 3.0.8: Antimeridian-safe local-meter ENU Centripetal Catmull-Rom +
+        // Heading-Tangent Hairpin Curves + Monotone PCHIP baro/render altitude +
+        // Circuit-Loop-Safe tail-anchor clearance (poll/select time ONLY, never per-frame)
+        const splineInput = runwayRamp
+          ? [...runwayRamp.points.slice(0, -1), ...merged]
+          : merged;
         const splineRes =
-          !directOriginArcActive && merged.length >= 2
-            ? buildAerodynamicAircraftSpline(merged, {
-                meshPoint: finalPosition || merged[merged.length - 1],
+          !directOriginArcActive && splineInput.length >= 2
+            ? buildAerodynamicAircraftSpline(splineInput, {
+                meshPoint: finalPosition || splineInput[splineInput.length - 1],
                 liveTrackDeg: effHeading,
               })
             : null;
@@ -4238,7 +5282,7 @@ export function installCraftTrails(
           kind: 'aircraft',
           id,
           callsign: resolvedCallsign,
-          points: splineRes ? splineRes.points : merged,
+          points: splineRes ? splineRes.points : splineInput,
           rawPointCount: merged.length,
           staticPoints: splineRes ? splineRes.staticPoints : null,
           anchorBearingDeg: splineRes ? splineRes.anchorBearingDeg : null,
@@ -4247,6 +5291,7 @@ export function installCraftTrails(
           splineMeta: splineRes
             ? {
                 subdividedTurnCount: splineRes.subdividedTurnCount,
+                hairpinGuidedCount: splineRes.hairpinGuidedCount || 0,
                 sparseClimbGapCount: splineRes.sparseClimbGapCount,
                 trimmedAnchorClearanceCount:
                   splineRes.trimmedAnchorClearanceCount,
@@ -4257,8 +5302,11 @@ export function installCraftTrails(
             : null,
           color,
           source,
-          originLabel: originMeta.originLabel,
-          originArc: serverInboundOnly ? null : originMeta.originArc,
+          originLabel: runwayOriginMarker
+            ? runwayOriginMarker.label
+            : originMeta.originLabel,
+          originArc: effectiveOriginArc,
+          runwayOriginMarker,
           directOriginArcToIcon: directOriginArcActive,
           originPixelOffset: { x: 22, y: -26 },
           originStatus: originMeta,
@@ -4268,6 +5316,8 @@ export function installCraftTrails(
           altitudeOffsetM,
           altitudeScale,
           meshAltitudeM: renderAltM,
+          meshBaroAltM:
+            finalPosition?.baroAltM ?? sameFixBaroAltM ?? renderAltM ?? null,
           finalPosition,
           finalCartesian,
           iconLockMeta: {
@@ -4280,20 +5330,26 @@ export function installCraftTrails(
             directOriginArcToIcon: directOriginArcActive,
             tailGapMeters: locked.tailGapMeters,
           },
-          omitTrackStartBanner: !originMeta.startsOnGround,
+          omitTrackStartBanner: !originMeta.startsOnGround && !runwayRamp,
         });
       }
 
-      // Vessel AMSA ATON & strict Stage 3.0.5 >= 5.0 km / >= 4.0 kt / 4-fix 6h anchored gate
+      // Vessel AMSA ATON & Stage 3.0.8 Hard `2.2 kt` Physical Guard + Unclipped Header Pills
+      resolvedVesselName = sanitizeClientVesselName(resolvedVesselName);
       const nowSec = Math.floor(Date.now() / 1000);
-      const isBeacon = isStationaryBeaconText(
-        resolvedVesselName,
-        vesselType,
-        isVirtual,
-        id,
-        speedKt,
-      );
-      const jitter = filterClientVesselAnchorJitter(mergedRaw, speedKt, {
+      const vesselSpeedVal = finiteNum(speedKt);
+      const physicallyUnderway =
+        vesselSpeedVal === null || vesselSpeedVal > ANCHOR_HARD_SPEED_GUARD_KT;
+      const isBeacon =
+        !physicallyUnderway &&
+        isStationaryBeaconText(
+          resolvedVesselName,
+          vesselType,
+          isVirtual,
+          id,
+          vesselSpeedVal,
+        );
+      const jitter = filterClientVesselAnchorJitter(mergedRaw, vesselSpeedVal, {
         isStationaryBeacon: isBeacon,
         mmsi: id,
         name: resolvedVesselName,
@@ -4304,26 +5360,44 @@ export function installCraftTrails(
         isVirtual,
         nowSec,
       });
-      const isAton = Boolean(serverIsAton || jitter.isAton);
+      const isAton =
+        !physicallyUnderway && Boolean(serverIsAton || jitter.isAton);
+      const effPosEpochSec =
+        serverPosEpochSec ??
+        (mergedRaw.length > 0 ? mergedRaw[mergedRaw.length - 1].t : null);
       const stalePill =
-        serverStalePill ||
-        formatClientStalePill(
-          serverPosEpochSec ??
-            (mergedRaw.length > 0 ? mergedRaw[mergedRaw.length - 1].t : null),
-          nowSec,
-        ) ||
-        '';
-      const cardBadge = isAton
-        ? 'NAVIGATION AID (ATON)'
-        : serverCardStatusBadge ||
-          jitter.cardStatusBadge ||
-          jitter.statusBadge ||
-          (isBeacon ? 'STATIONARY' : '');
+        serverStalePill || formatClientStalePill(effPosEpochSec, nowSec) || '';
+      const rawCardBadge = physicallyUnderway
+        ? ''
+        : isAton
+          ? 'NAVIGATION AID (ATON)'
+          : serverCardStatusBadge ||
+            jitter.cardStatusBadge ||
+            jitter.statusBadge ||
+            (isBeacon ? 'STATIONARY' : '');
+      const cardBadge =
+        physicallyUnderway &&
+        /ANCHORED|STATIONARY|ATON|NAVIGATION AID/i.test(rawCardBadge)
+          ? ''
+          : rawCardBadge;
+      const headerStatusBadge = formatVesselCardHeaderStatus({
+        isAton,
+        isAnchored: Boolean(
+          !physicallyUnderway &&
+          (jitter.isAnchored || cardBadge === 'ANCHORED'),
+        ),
+        isStationaryBeacon: isBeacon,
+        speedKt: vesselSpeedVal,
+        posEpochSec: effPosEpochSec,
+        nowSec,
+        stalePill,
+      });
 
       const shouldSuppressSpike =
-        isAton ||
-        jitter.suppressWakeSpike ||
-        (serverAnchoredSuppressed && !jitter.hasVerifiedRecentTransit);
+        !physicallyUnderway &&
+        (isAton ||
+          jitter.suppressWakeSpike ||
+          (serverAnchoredSuppressed && !jitter.hasVerifiedRecentTransit));
 
       if (isStaleGeneration(kind, gen, id) || ac?.signal?.aborted) return null;
 
@@ -4352,8 +5426,9 @@ export function installCraftTrails(
           isAton,
           statusBadge: badge,
           cardStatusBadge: badgeWord,
+          headerStatusBadge,
           stalePill,
-          posEpochSec: serverPosEpochSec,
+          posEpochSec: effPosEpochSec,
           anchorPosition: anchorPt,
           originPixelOffset: { x: 28, y: -26 },
           lookbackHours: serverLookbackHours,
@@ -4412,7 +5487,7 @@ export function installCraftTrails(
         serverOmitDepBanner !== null
           ? serverOmitDepBanner
           : jitter.isAnchored ||
-            (finiteNum(speedKt) !== null && finiteNum(speedKt) <= 2.0);
+            (vesselSpeedVal !== null && vesselSpeedVal <= 2.0);
 
       if (isStaleGeneration(kind, gen, id) || ac?.signal?.aborted) return null;
 
@@ -4436,8 +5511,9 @@ export function installCraftTrails(
             : null,
         statusBadge: jitter.statusBadge || '',
         cardStatusBadge: cardBadge,
+        headerStatusBadge,
         stalePill,
-        posEpochSec: serverPosEpochSec,
+        posEpochSec: effPosEpochSec,
         lookbackHours: serverLookbackHours,
         omitDepBanner,
         landCrossingsSuppressed: serverLandCrossingsSuppressed,
@@ -4498,11 +5574,18 @@ export function installCraftTrails(
     const liveAltFt = finiteNum(
       opts.altFt ??
         meshState?.altFt ??
-        (finiteNum(opts.livePoint?.altMeters ?? meshState?.renderAltitudeM) !==
-        null
+        (finiteNum(
+          opts.livePoint?.baroAltM ??
+            meshState?.baroAltitudeM ??
+            opts.livePoint?.altMeters ??
+            meshState?.renderAltitudeM,
+        ) !== null
           ? Math.round(
               finiteNum(
-                opts.livePoint?.altMeters ?? meshState?.renderAltitudeM,
+                opts.livePoint?.baroAltM ??
+                  meshState?.baroAltitudeM ??
+                  opts.livePoint?.altMeters ??
+                  meshState?.renderAltitudeM,
               ) * FEET_PER_METER,
             )
           : null),
@@ -4554,9 +5637,9 @@ export function installCraftTrails(
     const speedKt = finiteNum(
       opts.speedKt ?? opts.speed ?? stateMatch?.speedKt,
     );
-    const vesselLabel = String(
+    const vesselLabel = sanitizeClientVesselName(
       opts.label || opts.name || stateMatch?.name || '',
-    ).trim();
+    );
     const vesselType = String(
       opts.type ||
         opts.shipType ||
@@ -4577,15 +5660,18 @@ export function installCraftTrails(
         stateMatch?.posEpochSec,
     );
     const isVirtual = Boolean(opts.virtual ?? stateMatch?.virtual);
+    const canBeAnchoredOrBeacon =
+      speedKt !== null && speedKt <= ANCHOR_HARD_SPEED_GUARD_KT;
     const isBeacon =
-      Boolean(opts.isStationaryBeacon) ||
-      isStationaryBeaconText(
-        vesselLabel,
-        vesselType,
-        isVirtual,
-        clean,
-        speedKt,
-      );
+      canBeAnchoredOrBeacon &&
+      (Boolean(opts.isStationaryBeacon) ||
+        isStationaryBeaconText(
+          vesselLabel,
+          vesselType,
+          isVirtual,
+          clean,
+          speedKt,
+        ));
     const params = new URLSearchParams({ mmsi: clean });
     if (speedKt !== null) params.set('speed', String(speedKt));
     if (isBeacon) params.set('beacon', '1');
@@ -4599,10 +5685,11 @@ export function installCraftTrails(
     if (opts.hours && Number.isFinite(Number(opts.hours))) {
       params.set('hours', String(Math.round(Number(opts.hours))));
     } else if (
-      isBeacon ||
-      navStatus === 1 ||
-      navStatus === 5 ||
-      (speedKt !== null && speedKt <= ANCHOR_SWELL_SPEED_KT)
+      canBeAnchoredOrBeacon &&
+      (isBeacon ||
+        navStatus === 1 ||
+        navStatus === 5 ||
+        speedKt <= ANCHOR_SWELL_SPEED_KT)
     ) {
       params.set('hours', '168');
     }

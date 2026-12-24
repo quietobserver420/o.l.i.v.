@@ -50,6 +50,7 @@ import {
   OPENWATERS_USER_AGENT,
   OPENWATERS_VESSELS_URL,
   normalizeOpenWatersTrackPayload,
+  sanitizeAisVesselName,
 } from './openWatersAis.mjs';
 import {
   OPENSKY_SHARED_COOLDOWN_MS,
@@ -64,7 +65,10 @@ import {
 
 export const TRACK_UPSTREAM_TIMEOUT_MS = 4_500;
 export const TRACE_SHARD_TIMEOUT_MS = 4_500;
-export const OPENSKY_OAUTH_TIMEOUT_MS = 12_000;
+export const OPENSKY_OAUTH_TIMEOUT_MS = 10_000;
+export const OPENSKY_OAUTH_RETRY_DELAY_MS = 900;
+export const OPENSKY_UNAUTH_TIMEOUT_MS = 3_500;
+export const OPENSKY_UNAUTH_LOCKOUT_MS = 6 * 3_600_000;
 export const OPENSKY_TRACK_TIMEOUT_MS = 8_000;
 export const OPENSKY_INTERACTIVE_TAP_BUDGET_MS = 2_200;
 export const OPENSKY_COLD_FAST_WAIT_MS = 350;
@@ -77,6 +81,9 @@ export const ROUTE_ROUTESET_TIMEOUT_MS = 2_500;
 export const ROUTE_LOOKUP_TIMEOUT_MS = 2_500;
 export const ROUTE_TURNAROUND_SHIFT_DEG = 90;
 export const CALLSIGN_ROUTE_CACHE_TTL_MS = 6 * 3_600_000; // 6h
+export const TMA_SID_EXEMPT_RADIUS_KM = 65;
+export const TMA_SID_EXEMPT_MAX_ALT_FT = 22_000;
+export const TMA_SID_MIN_ROUTE_DIST_KM = 80;
 export const TRACK_CACHE_MAX_ENTRIES = 256;
 export const TRACK_CACHE_MAX_BYTES = 12 * 1024 * 1024;
 export const TRACK_CACHE_TTL_MS = 15 * 60_000;
@@ -89,9 +96,12 @@ export const ROTORCRAFT_HOVER_DEDUPE_M = 45;
 export const ANCHOR_SPEED_THRESHOLD_KT = 0.5;
 export const ANCHOR_SWELL_SPEED_KT = 1.8;
 export const ANCHOR_ORDER_SPEED_KT = 2.2;
+export const ANCHOR_HARD_SPEED_GUARD_KT = 2.2;
 export const ANCHOR_LOW_SPEED_KT = 2.5;
 export const ANCHOR_JITTER_RADIUS_M = 80;
 export const ANCHOR_SWING_RADIUS_M = 2_000;
+export const ANCHOR_BOUNDING_RADIUS_M = 1_800;
+export const ANCHOR_MIN_SPAN_SEC = 600;
 export const ANCHOR_MIN_DISPLACEMENT_M = 5_000;
 export const ANCHOR_TRANSIT_MIN_FIXES = 4;
 export const ANCHOR_TRANSIT_MIN_SPEED_KT = 4.0;
@@ -106,6 +116,8 @@ export const VESSEL_ANCHORED_LOOKBACK_HOURS = 168; // 7 days (72h-168h window)
 export const ADSB_FI_TRACES_BASE = 'https://globe.adsb.fi/data/traces';
 export const GLOBE_ADSB_LOL_TRACES_BASE = 'https://globe.adsb.lol/data/traces';
 export const ADSB_LOL_TRACES_BASE = GLOBE_ADSB_LOL_TRACES_BASE;
+export const VRS_STANDING_DATA_ROUTES_BASE =
+  'https://vrs-standing-data.adsb.lol/routes';
 export const HEXDB_ROUTE_URL = 'https://hexdb.io/api/v1/route/icao';
 export const ADSB_LOL_ROUTESET_V2_URL = 'https://api.adsb.lol/v2/routeset';
 export const ADSB_LOL_ROUTESET_V0_URL = 'https://api.adsb.lol/api/0/routeset';
@@ -162,6 +174,7 @@ const BUILTIN_FALLBACK_AIRPORTS = Object.freeze([
   ['YPPF', '', 'Parafield', -34.7933, 138.6331],
   ['YPED', '', 'RAAF Base Edinburgh', -34.7025, 138.6208],
   ['NZAA', 'AKL', 'Auckland', -37.0082, 174.785],
+  ['NZCH', 'CHC', 'Christchurch', -43.4894, 172.5322],
   ['WSSS', 'SIN', 'Singapore Changi', 1.3502, 103.9944],
   ['VTBS', 'BKK', 'Bangkok Suvarnabhumi', 13.6811, 100.7475],
   ['EFHK', 'HEL', 'Helsinki Vantaa', 60.3172, 24.9633],
@@ -265,7 +278,7 @@ function normalizeRouteAirportObject(raw, fallbackCode = '') {
     const code =
       iata ||
       icao ||
-      String(fallbackCode || '')
+      String(raw.code || fallbackCode || '')
         .trim()
         .toUpperCase();
     const lat = Number(raw.lat ?? raw.latitude);
@@ -412,7 +425,7 @@ export function parseAdsbdbCallsignResponse(payload) {
         originCode: midpointAirport.code,
         destCode: destinationAirport.code,
         originAirport: midpointAirport,
-        destinationAirport,
+        destinationAirport: destinationAirport,
         source: 'adsbdb',
       });
     }
@@ -472,6 +485,88 @@ export function parseHexdbRouteResponse(payload) {
     destinationAirport,
     ...(multiLegs.length > 0 ? { multiLegs } : {}),
     source: 'hexdb',
+  };
+}
+
+/**
+ * Stage 3.0.8 — Parse static CC0 `https://vrs-standing-data.adsb.lol/routes/<XX>/<CALLSIGN>.json`
+ * (hourly GitHub Pages CDN, 0 `api.adsb.lol` quota cost, supporting single-leg
+ * and multi-stop airport arrays + airport code strings).
+ */
+export function parseVrsStandingDataRouteResponse(payload) {
+  if (!payload || typeof payload !== 'object') return null;
+  const entry = Array.isArray(payload) ? { airports: payload } : payload;
+  if (entry.plausible === 0 || entry.plausible === false) return null;
+
+  const airportsArr = Array.isArray(entry._airports)
+    ? entry._airports
+    : Array.isArray(entry.airports)
+      ? entry.airports
+      : Array.isArray(entry.route_airports)
+        ? entry.route_airports
+        : Array.isArray(entry.stops)
+          ? entry.stops
+          : [];
+  const rawCodes = String(
+    entry._airport_codes_iata ||
+      entry.airport_codes ||
+      entry.route ||
+      entry.codes ||
+      '',
+  )
+    .trim()
+    .toUpperCase();
+  const codeParts = rawCodes
+    ? rawCodes
+        .split(/[-→>/,\s]+/)
+        .map((c) => c.replace(/[^A-Z0-9]/g, ''))
+        .filter((c) => c.length >= 3 && c.length <= 4)
+    : [];
+
+  const chainLen = Math.max(airportsArr.length, codeParts.length);
+  const chain = [];
+  for (let i = 0; i < chainLen; i += 1) {
+    const rawItem = airportsArr[i];
+    const ap =
+      typeof rawItem === 'string'
+        ? resolveAirportByCode(rawItem)
+        : normalizeRouteAirportObject(rawItem, codeParts[i] || '');
+    if (ap) chain.push(ap);
+  }
+  if (chain.length === 0) {
+    const o = normalizeRouteAirportObject(entry.origin, codeParts[0] || '');
+    const d = normalizeRouteAirportObject(
+      entry.destination,
+      codeParts[codeParts.length - 1] || '',
+    );
+    if (o) chain.push(o);
+    if (d && (!o || d.code !== o.code)) chain.push(d);
+  }
+  if (chain.length < 2) return null;
+
+  const originAirport = chain[0];
+  const destinationAirport = chain[chain.length - 1];
+  const multiLegs = [];
+  if (chain.length >= 3) {
+    for (let i = 0; i < chain.length - 1; i += 1) {
+      if (chain[i].code !== chain[i + 1].code) {
+        multiLegs.push({
+          originCode: chain[i].code,
+          destCode: chain[i + 1].code,
+          originAirport: chain[i],
+          destinationAirport: chain[i + 1],
+          source: 'vrs_standing_data',
+        });
+      }
+    }
+  }
+  return {
+    originCode: originAirport.code,
+    destCode: destinationAirport.code,
+    originAirport,
+    destinationAirport,
+    ...(multiLegs.length > 0 ? { multiLegs } : {}),
+    source: 'vrs_standing_data',
   };
 }
 
@@ -557,25 +652,8 @@ export function crossTrackDistanceKm(point, origin, dest) {
 
 /**
  * Strict 3-Invariant Kinematic Corridor & Continuation-Angle Gate plus
- * Inbound Multi-Leg Recovery:
- *  - Invariant A (Origin-to-Pickup Continuation Kink Gate):
- *      When `haversineKm(ORIGIN, P_0) > 45`, requires:
- *        * `angleDiffDeg(initialBearingDeg(ORIGIN, P_0), trackDeg) <= 55`
- *        * `angleDiffDeg(initialBearingDeg(ORIGIN, P_now), liveTrackDeg) <= 60`
- *        * `haversineKm(ORIGIN, P_0) <= haversineKm(ORIGIN, P_now) + 25`
- *  - Invariant B (Corridor Bearing & Cross-Track Gate when DEST exists):
- *      When `dON > 60`:
- *        * `angleDiffDeg(initialBearingDeg(ORIGIN, P_now), initialBearingDeg(ORIGIN, DEST)) <= 40`
- *        * `crossTrackKm <= Math.max(140, 0.18 * dOD)`
- *        * `dON + dND <= Math.max(dOD * 1.30, dOD + 160)`
- *      When `dND > 50`:
- *        * `angleDiffDeg(liveTrackDeg, initialBearingDeg(P_now, DEST)) <= 55`
- *  - Invariant C (Climb-Gradient Overflight Physics Gate):
- *      Rejects `ORIGIN` when `P_0.altFt > 28000` and `haversineKm(ORIGIN, P_0) < 75`.
- *  - Inbound Multi-Leg Recovery:
- *      When rejected on `ORIGIN`, detects inbound flight (`<= 28°`) toward
- *      `ORIGIN` (`< 2200 km`) or `DEST` and surfaces `→ <INBOUND_AIRPORT>` with
- *      zero false departure arc.
+ * Stage 3.0.8 `65 km` TMA SID Exemption (`TGW59` `MEL -> SIN` fix) &
+ * Inbound Multi-Leg Recovery.
  */
 export function validateCandidateRouteKinematics(
   candidate,
@@ -700,81 +778,119 @@ export function validateCandidateRouteKinematics(
     const dOP0 = haversineKm(origin, effP0);
     const dON = haversineKm(origin, effPNow);
 
-    // Invariant C: Climb-Gradient Overflight Physics Gate (Stage 3.0.6: reject only
-    // impossible > 1,000 ft/km climb gradients `> 31,000 ft` within `< 32 km`,
-    // restoring `ADL DEP` on fast domestic climb-outs like `JST775`).
-    const rawP0AltFt = finiteNum(effP0.altFt);
-    const rawP0AltM = finiteNum(effP0.altMeters);
+    // Invariant C: Climb-Gradient Overflight Physics Gate (reject only
+    // impossible > 1,000 ft/km climb gradients `> 31,000 ft` within `< 32 km`).
+    const rawP0AltFt = finiteNum(effP0.baroAltFt ?? effP0.altFt);
+    const rawP0AltM = finiteNum(effP0.baroAltM ?? effP0.altMeters);
     const p0AltFt =
       rawP0AltFt !== null
         ? rawP0AltFt
         : rawP0AltM !== null
           ? rawP0AltM * FEET_PER_METER
           : null;
-    if (p0AltFt !== null && p0AltFt > 31_000 && dOP0 < 32) {
+    const rawNowAltFt = finiteNum(effPNow.baroAltFt ?? effPNow.altFt);
+    const rawNowAltM = finiteNum(effPNow.baroAltM ?? effPNow.altMeters);
+    const nowAltFt =
+      rawNowAltFt !== null
+        ? rawNowAltFt
+        : rawNowAltM !== null
+          ? rawNowAltM * FEET_PER_METER
+          : null;
+    if (
+      (p0AltFt !== null && p0AltFt > 31_000 && dOP0 < 32) ||
+      (nowAltFt !== null && nowAltFt > 31_000 && dON < 32)
+    ) {
       return checkInboundRecovery('invariant_c_high_cruise_overflight');
     }
 
-    // Invariant A: Origin-to-Pickup Continuation Kink Gate
-    if (dOP0 > 45) {
-      if (dOP0 > dON + 25) {
-        return checkInboundRecovery('invariant_a_origin_distance_regression');
-      }
-      if (Number.isFinite(trackDeg)) {
-        const bOP0 = initialBearingDeg(origin, effP0);
-        const kinkDeg = angleDiffDeg(bOP0, trackDeg);
-        if (kinkDeg > 55) {
-          return checkInboundRecovery(
-            `invariant_a_kink_${Math.round(kinkDeg)}deg`,
-          );
+    // Stage 3.0.8: `65 km` TMA SID Exemption (`TGW59` Runway-16-to-NW SID turn fix):
+    // Within `65 km` of candidate `ORIGIN` at `baroAltFt <= 22,000 ft` (requiring
+    // non-overflight `baroAltFt <= 31,000 || dO0 >= 32` and `dOD > 80 km`), exempt
+    // `ORIGIN` from Invariants A & B angular corridor rejections.
+    const dOD = dest ? haversineKm(origin, dest) : null;
+    const inTmaSidZone =
+      dON <= TMA_SID_EXEMPT_RADIUS_KM &&
+      (nowAltFt === null || nowAltFt <= TMA_SID_EXEMPT_MAX_ALT_FT) &&
+      (p0AltFt === null || p0AltFt <= TMA_SID_EXEMPT_MAX_ALT_FT) &&
+      (dOD === null || dOD > TMA_SID_MIN_ROUTE_DIST_KM);
+
+    if (!inTmaSidZone) {
+      // Invariant A: Origin-to-Pickup Continuation Kink Gate
+      if (dOP0 > 45) {
+        if (dOP0 > dON + 25) {
+          return checkInboundRecovery('invariant_a_origin_distance_regression');
+        }
+        if (Number.isFinite(trackDeg)) {
+          const bOP0 = initialBearingDeg(origin, effP0);
+          const kinkDeg = angleDiffDeg(bOP0, trackDeg);
+          if (kinkDeg > 55) {
+            return checkInboundRecovery(
+              `invariant_a_kink_${Math.round(kinkDeg)}deg`,
+            );
+          }
+        }
+        if (Number.isFinite(effLiveTrack)) {
+          const bON = initialBearingDeg(origin, effPNow);
+          const liveDiff = angleDiffDeg(bON, effLiveTrack);
+          if (liveDiff > 60) {
+            return checkInboundRecovery(
+              `invariant_a_live_heading_${Math.round(liveDiff)}deg`,
+            );
+          }
         }
       }
-      if (Number.isFinite(effLiveTrack)) {
-        const bON = initialBearingDeg(origin, effPNow);
-        const liveDiff = angleDiffDeg(bON, effLiveTrack);
-        if (liveDiff > 60) {
-          return checkInboundRecovery(
-            `invariant_a_live_heading_${Math.round(liveDiff)}deg`,
-          );
+
+      // Invariant B: Corridor Bearing & Cross-Track Gate when DEST exists
+      if (dest) {
+        const dND = haversineKm(effPNow, dest);
+        if (dON > 60 && dOD > 1) {
+          const bON = initialBearingDeg(origin, effPNow);
+          const bOD = initialBearingDeg(origin, dest);
+          const corridorDiff = angleDiffDeg(bON, bOD);
+          if (corridorDiff > 40) {
+            return checkInboundRecovery(
+              `invariant_b_corridor_bearing_${Math.round(corridorDiff)}deg`,
+            );
+          }
+          const xTrackKm = crossTrackDistanceKm(effPNow, origin, dest);
+          const maxXTrackKm = Math.max(140, 0.18 * dOD);
+          if (Number.isFinite(xTrackKm) && xTrackKm > maxXTrackKm) {
+            return checkInboundRecovery(
+              `invariant_b_cross_track_${Math.round(xTrackKm)}km`,
+            );
+          }
+          const maxSumKm = Math.max(dOD * 1.3, dOD + 160);
+          if (dON + dND > maxSumKm) {
+            return checkInboundRecovery('invariant_b_detour_sum');
+          }
+        }
+        if (dND > 50 && Number.isFinite(effLiveTrack)) {
+          const bND = initialBearingDeg(effPNow, dest);
+          const destDiff = angleDiffDeg(effLiveTrack, bND);
+          if (destDiff > 55) {
+            return checkInboundRecovery(
+              `invariant_b_dest_heading_${Math.round(destDiff)}deg`,
+            );
+          }
         }
       }
     }
 
-    // Invariant B: Corridor Bearing & Cross-Track Gate when DEST exists
-    if (dest) {
-      const dOD = haversineKm(origin, dest);
-      const dND = haversineKm(effPNow, dest);
-      if (dON > 60 && dOD > 1) {
-        const bON = initialBearingDeg(origin, effPNow);
-        const bOD = initialBearingDeg(origin, dest);
-        const corridorDiff = angleDiffDeg(bON, bOD);
-        if (corridorDiff > 40) {
-          return checkInboundRecovery(
-            `invariant_b_corridor_bearing_${Math.round(corridorDiff)}deg`,
-          );
-        }
-        const xTrackKm = crossTrackDistanceKm(effPNow, origin, dest);
-        const maxXTrackKm = Math.max(140, 0.18 * dOD);
-        if (Number.isFinite(xTrackKm) && xTrackKm > maxXTrackKm) {
-          return checkInboundRecovery(
-            `invariant_b_cross_track_${Math.round(xTrackKm)}km`,
-          );
-        }
-        const maxSumKm = Math.max(dOD * 1.3, dOD + 160);
-        if (dON + dND > maxSumKm) {
-          return checkInboundRecovery('invariant_b_detour_sum');
-        }
-      }
-      if (dND > 50 && Number.isFinite(effLiveTrack)) {
-        const bND = initialBearingDeg(effPNow, dest);
-        const destDiff = angleDiffDeg(effLiveTrack, bND);
-        if (destDiff > 55) {
-          return checkInboundRecovery(
-            `invariant_b_dest_heading_${Math.round(destDiff)}deg`,
-          );
-        }
-      }
-    }
+    return {
+      valid: true,
+      reason: inTmaSidZone ? 'tma_sid_departure_ok' : 'kinematic_corridor_ok',
+      tmaSidExempt: inTmaSidZone,
+      inboundOnly: false,
+      inboundAirport: null,
+      routeLabel:
+        origin?.code && dest?.code
+          ? `${origin.code} → ${dest.code}`
+          : origin?.code
+            ? `${origin.code} DEP`
+            : dest?.code
+              ? `→ ${dest.code}`
+              : null,
+    };
   } else if (dest) {
     // Destination-only candidate: allow only if inbound
     const dND = haversineKm(effPNow, dest);
@@ -795,6 +911,7 @@ export function validateCandidateRouteKinematics(
   return {
     valid: true,
     reason: 'kinematic_corridor_ok',
+    tmaSidExempt: false,
     inboundOnly: false,
     inboundAirport: null,
     routeLabel:
@@ -888,14 +1005,13 @@ const DEFAULT_ROUTE_HOST_BREAKER = createHostCooldownBreaker({
 });
 
 /**
- * Quota-Conserving 2-Stage Callsign Route Race:
- *  - Stage 1: Races `GET https://hexdb.io/api/v1/route/icao/<CALLSIGN>` and
- *    `GET https://api.adsbdb.com/v0/callsign/<CALLSIGN>` concurrently first
- *    (`1,500 ms` timeout + `15m` per-host breaker).
- *  - Stage 2: Queries `POST https://api.adsb.lol/v2/routeset` ONLY when BOTH
- *    `hexdb.io` and `adsbdb.com` miss (no valid corridor match) AND
- *    `api.adsb.lol` is not in `429`/timeout cooldown (conserving `adsb.lol`'s
- *    `500 req/day` keyless quota).
+ * Stage 3.0.8 Quota-Conserving 2-Stage Callsign Route Race:
+ *  - Stage 1: Races hourly CC0 `https://vrs-standing-data.adsb.lol/routes/<XX>/<CALLSIGN>.json`
+ *    (0 `api.adsb.lol` quota cost, multi-stop arrays!) concurrently with
+ *    `GET https://hexdb.io/api/v1/route/icao/<CALLSIGN>` and
+ *    `GET https://api.adsbdb.com/v0/callsign/<CALLSIGN>` (`1,500 ms` timeout).
+ *  - Stage 2: Queries `POST https://api.adsb.lol/v2/routeset` ONLY on misses or
+ *    multi-leg kinematic mismatches (conserving `api.adsb.lol`'s `500 req/day` quota).
  */
 export async function resolveCallsignRoute(
   rawCallsign,
@@ -970,6 +1086,44 @@ export async function resolveCallsignRoute(
         points: Array.isArray(points) ? points : [],
       }
     : null;
+
+  const queryVrsStandingData = async () => {
+    const host = 'vrs-standing-data.adsb.lol';
+    if (routeHostBreaker?.isOpen?.(host, now())) return null;
+    try {
+      const prefix2 = callsign.slice(0, 2);
+      const signal = AbortSignal.timeout(primaryTimeoutMs);
+      const resp = await fetchImpl(
+        `${VRS_STANDING_DATA_ROUTES_BASE}/${encodeURIComponent(prefix2)}/${encodeURIComponent(callsign)}.json`,
+        {
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': TRACK_USER_AGENT,
+          },
+          signal,
+        },
+      );
+      if (!resp.ok) {
+        if (resp.status === 403 || resp.status === 429 || resp.status >= 500) {
+          routeHostBreaker?.trip?.(
+            host,
+            resp.status,
+            TRACE_HOST_403_COOLDOWN_MS,
+            now(),
+          );
+        }
+        void resp.body?.cancel?.().catch?.(() => {});
+        return null;
+      }
+      const raw = await readResponseJsonCapped(resp, 64 * 1024, signal);
+      return parseVrsStandingDataRouteResponse(raw);
+    } catch (err) {
+      if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+        routeHostBreaker?.trip?.(host, 504, TRACE_HOST_403_COOLDOWN_MS, now());
+      }
+      return null;
+    }
+  };
 
   const queryHexdb = async () => {
     const host = 'hexdb.io';
@@ -1108,12 +1262,17 @@ export async function resolveCallsignRoute(
     return null;
   };
 
-  // Stage 1: Race hexdb.io and adsbdb.com concurrently first (1,500ms timeout).
-  // Early-resolve immediately on the first valid full corridor match so
-  // api.adsb.lol/v2/routeset is NEVER touched when either primary provider hits!
+  // Stage 1: Race vrs-standing-data.adsb.lol (static CC0 CDN, 0 quota), hexdb.io,
+  // and adsbdb.com concurrently first (1,500ms timeout). Early-resolve immediately
+  // on the first valid full corridor match so api.adsb.lol/v2/routeset is NEVER
+  // touched when any Stage 1 source hits!
   const racePrimary = () =>
     new Promise((resolve) => {
-      const primaryTasks = [queryHexdb(), queryAdsbdb()];
+      const primaryTasks = [
+        queryVrsStandingData(),
+        queryHexdb(),
+        queryAdsbdb(),
+      ];
       const collected = [];
       let remaining = primaryTasks.length;
       let settled = false;
@@ -1167,9 +1326,8 @@ export async function resolveCallsignRoute(
     !primarySelected.rejectedAll &&
     !primarySelected.inboundOnly;
 
-  // Stage 2: ALWAYS query POST api.adsb.lol/v2/routeset ({ callsign, lat, lng }, 2,500ms)
-  // whenever hexdb & adsbdb either miss OR fail Kinematic Validation Invariants A–C
-  // (e.g., FIN146 flying MEL -> BKK while adsbdb returns static BKK -> HEL).
+  // Stage 2: Query POST api.adsb.lol/v2/routeset ({ callsign, lat, lng }, 2,500ms)
+  // ONLY when Stage 1 sources miss OR fail Kinematic Validation Invariants A–C.
   let queriedRouteset = false;
   if (!primaryValid && !routeHostBreaker?.isOpen?.('api.adsb.lol', now())) {
     queriedRouteset = true;
@@ -1639,7 +1797,9 @@ export function smoothLowSpeedAircraftTrack(
 }
 
 /**
- * Deterministic AMSA-style Aids to Navigation (`ATON`) classifier:
+ * Stage 3.0.8 Deterministic AMSA-style Aids to Navigation (`ATON`) classifier
+ * with unconditional hard `2.2 kt` physical speed guard:
+ *  - If `!Number.isFinite(speedKt) || speedKt > 2.2`, NEVER classify as ATON!
  *  - `MMSI` prefix `99...` (ITU-R M.585 Aids to Navigation)
  *  - AIS Message 21 (`aisMsgType === 21`)
  *  - Explicit `ATON` ship-type label
@@ -1653,6 +1813,14 @@ export function classifyVesselAton({
   aisMsgType = null,
   speedKt = null,
 } = {}) {
+  const spd = finiteNum(speedKt);
+  if (spd === null || spd > ANCHOR_HARD_SPEED_GUARD_KT) {
+    return {
+      isAton: false,
+      reason: null,
+      cardStatusBadge: null,
+    };
+  }
   const mmsiStr = String(mmsi || '').replace(/\D/g, '');
   if (mmsiStr.startsWith('99') && mmsiStr.length >= 7) {
     return {
@@ -1677,9 +1845,8 @@ export function classifyVesselAton({
       cardStatusBadge: 'NAVIGATION AID (ATON)',
     };
   }
-  const cleanName = String(name || '').trim();
-  const spd = finiteNum(speedKt);
-  const stationary = spd === null || spd <= ANCHOR_SPEED_THRESHOLD_KT;
+  const cleanName = sanitizeAisVesselName(name);
+  const stationary = spd <= ANCHOR_SPEED_THRESHOLD_KT;
   if (cleanName && stationary && AMSA_ATON_NAME_RE.test(cleanName)) {
     return {
       isAton: true,
@@ -1714,25 +1881,58 @@ export function formatStalePositionPill(
 }
 
 /**
- * Stage 3.0.5 — Strict `>= 5.0 km / >= 4.0 kt` Transit Gate for `ANCHORED`
- * Vessels & `NAVIGATION AID (ATON)`:
- *  - Classifies `ATON` contacts (`MMSI 99...`, AIS msg-21, or stationary beacon
- *    name) -> `NAVIGATION AID (ATON)` badge, empty wake `[]`, zero start dot.
- *  - Classifies `ANCHORED` whenever:
- *      * `speed <= 1.8 kt`, OR
- *      * `navStatus` in `[1, 5]`, OR
- *      * `FOR ORDER` / `ORDERS` / `ANCHOR` destination with `speed <= 2.2 kt`, OR
- *      * explicit `isStationaryBeacon`.
- *  - Requires a verified recent sea transit — at least `4` consecutive fixes
- *    with `speed >= 4.0 kt` covering `>= 5.0 km` net displacement away from
- *    the current hull position within the past `6 hours` — before rendering
- *    any wake.
- *  - If no such transit exists (`CLEAROCEAN MARAUDER` 0.9 kt, `NIKOLAOS A`,
- *    `YANGZE 51`, `WINTER COVE` 11h stale), clears wake to `[]` and hides the
- *    start dot completely (`hideStartDot: true`).
- *  - If a genuine recent transit exists, truncates cleanly where vessel speed
- *    dropped `< 3.0 kt` entering the `2,000 m` anchorage zone and connects ONE
- *    straight segment directly to the hull (zero post-arrival chain squiggles).
+ * Stage 3.0.8 Unclipped Top-Right Vessel Card Header Freshness Pill:
+ *  - Underway (`> 2.2 kt` or non-anchored) & `POS > 30m`: `STALE · 11h` / `STALE · Xm`.
+ *  - Anchored & `POS <= 30m`: `ANCHORED` (or `STATIONARY`).
+ *  - Anchored & `POS > 30m`: `ANCHORED · Xh` (or `ANCHORED · Xm`).
+ *  - ATON (`<= 2.2 kt`): `NAVIGATION AID (ATON)`.
+ */
+export function formatVesselHeaderStatus({
+  isAton = false,
+  isAnchored = false,
+  isStationaryBeacon = false,
+  speedKt = null,
+  posEpochSec = null,
+  nowSec = Math.floor(Date.now() / 1000),
+  stalePill = null,
+} = {}) {
+  const spd = finiteNum(speedKt);
+  const physicallyUnderway = spd === null || spd > ANCHOR_HARD_SPEED_GUARD_KT;
+  if (!physicallyUnderway && isAton) return 'NAVIGATION AID (ATON)';
+
+  let ageTag = '';
+  const pos = toEpochSec(posEpochSec, null);
+  const nowS = toEpochSec(nowSec, Math.floor(Date.now() / 1000));
+  if (Number.isFinite(pos) && Number.isFinite(nowS)) {
+    const ageSec = nowS - pos;
+    if (ageSec > STALE_POS_THRESHOLD_SEC) {
+      ageTag =
+        ageSec >= 3_600
+          ? `${Math.floor(ageSec / 3_600)}h`
+          : `${Math.max(30, Math.floor(ageSec / 60))}m`;
+    }
+  } else if (typeof stalePill === 'string' && stalePill.trim()) {
+    const m = stalePill.trim().match(/^STALE\s*·\s*(.+)$/i);
+    if (m) ageTag = m[1].trim();
+  }
+
+  if (!physicallyUnderway && isAnchored) {
+    const base = isStationaryBeacon ? 'STATIONARY' : 'ANCHORED';
+    return ageTag ? `${base} · ${ageTag}` : base;
+  }
+  if (ageTag) return `STALE · ${ageTag}`;
+  return null;
+}
+
+/**
+ * Stage 3.0.5 / 3.0.8 — Unconditional Hard `2.2 kt` Physical Guard + Strict
+ * `>= 5.0 km / >= 4.0 kt` Transit Gate for `ANCHORED` Vessels & `ATON`:
+ *  - UNCONDITIONAL HARD PHYSICAL SPEED GUARD: If `!Number.isFinite(speedKt) || speedKt > 2.2`,
+ *    NEVER classify as `ANCHORED` or `ATON` regardless of `navStatus`, `destination`,
+ *    or point spread (`MSC KATYA R.` `16.7 kt` & `V GAS OHIO` `15.3 kt` fix).
+ *  - Below `<= 2.2 kt` (non-ATON), classifies `ANCHORED` ONLY when:
+ *    `(speedKt <= 1.8 || ((navStatus in [1, 5] || FOR_ORDER/ANCHOR dest) && speedKt <= 2.2))`
+ *    AND `(speedKt <= 0.5 || navStatus in [1, 5] || (distinctFixes >= 2 && spanSec >= 600 && boundingRadiusM <= 1800))`.
  */
 export function filterVesselAnchorJitter(
   points = [],
@@ -1764,51 +1964,88 @@ export function filterVesselAnchorJitter(
         .sort((a, b) => (a.t || 0) - (b.t || 0))
     : [];
   const latestSpeed =
-    speedKt !== null && Number.isFinite(Number(speedKt))
+    speedKt !== null &&
+    speedKt !== undefined &&
+    Number.isFinite(Number(speedKt))
       ? Number(speedKt)
       : sorted.length > 0 && Number.isFinite(sorted[sorted.length - 1].speed)
         ? sorted[sorted.length - 1].speed
         : null;
   const anchorRef = sorted.length > 0 ? sorted[sorted.length - 1] : null;
 
-  const aton = classifyVesselAton({
-    mmsi,
-    name,
-    shipType,
-    aisMsgType,
-    speedKt: latestSpeed,
-  });
+  // Stage 3.0.8 UNCONDITIONAL PHYSICAL SPEED GUARD:
+  // If `!Number.isFinite(speedKt) || speedKt > 2.2`, NEVER classify as ANCHORED or ATON!
+  const physicallyBlockedFromAnchor =
+    latestSpeed === null ||
+    !Number.isFinite(latestSpeed) ||
+    latestSpeed > ANCHOR_HARD_SPEED_GUARD_KT;
 
-  if (aton.isAton) {
-    return {
-      points: [],
-      rawCount: sorted.length,
-      filteredCount: 0,
-      isAton: true,
-      atonReason: aton.reason,
-      isAnchored: true,
-      totalDisplacementMeters: 0,
-      suppressWakeSpike: true,
-      hasExternalApproach: false,
-      hasVerifiedRecentTransit: false,
-      hideStartDot: true,
-      anchorPosition: anchorRef,
-      trimmedPreAnchorCount: sorted.length,
-      statusBadge: 'NAVIGATION AID (ATON)',
-      cardStatusBadge: 'NAVIGATION AID (ATON)',
-      suppressAnchoredBillboard: true,
-    };
+  if (!physicallyBlockedFromAnchor) {
+    const aton = classifyVesselAton({
+      mmsi,
+      name,
+      shipType,
+      aisMsgType,
+      speedKt: latestSpeed,
+    });
+    if (aton.isAton) {
+      return {
+        points: [],
+        rawCount: sorted.length,
+        filteredCount: 0,
+        isAton: true,
+        atonReason: aton.reason,
+        isAnchored: true,
+        totalDisplacementMeters: 0,
+        suppressWakeSpike: true,
+        hasExternalApproach: false,
+        hasVerifiedRecentTransit: false,
+        hideStartDot: true,
+        anchorPosition: anchorRef,
+        trimmedPreAnchorCount: sorted.length,
+        statusBadge: 'NAVIGATION AID (ATON)',
+        cardStatusBadge: 'NAVIGATION AID (ATON)',
+        suppressAnchoredBillboard: true,
+      };
+    }
   }
 
   const navStatusNum = finiteNum(navStatus);
   const isNavAnchored = navStatusNum === 1 || navStatusNum === 5;
   const isOrderDest = ANCHOR_DEST_RE.test(String(destination || ''));
 
+  let distinctFixes = 0;
+  let rawMaxDispM = 0;
+  for (let i = 0; i < sorted.length; i += 1) {
+    const pt = sorted[i];
+    if (
+      i === 0 ||
+      Math.abs((pt.t || 0) - (sorted[i - 1].t || 0)) >= 1 ||
+      pt.lat !== sorted[i - 1].lat ||
+      pt.lon !== sorted[i - 1].lon
+    ) {
+      distinctFixes += 1;
+    }
+    if (anchorRef) {
+      const d = haversineMeters(pt.lat, pt.lon, anchorRef.lat, anchorRef.lon);
+      if (d > rawMaxDispM) rawMaxDispM = d;
+    }
+  }
+  const spanSec =
+    sorted.length >= 2
+      ? Math.max(0, (sorted[sorted.length - 1].t || 0) - (sorted[0].t || 0))
+      : 0;
+
   const isAnchored =
-    Boolean(isStationaryBeacon) ||
-    (latestSpeed !== null && latestSpeed <= swellSpeedKt) ||
-    isNavAnchored ||
-    (isOrderDest && (latestSpeed === null || latestSpeed <= orderSpeedKt));
+    !physicallyBlockedFromAnchor &&
+    (Boolean(isStationaryBeacon) ||
+      ((latestSpeed <= swellSpeedKt ||
+        ((isNavAnchored || isOrderDest) && latestSpeed <= orderSpeedKt)) &&
+        (latestSpeed <= anchorSpeedKt ||
+          isNavAnchored ||
+          (distinctFixes >= 2 &&
+            spanSec >= ANCHOR_MIN_SPAN_SEC &&
+            rawMaxDispM <= ANCHOR_BOUNDING_RADIUS_M))));
 
   const badgeLabel = isAnchored
     ? isStationaryBeacon
@@ -1835,13 +2072,6 @@ export function filterVesselAnchorJitter(
       cardStatusBadge: badgeLabel,
       suppressAnchoredBillboard: isAnchored,
     };
-  }
-
-  // Compute net max displacement across raw fixes for telemetry reporting
-  let rawMaxDispM = 0;
-  for (const pt of sorted) {
-    const d = haversineMeters(pt.lat, pt.lon, anchorRef.lat, anchorRef.lon);
-    if (d > rawMaxDispM) rawMaxDispM = d;
   }
 
   // Non-anchored underway vessel: only apply < 80 m stationary micro-jitter cleanup
@@ -2463,10 +2693,12 @@ function parseOpenWatersVesselDetail(
         ? payload.properties
         : payload;
   if (single && typeof single === 'object') {
-    vesselName = String(
+    vesselName = sanitizeAisVesselName(
       single.name || single.ship_name || single.vessel_name || '',
-    ).trim();
-    destination = String(single.destination || single.dest || '').trim();
+    );
+    destination = sanitizeAisVesselName(
+      single.destination || single.dest || '',
+    );
     const pt = normalizeTrackPoint(payload, fallbackSource);
     if (pt) points.push(pt);
   }
@@ -2548,21 +2780,26 @@ export function buildAircraftOriginMetadata(
 }
 
 /**
- * Stage 3.0.7 — Hardened OpenSky OAuth2 Client-Credentials TokenManager:
- *  - Exchanges `OPENSKY_CLIENT_ID` & `OPENSKY_CLIENT_SECRET` via
- *    `POST https://auth.opensky-network.org/auth/realms/opensky-network/protocol/openid-connect/token`
- *    with `grant_type=client_credentials` (`12,000 ms` timeout).
- *  - Caches minted Bearer tokens in BOTH memory AND Upstash Redis
- *    (`oliv:opensky:oauth_token`, TTL `expires_in - 120s`) and coalesces
- *    concurrent refreshes into a single OAuth2 POST.
- *  - Exposes `hasWarmToken(env)` and non-blocking `warmUp(env)` (triggered on
- *    first flight activity, NEVER on server boot).
+ * Stage 3.0.7 / 3.0.8 — Unified OpenSky OAuth2 Client-Credentials TokenManager:
+ *  - `.trim()`s `OPENSKY_CLIENT_ID` & `OPENSKY_CLIENT_SECRET` and sends strict
+ *    `application/x-www-form-urlencoded` `URLSearchParams` to
+ *    `auth.opensky-network.org/.../openid-connect/token` (`10,000 ms` timeout,
+ *    1 automatic retry after `900 ms` on `500/502/503/504`).
+ *  - Caches minted Bearer tokens (`28m` / `expires_in - 120s`) in BOTH memory
+ *    AND Upstash Redis (`oliv:opensky:oauth_token`), shared across
+ *    `/api/oliv/tracks/aircraft`, `/api/flights/track`, and `/api/opensky-track`.
  */
 export function createOpenSkyOAuthTokenManager({
   fetchImpl = null,
   timeoutMs = OPENSKY_OAUTH_TIMEOUT_MS,
+  retryDelayMs = OPENSKY_OAUTH_RETRY_DELAY_MS,
   upstashTrackStore = null,
   now = () => Date.now(),
+  sleep = (ms) =>
+    new Promise((resolve) => {
+      const t = setTimeout(resolve, ms);
+      t.unref?.();
+    }),
 } = {}) {
   const activeFetch =
     typeof fetchImpl === 'function'
@@ -2576,7 +2813,7 @@ export function createOpenSkyOAuthTokenManager({
   }
 
   function hasWarmToken(currentEnv = process.env, nowMs = now()) {
-    const clientId = sanitizeEnvSecret(currentEnv?.OPENSKY_CLIENT_ID);
+    const clientId = sanitizeEnvSecret(currentEnv?.OPENSKY_CLIENT_ID).trim();
     if (!clientId || !cached) return false;
     return cached.clientId === clientId && cached.expiresAt > nowMs;
   }
@@ -2595,8 +2832,10 @@ export function createOpenSkyOAuthTokenManager({
     currentEnv = process.env,
     { forceRefresh = false, timeoutOverrideMs = null } = {},
   ) {
-    const clientId = sanitizeEnvSecret(currentEnv?.OPENSKY_CLIENT_ID);
-    const clientSecret = sanitizeEnvSecret(currentEnv?.OPENSKY_CLIENT_SECRET);
+    const clientId = sanitizeEnvSecret(currentEnv?.OPENSKY_CLIENT_ID).trim();
+    const clientSecret = sanitizeEnvSecret(
+      currentEnv?.OPENSKY_CLIENT_SECRET,
+    ).trim();
     if (!clientId || !clientSecret) {
       return { token: null, status: null, timedOut: false, configured: false };
     }
@@ -2662,72 +2901,95 @@ export function createOpenSkyOAuthTokenManager({
           }
         }
 
-        const signal = AbortSignal.timeout(effectiveTimeoutMs);
-        const res = await activeFetch(OPENSKY_OAUTH_TOKEN_URL, {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/x-www-form-urlencoded',
-            Accept: 'application/json',
-            'User-Agent': TRACK_USER_AGENT,
-          },
-          signal,
-          body: `grant_type=client_credentials&client_id=${encodeURIComponent(clientId)}&client_secret=${encodeURIComponent(clientSecret)}`,
-        });
-        if (!res || !res.ok) {
-          const status = Number(res?.status) || 502;
+        const formBody = new URLSearchParams({
+          grant_type: 'client_credentials',
+          client_id: clientId,
+          client_secret: clientSecret,
+        }).toString();
+
+        const isRetryable5xx = (code) =>
+          code === 500 || code === 502 || code === 503 || code === 504;
+
+        let res = null;
+        let lastStatus = 502;
+        let retried = false;
+        for (let attempt = 0; attempt < 2; attempt += 1) {
+          const signal = AbortSignal.timeout(effectiveTimeoutMs);
+          res = await activeFetch(OPENSKY_OAUTH_TOKEN_URL, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/x-www-form-urlencoded',
+              Accept: 'application/json',
+              'User-Agent': TRACK_USER_AGENT,
+            },
+            signal,
+            body: formBody,
+          });
+          if (res && res.ok) {
+            const data = await readResponseJsonCapped(res, 64 * 1024, signal);
+            const token =
+              typeof data?.access_token === 'string' && data.access_token.trim()
+                ? data.access_token.trim()
+                : null;
+            if (!token) {
+              return {
+                token: null,
+                status: 502,
+                timedOut: false,
+                configured: true,
+                cached: false,
+                retried,
+              };
+            }
+            const expiresIn = Number(data?.expires_in);
+            const rawSec =
+              Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : 1800;
+            const effectiveTtlSec = Math.max(30, rawSec - 120);
+            const expiresAt = now() + effectiveTtlSec * 1000;
+            cached = {
+              clientId,
+              token,
+              expiresAt,
+            };
+            if (
+              upstashTrackStore?.isEnabled?.() &&
+              typeof upstashTrackStore.setOAuthToken === 'function'
+            ) {
+              void Promise.resolve(
+                upstashTrackStore.setOAuthToken(
+                  { clientId, token, expiresAt },
+                  effectiveTtlSec,
+                  OPENSKY_OAUTH_UPSTASH_KEY,
+                ),
+              ).catch(() => {});
+            }
+            return {
+              token,
+              status: 200,
+              timedOut: false,
+              configured: true,
+              cached: false,
+              fromUpstash: false,
+              retried,
+              ttlSeconds: effectiveTtlSec,
+            };
+          }
+          lastStatus = Number(res?.status) || 502;
           void res?.body?.cancel?.().catch?.(() => {});
-          return {
-            token: null,
-            status,
-            timedOut: false,
-            configured: true,
-            cached: false,
-          };
-        }
-        const data = await readResponseJsonCapped(res, 64 * 1024, signal);
-        const token =
-          typeof data?.access_token === 'string' && data.access_token.trim()
-            ? data.access_token.trim()
-            : null;
-        if (!token) {
-          return {
-            token: null,
-            status: 502,
-            timedOut: false,
-            configured: true,
-            cached: false,
-          };
-        }
-        const expiresIn = Number(data?.expires_in);
-        const rawSec =
-          Number.isFinite(expiresIn) && expiresIn > 0 ? expiresIn : 1800;
-        const effectiveTtlSec = Math.max(30, rawSec - 120);
-        const expiresAt = now() + effectiveTtlSec * 1000;
-        cached = {
-          clientId,
-          token,
-          expiresAt,
-        };
-        if (
-          upstashTrackStore?.isEnabled?.() &&
-          typeof upstashTrackStore.setOAuthToken === 'function'
-        ) {
-          void Promise.resolve(
-            upstashTrackStore.setOAuthToken(
-              { clientId, token, expiresAt },
-              effectiveTtlSec,
-              OPENSKY_OAUTH_UPSTASH_KEY,
-            ),
-          ).catch(() => {});
+          if (attempt === 0 && isRetryable5xx(lastStatus)) {
+            retried = true;
+            if (retryDelayMs > 0) await sleep(retryDelayMs);
+            continue;
+          }
+          break;
         }
         return {
-          token,
-          status: 200,
+          token: null,
+          status: lastStatus,
           timedOut: false,
           configured: true,
           cached: false,
-          fromUpstash: false,
-          ttlSeconds: effectiveTtlSec,
+          retried,
         };
       } catch (err) {
         const timedOut =
@@ -2944,6 +3206,7 @@ export function createCraftTracksMiddleware({
     });
 
   const openSkyInFlight = new Map();
+  let unauthParkedUntilMs = 0;
 
   const effectiveRouteBreaker =
     routeHostBreaker ||
@@ -3004,7 +3267,15 @@ export function createCraftTracksMiddleware({
   }
 
   async function resolveActiveOpenSkyToken(currentEnv) {
-    if (effectiveOpenSkyBreaker?.isOpen?.(now())) return null;
+    if (effectiveOpenSkyBreaker?.isOpen?.(now())) {
+      return {
+        token: null,
+        status: null,
+        timedOut: false,
+        configured: true,
+        breakerOpen: true,
+      };
+    }
     if (typeof resolveOpenSkyToken === 'function') {
       const TIMED_OUT = Symbol('opensky_token_timeout');
       const token = await Promise.race([
@@ -3015,13 +3286,41 @@ export function createCraftTracksMiddleware({
       ]);
       if (token === TIMED_OUT) {
         recordOpenSkyTimeout('opensky_oauth_timeout');
-        return null;
+        return {
+          token: null,
+          status: 504,
+          timedOut: true,
+          configured: true,
+          breakerOpen: false,
+        };
       }
-      return token;
+      return {
+        token: token || null,
+        status: token ? 200 : null,
+        timedOut: false,
+        configured: true,
+        breakerOpen: false,
+      };
     }
     const tokenRes = await effectiveTokenManager.getToken(currentEnv);
-    if (!tokenRes.configured) return null;
-    if (tokenRes.token) return tokenRes.token;
+    if (!tokenRes.configured) {
+      return {
+        token: null,
+        status: null,
+        timedOut: false,
+        configured: false,
+        breakerOpen: false,
+      };
+    }
+    if (tokenRes.token) {
+      return {
+        token: tokenRes.token,
+        status: 200,
+        timedOut: false,
+        configured: true,
+        breakerOpen: false,
+      };
+    }
     if (tokenRes.timedOut) {
       recordOpenSkyTimeout('opensky_oauth_timeout');
     } else if (tokenRes.status) {
@@ -3030,10 +3329,21 @@ export function createCraftTracksMiddleware({
         `opensky_oauth_http_${tokenRes.status}`,
       );
     }
-    return null;
+    return {
+      token: null,
+      status: tokenRes.status ?? null,
+      timedOut: Boolean(tokenRes.timedOut),
+      configured: true,
+      breakerOpen: Boolean(effectiveOpenSkyBreaker?.isOpen?.(now())),
+    };
   }
 
-  async function fetchTar1090TraceShards(icao24, baseUrl, sourceTag) {
+  async function fetchTar1090TraceShards(
+    icao24,
+    baseUrl,
+    sourceTag,
+    currentEnv = null,
+  ) {
     let hostKey = sourceTag;
     try {
       hostKey = new URL(baseUrl).hostname.toLowerCase();
@@ -3054,13 +3364,25 @@ export function createCraftTracksMiddleware({
 
     const shardTimeout = Math.min(timeoutMs, traceTimeoutMs);
     const last2 = icao24.slice(-2);
+    const activeEnv = currentEnv || env() || {};
+    const hasEdgeRelay = Boolean(
+      sanitizeEnvSecret(activeEnv?.OLIV_EDGE_TRACE_RELAY_URL),
+    );
+    // Stage 3.0.8: Skip retired `globe.adsb.lol` `trace_full` (`#1251`) whenever
+    // `OLIV_EDGE_TRACE_RELAY_URL` is unset while retaining `<hex>.json` and
+    // `trace_recent_<hex>.json` (preserving gzip/br compatibility).
     const urls =
       baseUrl === GLOBE_ADSB_LOL_TRACES_BASE
-        ? [
-            `${baseUrl}/${encodeURIComponent(last2)}/${encodeURIComponent(icao24)}.json`,
-            `${baseUrl}/${encodeURIComponent(last2)}/trace_recent_${encodeURIComponent(icao24)}.json`,
-            `${baseUrl}/${encodeURIComponent(last2)}/trace_full_${encodeURIComponent(icao24)}.json`,
-          ]
+        ? hasEdgeRelay
+          ? [
+              `${baseUrl}/${encodeURIComponent(last2)}/${encodeURIComponent(icao24)}.json`,
+              `${baseUrl}/${encodeURIComponent(last2)}/trace_recent_${encodeURIComponent(icao24)}.json`,
+              `${baseUrl}/${encodeURIComponent(last2)}/trace_full_${encodeURIComponent(icao24)}.json`,
+            ]
+          : [
+              `${baseUrl}/${encodeURIComponent(last2)}/${encodeURIComponent(icao24)}.json`,
+              `${baseUrl}/${encodeURIComponent(last2)}/trace_recent_${encodeURIComponent(icao24)}.json`,
+            ]
         : [
             `${baseUrl}/${encodeURIComponent(last2)}/trace_recent_${encodeURIComponent(icao24)}.json`,
             `${baseUrl}/${encodeURIComponent(last2)}/trace_full_${encodeURIComponent(icao24)}.json`,
@@ -3125,6 +3447,9 @@ export function createCraftTracksMiddleware({
   }
 
   async function fetchOpenSkyFullTrack(icao24, currentEnv) {
+    const cleanHex = String(icao24 || '')
+      .trim()
+      .toLowerCase();
     const hasOpenSkyCreds = Boolean(
       sanitizeEnvSecret(currentEnv?.OPENSKY_CLIENT_ID) &&
       sanitizeEnvSecret(currentEnv?.OPENSKY_CLIENT_SECRET),
@@ -3137,7 +3462,7 @@ export function createCraftTracksMiddleware({
         fromCache: false,
       };
     }
-    const cached = openSkyTrackCache.get(icao24);
+    const cached = openSkyTrackCache.get(cleanHex);
     if (cached) {
       return {
         callsign: cached.callsign || '',
@@ -3154,13 +3479,87 @@ export function createCraftTracksMiddleware({
         fromCache: false,
       };
     }
-    const existingFlight = openSkyInFlight.get(icao24);
+    const existingFlight = openSkyInFlight.get(cleanHex);
     if (existingFlight) return existingFlight;
 
     const run = (async () => {
       try {
-        const token = await resolveActiveOpenSkyToken(currentEnv);
-        if (!token) {
+        const tokenInfo = await resolveActiveOpenSkyToken(currentEnv);
+        const url = `${OPENSKY_TRACKS_URL}?icao24=${encodeURIComponent(cleanHex)}&time=0`;
+        if (!tokenInfo?.token) {
+          // Stage 3.0.8: If OAuth token minting fails with 5xx, try unauthenticated
+          // `/api/tracks/all` ONCE (`3,500 ms` timeout), parking unauthenticated
+          // fallback for `6h` if it returns `401` or `403`.
+          const isOauth5xx =
+            Number.isFinite(Number(tokenInfo?.status)) &&
+            Number(tokenInfo.status) >= 500 &&
+            Number(tokenInfo.status) < 600;
+          if (
+            isOauth5xx &&
+            !tokenInfo.breakerOpen &&
+            !effectiveOpenSkyBreaker?.isOpen?.(now()) &&
+            now() >= unauthParkedUntilMs
+          ) {
+            try {
+              const unauthSignal = AbortSignal.timeout(
+                Math.min(openSkyTimeoutMs, OPENSKY_UNAUTH_TIMEOUT_MS),
+              );
+              const unauthResp = await activeFetch(url, {
+                headers: {
+                  Accept: 'application/json',
+                  'Accept-Encoding': 'gzip, br',
+                  'User-Agent': TRACK_USER_AGENT,
+                },
+                signal: unauthSignal,
+              });
+              if (unauthResp.ok) {
+                effectiveOpenSkyBreaker?.recordSuccess?.();
+                const raw = await readResponseJsonCapped(
+                  unauthResp,
+                  MAX_UPSTREAM_TRACK_BYTES,
+                  unauthSignal,
+                );
+                const parsed = parseOpenSkyTrackResponse(raw);
+                openSkyTrackCache.set(
+                  cleanHex,
+                  parsed,
+                  OPENSKY_TRACK_CACHE_TTL_MS,
+                );
+                if (parsed.points.length > 0) {
+                  trackRecorder?.recordFlightTrackPoints?.(
+                    cleanHex,
+                    parsed.callsign,
+                    parsed.points,
+                    now(),
+                  );
+                  responseCache.deletePrefix(`aircraft:${cleanHex}:`);
+                }
+                return {
+                  callsign: parsed.callsign,
+                  points: parsed.points,
+                  skippedByBreaker: false,
+                  fromCache: false,
+                  unauthenticatedFallback: true,
+                };
+              }
+              if (unauthResp.status === 404) {
+                effectiveOpenSkyBreaker?.recordSuccess?.();
+                openSkyTrackCache.set(
+                  cleanHex,
+                  { callsign: '', points: [] },
+                  OPENSKY_TRACK_CACHE_TTL_MS,
+                );
+              } else if (
+                unauthResp.status === 401 ||
+                unauthResp.status === 403
+              ) {
+                unauthParkedUntilMs = now() + OPENSKY_UNAUTH_LOCKOUT_MS;
+              }
+              void unauthResp.body?.cancel?.().catch?.(() => {});
+            } catch {
+              /* non-fatal unauthenticated fallback timeout */
+            }
+          }
           return {
             callsign: '',
             points: [],
@@ -3168,13 +3567,13 @@ export function createCraftTracksMiddleware({
             fromCache: false,
           };
         }
+
         const signal = AbortSignal.timeout(openSkyTimeoutMs);
-        const url = `${OPENSKY_TRACKS_URL}?icao24=${encodeURIComponent(icao24)}&time=0`;
         const resp = await activeFetch(url, {
           headers: {
             Accept: 'application/json',
             'Accept-Encoding': 'gzip, br',
-            Authorization: `Bearer ${token}`,
+            Authorization: `Bearer ${tokenInfo.token}`,
             'User-Agent': TRACK_USER_AGENT,
           },
           signal,
@@ -3187,15 +3586,15 @@ export function createCraftTracksMiddleware({
             signal,
           );
           const parsed = parseOpenSkyTrackResponse(raw);
-          openSkyTrackCache.set(icao24, parsed, OPENSKY_TRACK_CACHE_TTL_MS);
+          openSkyTrackCache.set(cleanHex, parsed, OPENSKY_TRACK_CACHE_TTL_MS);
           if (parsed.points.length > 0) {
             trackRecorder?.recordFlightTrackPoints?.(
-              icao24,
+              cleanHex,
               parsed.callsign,
               parsed.points,
               now(),
             );
-            responseCache.deletePrefix(`aircraft:${icao24}:`);
+            responseCache.deletePrefix(`aircraft:${cleanHex}:`);
           }
           return {
             callsign: parsed.callsign,
@@ -3205,10 +3604,11 @@ export function createCraftTracksMiddleware({
           };
         }
         if (resp.status === 404) {
-          // 404 is normal when OpenSky does not have a track indexed for this hex yet
+          // 404 is OpenSky's documented response when no track is archived for this hex:
+          // treat as clean empty (`HTTP 200`, `[]`, NOT a circuit-breaker failure!).
           effectiveOpenSkyBreaker?.recordSuccess?.();
           openSkyTrackCache.set(
-            icao24,
+            cleanHex,
             { callsign: '', points: [] },
             OPENSKY_TRACK_CACHE_TTL_MS,
           );
@@ -3229,8 +3629,8 @@ export function createCraftTracksMiddleware({
           recordOpenSkyTimeout('opensky_tracks_network_error');
         }
       } finally {
-        if (openSkyInFlight.get(icao24) === run) {
-          openSkyInFlight.delete(icao24);
+        if (openSkyInFlight.get(cleanHex) === run) {
+          openSkyInFlight.delete(cleanHex);
         }
       }
       return {
@@ -3240,7 +3640,7 @@ export function createCraftTracksMiddleware({
         fromCache: false,
       };
     })();
-    openSkyInFlight.set(icao24, run);
+    openSkyInFlight.set(cleanHex, run);
     return run;
   }
 
@@ -3427,6 +3827,7 @@ export function createCraftTracksMiddleware({
           icao24,
           GLOBE_ADSB_LOL_TRACES_BASE,
           'adsb_lol_trace',
+          currentEnv,
         );
         if (lolTrace.callsign) cs = lolTrace.callsign;
         if (lolTrace.points.length > pts.length) {
@@ -3838,10 +4239,12 @@ export function createCraftTracksMiddleware({
       typeof getVesselRollingMeta === 'function'
         ? getVesselRollingMeta(mmsi) || null
         : null;
-    let vesselName = String(vesselNameHint || rollingMeta?.name || '').trim();
-    let destination = String(
+    let vesselName = sanitizeAisVesselName(
+      vesselNameHint || rollingMeta?.name || '',
+    );
+    let destination = sanitizeAisVesselName(
       destinationHint || rollingMeta?.destination || '',
-    ).trim();
+    );
     const shipType = String(shipTypeHint || rollingMeta?.shipType || '').trim();
     const navStatus =
       navStatusHint !== null && navStatusHint !== undefined
@@ -3856,16 +4259,23 @@ export function createCraftTracksMiddleware({
     let openWatersRateCapped = false;
 
     const navStatusNum = finiteNum(navStatus);
-    const isAnchoredRequest = Boolean(
-      extended ||
-      isStationaryBeacon ||
-      navStatusNum === 1 ||
-      navStatusNum === 5 ||
-      (speedKt !== null && speedKt <= ANCHOR_SWELL_SPEED_KT) ||
-      (ANCHOR_DEST_RE.test(destination) &&
-        (speedKt === null || speedKt <= ANCHOR_ORDER_SPEED_KT)) ||
-      (requestedHours !== null && requestedHours >= 72),
-    );
+    // Stage 3.0.8 Hard `2.2 kt` Physical Guard: an underway ship (`speedKt > 2.2 kt`)
+    // must NEVER be forced into anchored lookback mode by stale crew `navStatus = 1/5`.
+    const physicalUnderway =
+      speedKt !== null && speedKt > ANCHOR_HARD_SPEED_GUARD_KT;
+    const isAnchoredRequest =
+      !physicalUnderway &&
+      Boolean(
+        extended ||
+        isStationaryBeacon ||
+        navStatusNum === 1 ||
+        navStatusNum === 5 ||
+        (speedKt !== null && speedKt <= ANCHOR_SWELL_SPEED_KT) ||
+        (ANCHOR_DEST_RE.test(destination) &&
+          speedKt !== null &&
+          speedKt <= ANCHOR_ORDER_SPEED_KT) ||
+        (requestedHours !== null && requestedHours >= 72),
+      );
     const lookbackHours = isAnchoredRequest
       ? Math.max(
           72,
@@ -3893,9 +4303,11 @@ export function createCraftTracksMiddleware({
 
     const cachedOw = effectiveOpenWatersTrackGuard.getCached(mmsi, nowMs);
     if (cachedOw) {
-      if (!vesselName && cachedOw.vesselName) vesselName = cachedOw.vesselName;
+      if (!vesselName && cachedOw.vesselName) {
+        vesselName = sanitizeAisVesselName(cachedOw.vesselName);
+      }
       if (!destination && cachedOw.destination) {
-        destination = cachedOw.destination;
+        destination = sanitizeAisVesselName(cachedOw.destination);
       }
       if (Array.isArray(cachedOw.points) && cachedOw.points.length > 0) {
         tier1Points.push(...cachedOw.points);
@@ -3954,8 +4366,8 @@ export function createCraftTracksMiddleware({
               : 'openwaters_rest_keyless';
             const parsed = parseOpenWatersVesselDetail(raw, sourceTag);
             const packed = {
-              vesselName: parsed.vesselName,
-              destination: parsed.destination,
+              vesselName: sanitizeAisVesselName(parsed.vesselName),
+              destination: sanitizeAisVesselName(parsed.destination),
               points: parsed.points,
               source: sourceTag,
               rateCapped: false,
@@ -3977,9 +4389,11 @@ export function createCraftTracksMiddleware({
       if (owResult?.rateCapped) {
         openWatersRateCapped = true;
       }
-      if (!vesselName && owResult?.vesselName) vesselName = owResult.vesselName;
+      if (!vesselName && owResult?.vesselName) {
+        vesselName = sanitizeAisVesselName(owResult.vesselName);
+      }
       if (!destination && owResult?.destination) {
-        destination = owResult.destination;
+        destination = sanitizeAisVesselName(owResult.destination);
       }
       if (Array.isArray(owResult?.points) && owResult.points.length > 0) {
         tier1Points.push(...owResult.points);
@@ -3994,7 +4408,9 @@ export function createCraftTracksMiddleware({
     if (trackRecorder?.getVesselTrack) {
       try {
         const recorded = await trackRecorder.getVesselTrack(mmsi);
-        if (!vesselName && recorded?.name) vesselName = recorded.name;
+        if (!vesselName && recorded?.name) {
+          vesselName = sanitizeAisVesselName(recorded.name);
+        }
         if (Array.isArray(recorded?.points) && recorded.points.length > 0) {
           tier2Points.push(
             ...recorded.points
@@ -4047,6 +4463,16 @@ export function createCraftTracksMiddleware({
       nowSec,
     });
 
+    const headerStatusBadge = formatVesselHeaderStatus({
+      isAton: jitter.isAton,
+      isAnchored: jitter.isAnchored,
+      isStationaryBeacon,
+      speedKt,
+      posEpochSec: latestPosEpochSec,
+      nowSec,
+      stalePill,
+    });
+
     const fairway =
       !jitter.suppressWakeSpike && jitter.points.length >= 2
         ? buildMaritimeWakeSegments(jitter.points)
@@ -4091,7 +4517,9 @@ export function createCraftTracksMiddleware({
       openWatersRateCapped,
       trimmedPreAnchorCount: jitter.trimmedPreAnchorCount || 0,
       statusBadge: jitter.statusBadge,
-      cardStatusBadge: jitter.cardStatusBadge || jitter.statusBadge,
+      cardStatusBadge:
+        headerStatusBadge || jitter.cardStatusBadge || jitter.statusBadge,
+      headerStatusBadge,
       suppressAnchoredBillboard: Boolean(jitter.suppressAnchoredBillboard),
       stalePill,
       posEpochSec: latestPosEpochSec,
@@ -4213,26 +4641,29 @@ export function createCraftTracksMiddleware({
       const isStationaryBeacon =
         parsedUrl.searchParams.get('beacon') === '1' ||
         parsedUrl.searchParams.get('beacon') === 'true';
-      const vesselNameHint = String(parsedUrl.searchParams.get('name') || '')
-        .trim()
-        .slice(0, 64);
+      const vesselNameHint = sanitizeAisVesselName(
+        parsedUrl.searchParams.get('name') || '',
+      ).slice(0, 64);
       const shipTypeHint = String(parsedUrl.searchParams.get('type') || '')
         .trim()
         .slice(0, 32);
-      const destinationHint = String(parsedUrl.searchParams.get('dest') || '')
-        .trim()
-        .slice(0, 64);
+      const destinationHint = sanitizeAisVesselName(
+        parsedUrl.searchParams.get('dest') || '',
+      ).slice(0, 64);
       const navStatusHint = finiteNum(parsedUrl.searchParams.get('navStatus'));
       const aisMsgTypeHint = finiteNum(parsedUrl.searchParams.get('msgType'));
       const posEpochHint = finiteNum(parsedUrl.searchParams.get('posEpoch'));
 
+      const canBeAnchored =
+        speedKt === null || speedKt <= ANCHOR_HARD_SPEED_GUARD_KT;
       const anchBucket =
-        extended ||
-        isStationaryBeacon ||
-        navStatusHint === 1 ||
-        navStatusHint === 5 ||
-        (speedKt !== null && speedKt <= ANCHOR_SWELL_SPEED_KT) ||
-        (requestedHours !== null && requestedHours >= 72)
+        canBeAnchored &&
+        (extended ||
+          isStationaryBeacon ||
+          navStatusHint === 1 ||
+          navStatusHint === 5 ||
+          (speedKt !== null && speedKt <= ANCHOR_SWELL_SPEED_KT) ||
+          (requestedHours !== null && requestedHours >= 72))
           ? `anch:${isStationaryBeacon ? 'b:' : ''}${requestedHours || VESSEL_ANCHORED_LOOKBACK_HOURS}`
           : 'std';
       const metaKey = `${vesselNameHint.slice(0, 16)}:${navStatusHint ?? ''}:${aisMsgTypeHint ?? ''}`;
@@ -4266,15 +4697,21 @@ export function createCraftTracksMiddleware({
     }
 
     if (pathname === '/stats') {
+      const atMs = now();
       return sendJson(res, 200, {
         ok: true,
         cacheStats: responseCache.stats(),
         openSkyTrackCacheStats: openSkyTrackCache.stats(),
         routeCacheStats: routeCache.stats(),
-        openSkyBreaker: effectiveOpenSkyBreaker?.getStatus?.(now()) || null,
-        openSkyToken: effectiveTokenManager?.getCachedStatus?.(now()) || null,
-        adsbFiSerializer: adsbFiSerializer?.getStats?.(now()) || null,
-        openWatersTrackGuard: effectiveOpenWatersTrackGuard.getStats(now()),
+        openSkyBreaker: effectiveOpenSkyBreaker?.getStatus?.(atMs) || null,
+        openSkyToken: effectiveTokenManager?.getCachedStatus?.(atMs) || null,
+        openSkyUnauthFallback: {
+          parked: atMs < unauthParkedUntilMs,
+          parkedUntilMs: unauthParkedUntilMs,
+          remainingMs: Math.max(0, unauthParkedUntilMs - atMs),
+        },
+        adsbFiSerializer: adsbFiSerializer?.getStats?.(atMs) || null,
+        openWatersTrackGuard: effectiveOpenWatersTrackGuard.getStats(atMs),
         trackRecorder: trackRecorder?.getStats?.() || null,
         auSweeper: auSweeper?.getStats?.() || null,
       });
@@ -4288,6 +4725,11 @@ export function createCraftTracksMiddleware({
     effectiveOpenWatersTrackGuard.getStats(now());
   handler.getOpenSkyTracksBreakerStatus = () =>
     effectiveOpenSkyBreaker?.getStatus?.(now()) || null;
+  handler.getOpenSkyUnauthStatus = (atMs = now()) => ({
+    parked: atMs < unauthParkedUntilMs,
+    parkedUntilMs: unauthParkedUntilMs,
+    remainingMs: Math.max(0, unauthParkedUntilMs - atMs),
+  });
   handler.openSkyTokenManager = effectiveTokenManager;
   handler.fetchOpenSkyTrackCoalesced = (icao24, overrideEnv = null) =>
     fetchOpenSkyFullTrack(icao24, overrideEnv || env() || {});
@@ -4295,13 +4737,21 @@ export function createCraftTracksMiddleware({
     icao24,
     baseUrl = GLOBE_ADSB_LOL_TRACES_BASE,
     sourceTag = 'adsb_lol_trace',
-  ) => fetchTar1090TraceShards(icao24, baseUrl, sourceTag);
+    overrideEnv = null,
+  ) =>
+    fetchTar1090TraceShards(
+      icao24,
+      baseUrl,
+      sourceTag,
+      overrideEnv || env() || {},
+    );
   handler.warmUpOpenSky = (overrideEnv = null) =>
     effectiveTokenManager.warmUp(overrideEnv || env() || {});
   handler.clearCache = () => {
     responseCache.clear();
     openSkyTrackCache.clear();
     routeCache.clear();
+    unauthParkedUntilMs = 0;
     effectiveOpenWatersTrackGuard.reset();
     effectiveTokenManager.invalidate();
   };

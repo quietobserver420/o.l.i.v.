@@ -340,13 +340,15 @@ export function createUpstashRateLimiter({
 export const OLIV_FTRACK_KEY_PREFIX = 'oliv:ftrack:';
 export const OLIV_VTRACK_KEY_PREFIX = 'oliv:vtrack:';
 export const OLIV_OPENSKY_OAUTH_TOKEN_KEY = 'oliv:opensky:oauth_token';
+export const OLIV_VESSELS_WARM_SNAPSHOT_KEY = 'oliv:vessels:warm_snapshot';
 const MAX_TRACK_VALUE_BYTES = 32 * 1024;
 const MAX_PIPELINE_COMMANDS = 40;
 
 /**
  * Create an optional Upstash Redis REST track & token store for regional aircraft
  * (`oliv:ftrack:<icao24>`, 6h TTL), vessel (`oliv:vtrack:<mmsi>`, 12h TTL)
- * breadcrumb ring buffers, and OpenSky OAuth2 tokens (`oliv:opensky:oauth_token`),
+ * breadcrumb ring buffers, OpenSky OAuth2 tokens (`oliv:opensky:oauth_token`),
+ * and throttled rolling warm vessel snapshots (`oliv:vessels:warm_snapshot`, 30m TTL),
  * using Upstash `/pipeline` batching to stay well within free-tier command limits.
  */
 export function createUpstashTrackStore({
@@ -425,6 +427,76 @@ export function createUpstashTrackStore({
             String(ttl),
           ]),
           signal: AbortSignal.timeout(timeoutMs),
+        });
+        return Boolean(response?.ok);
+      } catch {
+        return false;
+      }
+    },
+
+    async getWarmVesselSnapshot(key = OLIV_VESSELS_WARM_SNAPSHOT_KEY) {
+      const creds = resolveUpstashCredentials(env);
+      const fullKey = String(key || OLIV_VESSELS_WARM_SNAPSHOT_KEY).trim();
+      if (!creds || !fullKey) return null;
+      try {
+        const response = await fetchImpl(
+          `${creds.url}/get/${encodeURIComponent(fullKey)}`,
+          {
+            method: 'GET',
+            headers: {
+              Authorization: `Bearer ${creds.token}`,
+              Accept: 'application/json',
+            },
+            signal: AbortSignal.timeout(Math.max(timeoutMs, 2000)),
+          },
+        );
+        if (!response?.ok) return null;
+        const payload = await response.json();
+        const raw = payload?.result;
+        if (typeof raw !== 'string' || !raw) return null;
+        if (raw.startsWith(BLOB_GZIP_PREFIX)) {
+          const decoded = gunzipSync(
+            Buffer.from(raw.slice(BLOB_GZIP_PREFIX.length), 'base64'),
+          ).toString('utf8');
+          return JSON.parse(decoded);
+        }
+        return JSON.parse(raw);
+      } catch {
+        return null;
+      }
+    },
+
+    async setWarmVesselSnapshot(
+      value,
+      ttlSeconds = 1800,
+      key = OLIV_VESSELS_WARM_SNAPSHOT_KEY,
+    ) {
+      const creds = resolveUpstashCredentials(env);
+      const fullKey = String(key || OLIV_VESSELS_WARM_SNAPSHOT_KEY).trim();
+      if (!creds || !fullKey || !value) return false;
+      const ttl = Math.max(
+        60,
+        Math.min(7200, Math.round(Number(ttlSeconds) || 1800)),
+      );
+      try {
+        const serialized = JSON.stringify(value);
+        const encoded =
+          serialized.length > 2048
+            ? `${BLOB_GZIP_PREFIX}${gzipSync(Buffer.from(serialized, 'utf8'), { level: 6 }).toString('base64')}`
+            : serialized;
+        if (
+          Buffer.byteLength(encoded, 'utf8') > DEFAULT_MAX_BLOB_ENCODED_BYTES
+        ) {
+          return false;
+        }
+        const response = await fetchImpl(creds.url, {
+          method: 'POST',
+          headers: {
+            Authorization: `Bearer ${creds.token}`,
+            'Content-Type': 'application/json',
+          },
+          body: JSON.stringify(['SET', fullKey, encoded, 'EX', String(ttl)]),
+          signal: AbortSignal.timeout(Math.max(timeoutMs, 2500)),
         });
         return Boolean(response?.ok);
       } catch {

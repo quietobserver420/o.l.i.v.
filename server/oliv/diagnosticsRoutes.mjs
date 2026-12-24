@@ -41,7 +41,7 @@ import { sanitizeEnvSecret } from './upstashCache.mjs';
 
 export const DIAGNOSTIC_PING_TIMEOUT_MS = 3_500;
 export const TRACE_RELAY_PROBE_TIMEOUT_MS = 4_500;
-export const OPENSKY_OAUTH_PROBE_TIMEOUT_MS = OPENSKY_OAUTH_TIMEOUT_MS; // 12,000ms
+export const OPENSKY_OAUTH_PROBE_TIMEOUT_MS = OPENSKY_OAUTH_TIMEOUT_MS; // 10,000ms
 export const OPENSKY_TRACKS_PROBE_TIMEOUT_MS = OPENSKY_TRACK_TIMEOUT_MS; // 8,000ms
 
 export const CLOUDRUN_DIAGNOSTIC_KEYS = Object.freeze([
@@ -147,7 +147,7 @@ function buildMilitaryShieldFeedRow(milHealth) {
       severity: 'ok',
       latencyMs: 0,
       activeProvider: null,
-      detail: '3-PROVIDER_MESH_READY · adsb.fi / airplanes.live / adsb.one',
+      detail: '2-PROVIDER_MESH_READY · adsb.fi / adsb.lol',
     };
   }
   const activeProvider =
@@ -165,7 +165,7 @@ function buildMilitaryShieldFeedRow(milHealth) {
     milHealth.lastError && !milHealth.cacheStaleUsable ? 'warn' : 'ok';
   const sourceLabel = activeProvider
     ? `active:${activeProvider}`
-    : 'adsb.fi / airplanes.live / adsb.one';
+    : 'adsb.fi / adsb.lol';
   return {
     id: 'military_shield',
     label: 'Military Shield (/api/military)',
@@ -176,6 +176,30 @@ function buildMilitaryShieldFeedRow(milHealth) {
     latencyMs: Number(milHealth.lastLatencyMs) || 0,
     activeProvider,
     detail: `${sourceLabel} · ${milHealth.aircraftCount || 0} ac · ${milHealth.freshHits || 0} hits · ${milHealth.coalescedHits || 0} coalesced`,
+  };
+}
+
+function buildPassiveBreadcrumbTapRow(passiveTapStats, upstashConfigured) {
+  const tap = passiveTapStats?.tap || {};
+  const rec = passiveTapStats?.recorder || {};
+  const aircraftTracks = Number(rec.aircraftCount) || 0;
+  const vesselTracks = Number(rec.vesselCount) || 0;
+  const tappedTotal = Number(tap.tappedContactsTotal) || 0;
+  const warmVessels = Number(passiveTapStats?.vesselsWarmStore?.size) || 0;
+  const storeTag = upstashConfigured ? 'Upstash 6h' : 'LRU 6h';
+  return {
+    id: 'passive_breadcrumb_tap',
+    label: 'Passive Breadcrumb Tap + Upstash 6h Store',
+    reachable: true,
+    status: 200,
+    badge: aircraftTracks + vesselTracks > 0 ? 'OK' : 'READY',
+    severity: 'ok',
+    latencyMs: 0,
+    aircraftTracks,
+    vesselTracks,
+    tappedContactsTotal: tappedTotal,
+    warmVessels,
+    detail: `${aircraftTracks} ac tracks · ${vesselTracks} vessel tracks · ${tappedTotal} tapped · ${warmVessels} warm AIS · ${storeTag}`,
   };
 }
 
@@ -252,12 +276,13 @@ async function timedProbe(id, label, fn) {
 
 /**
  * Run bounded live probes across all 7 operational feeds (including the
- * Stage 3.0.5 coalesced `/api/military` proxy shield) plus the dedicated
- * Flight Trace Relay section (`globe.adsb.lol` ODbL shards + optional
+ * Stage 3.0.8 coalesced `/api/military` proxy shield) plus the dedicated
+ * Flight Trace Relay section (Passive Breadcrumb Tap + Upstash 6h Store,
+ * OpenSky OAuth2, `globe.adsb.lol` ODbL shards, and optional
  * `OLIV_EDGE_TRACE_RELAY_URL`):
  *  1. `opendata.adsb.fi/api/v3` serialized live ADS-B JSON API
- *  2. `/api/military` coalesced `adsb.fi/v2/mil` shield health
- *  3. Callsign route lookup (`api.adsbdb.com` -> `api.adsb.lol/v2/routeset`)
+ *  2. `/api/military` coalesced `adsb.fi` -> `adsb.lol` shield health
+ *  3. Callsign route lookup (`vrs-standing-data` / `api.adsbdb.com` -> `api.adsb.lol/v2/routeset`)
  *  4. Valid Open Waters `/v1/vessels?bbox=...` REST API
  *  5. TomTom Live Traffic flow tile health (legacy -> Orbis fallback)
  *  6. USGS / NOAA CSEP live delta feeds
@@ -277,6 +302,7 @@ export async function runLiveFeedDiagnostics({
   openSkyTokenManager = null,
   getMilitaryShieldHealth = null,
   getGnssShieldHealth = null,
+  getPassiveTapStats = null,
 } = {}) {
   const envKeys = inspectCloudRunEnvKeys(currentEnv);
   const edgeRelayUrl = sanitizeEnvSecret(currentEnv?.OLIV_EDGE_TRACE_RELAY_URL);
@@ -292,7 +318,16 @@ export async function runLiveFeedDiagnostics({
       : null;
   const gnssShield =
     typeof getGnssShieldHealth === 'function' ? getGnssShieldHealth() : null;
+  const passiveTapStats =
+    typeof getPassiveTapStats === 'function' ? getPassiveTapStats() : null;
+  const upstashConfigured = Boolean(
+    envKeys.UPSTASH_REDIS_REST_URL && envKeys.UPSTASH_REDIS_REST_TOKEN,
+  );
   const militaryShieldFeedRow = buildMilitaryShieldFeedRow(militaryShield);
+  const passiveTapFeedRow = buildPassiveBreadcrumbTapRow(
+    passiveTapStats,
+    upstashConfigured,
+  );
   const activeFetch =
     typeof fetchImpl === 'function'
       ? fetchImpl
@@ -309,6 +344,7 @@ export async function runLiveFeedDiagnostics({
       optionalKeys,
       militaryShield,
       gnssShield,
+      passiveTapStats,
       feeds: [
         {
           id: 'adsb_fi_live',
@@ -368,19 +404,16 @@ export async function runLiveFeedDiagnostics({
           label: 'Upstash Redis',
           reachable: false,
           status: null,
-          badge:
-            envKeys.UPSTASH_REDIS_REST_URL && envKeys.UPSTASH_REDIS_REST_TOKEN
-              ? 'OFFLINE'
-              : 'MISSING_ENV',
+          badge: upstashConfigured ? 'OFFLINE' : 'MISSING_ENV',
           severity: 'missing',
           latencyMs: 0,
-          detail:
-            envKeys.UPSTASH_REDIS_REST_URL && envKeys.UPSTASH_REDIS_REST_TOKEN
-              ? 'STATELESS_OFFLINE_DRY_RUN'
-              : 'MISSING_ENV',
+          detail: upstashConfigured
+            ? 'STATELESS_OFFLINE_DRY_RUN'
+            : 'MISSING_ENV',
         },
       ],
       traceRelay: [
+        passiveTapFeedRow,
         {
           id: 'opensky_oauth2_tracks',
           label: 'OpenSky OAuth2 Tracks (/tracks/all)',
@@ -934,8 +967,9 @@ export async function runLiveFeedDiagnostics({
     optionalKeys,
     militaryShield,
     gnssShield,
+    passiveTapStats,
     feeds: probes,
-    traceRelay,
+    traceRelay: [passiveTapFeedRow, ...traceRelay],
   };
 }
 
@@ -953,6 +987,7 @@ export function createDiagnosticsMiddleware({
   openSkyTokenManager = null,
   getMilitaryShieldHealth = null,
   getGnssShieldHealth = null,
+  getPassiveTapStats = null,
 } = {}) {
   return sameSiteGated(async (req, res, next) => {
     const currentEnv = env() || {};
@@ -987,6 +1022,7 @@ export function createDiagnosticsMiddleware({
         openSkyTokenManager,
         getMilitaryShieldHealth,
         getGnssShieldHealth,
+        getPassiveTapStats,
       });
       return sendJson(res, 200, report);
     }

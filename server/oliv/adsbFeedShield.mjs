@@ -48,11 +48,16 @@ export const ADSB_FI_429_ESCALATION_COUNT = 3;
 export const ADSB_FI_MAX_DIST_NM = 250;
 export const ADSB_FI_V3_BASE = 'https://opendata.adsb.fi/api/v3';
 export const ADSB_FI_V2_MIL_URL = 'https://opendata.adsb.fi/api/v2/mil';
+export const ADSB_LOL_V2_MIL_URL = 'https://api.adsb.lol/v2/mil';
 export const AIRPLANES_LIVE_MIL_URL = 'https://api.airplanes.live/v2/mil';
 export const ADSB_ONE_MIL_URL = 'https://api.adsb.one/v2/mil';
 
+export const ADSB_LOL_MIL_DAILY_BUDGET = 500;
+export const MILITARY_AUTH_LOCKOUT_BASE_MS = 6 * 3_600_000; // 6h on HTTP 401/403
+export const MILITARY_AUTH_LOCKOUT_MAX_MS = 24 * 3_600_000; // exponential cap 24h
 export const MILITARY_FRESH_CACHE_MS = 30_000;
 export const MILITARY_STALE_HEADER_THRESHOLD_MS = 120_000;
+export const MILITARY_STALE_HEADER_AGE_MS = MILITARY_STALE_HEADER_THRESHOLD_MS;
 export const MILITARY_STALE_MAX_MS = 15 * 60_000;
 export const MILITARY_FAILOVER_TIMEOUT_MS = 3_800;
 export const MILITARY_PROVIDER_MIN_INTERVAL_MS = 1_100;
@@ -592,19 +597,19 @@ export function isMilitarySoftMissPayload(raw) {
 }
 
 /**
- * Create the non-invasive coalesced 3-provider `/api/military` shield middleware
- * mounted ahead of `/api/military` (eliminates Upstream Issue #2589 hangs and
- * Stage 3.0.6 60s `STALE <-> ON` oscillation):
+ * Stage 3.0.8 — Verified `/api/military` Failover Mesh (`adsb.fi` + `adsb.lol`
+ * `#2589` UA bypass + `6h`->`24h` `401/403` Lockout on optional tertiary hosts):
  *  - Single-flight request coalescing (`coalesceProxyRequest`)
  *  - `30s` fresh cache, `120s` non-stale grace window (omits `X-Data-Stale`
  *    while cached data is `<= 120s` old), `15m` stale-if-error cache
- *  - Independent `1,100 ms` (`1 req/sec` compliant) pace guards across 3 live
- *    open military feeds with immediate same-request failover (`3,800 ms` timeout):
+ *  - Provider order:
  *      1. `https://opendata.adsb.fi/api/v2/mil` (spaced `>= 1,350 ms` clear of `/api/flights`)
- *      2. `https://api.airplanes.live/v2/mil`
- *      3. `https://api.adsb.one/v2/mil`
- *  - Soft-miss detection for `{ msg: "rate-limit" }`, `HTTP 429`, or `0`-aircraft
- *    error payloads so failover immediately advances to the next live provider.
+ *      2. `https://api.adsb.lol/v2/mil` with `OLIV-Planetary-Engine/3.0` UA
+ *         (bypasses upstream Issue `#2589`, conserved strictly as failover
+ *         within `500/day` rolling 24h budget)
+ *      3. Optional tertiary providers (`airplanes.live` / `adsb.one`): any
+ *         `HTTP 401` or `403` IMMEDIATELY parks the host for `6h` (exponential
+ *         up to `24h`) so restricted/archived hosts are never polled repeatedly.
  */
 export function createMilitaryShieldMiddleware({
   adsbFiSerializer = null,
@@ -619,6 +624,10 @@ export function createMilitaryShieldMiddleware({
   staleMaxMs = MILITARY_STALE_MAX_MS,
   providerMinIntervalMs = MILITARY_PROVIDER_MIN_INTERVAL_MS,
   airplanesCooldownMs = ADSB_FI_BACKOFF_MS,
+  adsbLolDailyBudget = ADSB_LOL_MIL_DAILY_BUDGET,
+  authLockoutBaseMs = MILITARY_AUTH_LOCKOUT_BASE_MS,
+  authLockoutMaxMs = MILITARY_AUTH_LOCKOUT_MAX_MS,
+  enableOptionalTertiary = true,
   upstashCache = null,
   onMilitaryAircraft = null,
   userAgent = OLIV_PLANETARY_USER_AGENT,
@@ -641,10 +650,13 @@ export function createMilitaryShieldMiddleware({
   let lastLatencyMs = 0;
   const inFlight = new Map();
 
-  function makeProviderLane(name, url) {
+  function makeProviderLane(name, url, { dailyBudget = null } = {}) {
     let lastRequestAt = -Infinity;
     let cooldownUntil = 0;
+    let authLockoutUntil = 0;
+    let authLockoutStrikes = 0;
     let consecutive429 = 0;
+    const dailyTimestamps = [];
     let chain = Promise.resolve();
     const stats = {
       name,
@@ -653,8 +665,24 @@ export function createMilitaryShieldMiddleware({
       wins: 0,
       softMisses: 0,
       rateLimits: 0,
+      authLockouts: 0,
+      budgetSkips: 0,
       errors: 0,
     };
+
+    function pruneDailyWindow(atMs) {
+      if (!dailyBudget) return;
+      const cutoff = atMs - 24 * 3_600_000;
+      while (dailyTimestamps.length > 0 && dailyTimestamps[0] <= cutoff) {
+        dailyTimestamps.shift();
+      }
+    }
+
+    function isBudgetExhausted(atMs = now()) {
+      if (!dailyBudget) return false;
+      pruneDailyWindow(atMs);
+      return dailyTimestamps.length >= dailyBudget;
+    }
 
     async function pace() {
       let release;
@@ -668,7 +696,12 @@ export function createMilitaryShieldMiddleware({
         if (Number.isFinite(lastRequestAt) && elapsed < providerMinIntervalMs) {
           await sleep(providerMinIntervalMs - elapsed);
         }
-        lastRequestAt = now();
+        const dispatchMs = now();
+        lastRequestAt = dispatchMs;
+        if (dailyBudget) {
+          pruneDailyWindow(dispatchMs);
+          dailyTimestamps.push(dispatchMs);
+        }
       } finally {
         release();
       }
@@ -702,27 +735,56 @@ export function createMilitaryShieldMiddleware({
       );
     }
 
+    function recordAuthLockout(atMs = now()) {
+      stats.errors += 1;
+      stats.authLockouts += 1;
+      authLockoutStrikes += 1;
+      const expWait = Math.min(
+        authLockoutMaxMs,
+        authLockoutBaseMs * Math.pow(2, authLockoutStrikes - 1),
+      );
+      authLockoutUntil = Math.max(authLockoutUntil, atMs + expWait);
+      cooldownUntil = Math.max(cooldownUntil, authLockoutUntil);
+      return expWait;
+    }
+
     function recordSuccess() {
       consecutive429 = 0;
+      authLockoutStrikes = 0;
       stats.wins += 1;
     }
 
     return {
       name,
       url,
+      dailyBudget,
       stats,
       pace,
       record429,
+      recordAuthLockout,
       recordSuccess,
-      isCoolingDown: (atMs = now()) => atMs < cooldownUntil,
-      cooldownRemainingMs: (atMs = now()) => Math.max(0, cooldownUntil - atMs),
+      isBudgetExhausted,
+      dailyUsed: (atMs = now()) => {
+        pruneDailyWindow(atMs);
+        return dailyTimestamps.length;
+      },
+      isCoolingDown: (atMs = now()) =>
+        atMs < cooldownUntil || atMs < authLockoutUntil,
+      cooldownRemainingMs: (atMs = now()) =>
+        Math.max(0, Math.max(cooldownUntil, authLockoutUntil) - atMs),
+      authLockoutRemainingMs: (atMs = now()) =>
+        Math.max(0, authLockoutUntil - atMs),
+      authLockoutStrikes: () => authLockoutStrikes,
       tripHardCooldown: (waitMs = airplanesCooldownMs, atMs = now()) => {
         cooldownUntil = Math.max(cooldownUntil, atMs + waitMs);
       },
       reset() {
         lastRequestAt = -Infinity;
         cooldownUntil = 0;
+        authLockoutUntil = 0;
+        authLockoutStrikes = 0;
         consecutive429 = 0;
+        dailyTimestamps.length = 0;
       },
     };
   }
@@ -734,8 +796,12 @@ export function createMilitaryShieldMiddleware({
     wins: 0,
     softMisses: 0,
     rateLimits: 0,
+    authLockouts: 0,
     errors: 0,
   };
+  const adsbLolLane = makeProviderLane('adsb.lol', ADSB_LOL_V2_MIL_URL, {
+    dailyBudget: adsbLolDailyBudget,
+  });
   const airplanesLane = makeProviderLane(
     'airplanes.live',
     AIRPLANES_LIVE_MIL_URL,
@@ -794,7 +860,12 @@ export function createMilitaryShieldMiddleware({
   }
 
   async function queryOpenMilLane(lane) {
-    if (lane.isCoolingDown(now())) return null;
+    const checkNow = now();
+    if (lane.isCoolingDown(checkNow)) return null;
+    if (lane.isBudgetExhausted(checkNow)) {
+      lane.stats.budgetSkips += 1;
+      return null;
+    }
     lane.stats.attempts += 1;
     await lane.pace();
     if (lane.isCoolingDown(now())) return null;
@@ -811,12 +882,9 @@ export function createMilitaryShieldMiddleware({
       if (!resp.ok) {
         if (resp.status === 429) {
           lane.record429(resp);
-        } else if (resp.status === 403) {
-          lane.stats.errors += 1;
-          lane.tripHardCooldown(
-            parseRetryAfterMs(resp, airplanesCooldownMs, now()),
-            now(),
-          );
+        } else if (resp.status === 401 || resp.status === 403) {
+          // Stage 3.0.8: Immediate 6h -> 12h -> 24h exponential lockout on 401/403
+          lane.recordAuthLockout(now());
         } else {
           lane.stats.errors += 1;
         }
@@ -857,7 +925,7 @@ export function createMilitaryShieldMiddleware({
       'X-Feed-Source': source,
       'X-Military-Provider': source,
       'X-Feed-Cache': cacheStatus,
-      'X-Military-Shield': 'stage307-3provider-mesh',
+      'X-Military-Shield': 'stage308-verified-mesh',
       ...(['HIT', 'UPSTASH-HIT', 'STALE', 'UPSTASH-STALE'].includes(cacheStatus)
         ? { 'X-Feed-Age-Ms': String(ageMs) }
         : {}),
@@ -893,8 +961,13 @@ export function createMilitaryShieldMiddleware({
       const refresh = coalesceProxyRequest(inFlight, 'mil', async () => {
         const runners = [
           () => queryAdsbFiV2Mil(),
-          () => queryOpenMilLane(airplanesLane),
-          () => queryOpenMilLane(adsbOneLane),
+          () => queryOpenMilLane(adsbLolLane),
+          ...(enableOptionalTertiary
+            ? [
+                () => queryOpenMilLane(airplanesLane),
+                () => queryOpenMilLane(adsbOneLane),
+              ]
+            : []),
         ];
         let winner = null;
         let emptyCandidate = null;
@@ -909,14 +982,12 @@ export function createMilitaryShieldMiddleware({
           }
         }
         // Only fall back to a 0-aircraft response if we have no cached data
-        // to preserve and all 3 providers returned empty/failed.
+        // to preserve and all providers returned empty/failed.
         if (!winner && emptyCandidate && !cacheBody) {
           winner = emptyCandidate;
         }
         if (!winner) {
-          throw new Error(
-            'Military ADS-B 3-provider mesh upstreams unavailable',
-          );
+          throw new Error('Military ADS-B verified mesh upstreams unavailable');
         }
         cacheBody = winner.body;
         cacheSource = winner.source;
@@ -1033,12 +1104,16 @@ export function createMilitaryShieldMiddleware({
     const isStaleUsable = cacheAgeMs !== null && cacheAgeMs <= staleMaxMs;
     return {
       ok: true,
-      shield: 'military-3provider-v307',
-      providerOrder: ['adsb.fi', 'airplanes.live', 'adsb.one'],
+      shield: 'military-verified-mesh-v308',
+      providerOrder: enableOptionalTertiary
+        ? ['adsb.fi', 'adsb.lol', 'airplanes.live', 'adsb.one']
+        : ['adsb.fi', 'adsb.lol'],
       activeProvider: cacheBody ? cacheSource : null,
       primaryUrl: ADSB_FI_V2_MIL_URL,
-      failoverUrl: AIRPLANES_LIVE_MIL_URL,
-      tertiaryUrl: ADSB_ONE_MIL_URL,
+      failoverUrl: ADSB_LOL_V2_MIL_URL,
+      tertiaryUrls: enableOptionalTertiary
+        ? [AIRPLANES_LIVE_MIL_URL, ADSB_ONE_MIL_URL]
+        : [],
       cacheSource: cacheBody ? cacheSource : null,
       cacheFresh: isFresh,
       cacheWithinGrace: isWithinGrace,
@@ -1056,20 +1131,37 @@ export function createMilitaryShieldMiddleware({
       lastLatencyMs,
       lastError,
       adsbFiSerializer: serializer.getStats(atMs),
+      adsbLolDailyBudget,
+      adsbLolDailyUsed: adsbLolLane.dailyUsed(atMs),
+      adsbLolCooldownRemainingMs: adsbLolLane.cooldownRemainingMs(atMs),
       airplanesCooldownRemainingMs: airplanesLane.cooldownRemainingMs(atMs),
+      airplanesAuthLockoutRemainingMs:
+        airplanesLane.authLockoutRemainingMs(atMs),
       adsbOneCooldownRemainingMs: adsbOneLane.cooldownRemainingMs(atMs),
+      adsbOneAuthLockoutRemainingMs: adsbOneLane.authLockoutRemainingMs(atMs),
       providers: {
         'adsb.fi': {
           ...adsbFiStats,
           cooldownRemainingMs: serializer.getStats(atMs).cooldownRemainingMs,
         },
+        'adsb.lol': {
+          ...adsbLolLane.stats,
+          dailyBudget: adsbLolDailyBudget,
+          dailyUsed: adsbLolLane.dailyUsed(atMs),
+          cooldownRemainingMs: adsbLolLane.cooldownRemainingMs(atMs),
+          authLockoutRemainingMs: adsbLolLane.authLockoutRemainingMs(atMs),
+        },
         'airplanes.live': {
           ...airplanesLane.stats,
           cooldownRemainingMs: airplanesLane.cooldownRemainingMs(atMs),
+          authLockoutRemainingMs: airplanesLane.authLockoutRemainingMs(atMs),
+          authLockoutStrikes: airplanesLane.authLockoutStrikes(),
         },
         'adsb.one': {
           ...adsbOneLane.stats,
           cooldownRemainingMs: adsbOneLane.cooldownRemainingMs(atMs),
+          authLockoutRemainingMs: adsbOneLane.authLockoutRemainingMs(atMs),
+          authLockoutStrikes: adsbOneLane.authLockoutStrikes(),
         },
       },
     };
@@ -1079,6 +1171,7 @@ export function createMilitaryShieldMiddleware({
     cacheBody = null;
     cacheAt = 0;
     cacheAircraftCount = 0;
+    adsbLolLane.reset();
     airplanesLane.reset();
     adsbOneLane.reset();
     lastError = null;
@@ -1215,10 +1308,11 @@ export function createOpenWatersTrackGuard({
 }
 
 /**
- * Create a non-invasive Passive Server Response Tap middleware capturing
- * flight (`/api/flights`, `/api/military`) and vessel (`/api/vessels`) JSON
- * snapshots flowing through Express responses into the bounded `<= 12 MB`
- * server LRU (`trackRecorder`) with throttled `15s` Upstash Redis batch flush.
+ * Create a non-invasive Buffer-Safe Passive Server Response Tap middleware
+ * capturing 100% of flight (`/api/flights`, `/api/military`) and vessel
+ * (`/api/vessels`) payloads flowing through `res.json`, `res.send`, or
+ * `res.write`/`res.end(Buffer|Uint8Array|string)` into the bounded `<= 12 MB`
+ * server LRU (`trackRecorder`) with throttled `15s` Upstash Redis `6h` flush.
  */
 export function createPassiveResponseTapMiddleware({
   trackRecorder = null,
@@ -1230,6 +1324,8 @@ export function createPassiveResponseTapMiddleware({
   let tappedFlightsResponses = 0;
   let tappedMilitaryResponses = 0;
   let tappedVesselResponses = 0;
+  let tappedAircraftSamples = 0;
+  let tappedVesselSamples = 0;
   let tappedContactsTotal = 0;
 
   function classifyTapRoute(req) {
@@ -1245,6 +1341,65 @@ export function createPassiveResponseTapMiddleware({
       return 'vessels';
     }
     return null;
+  }
+
+  function tapParsedPayload(kind, parsed) {
+    if (!parsed || typeof parsed !== 'object') return;
+    const tsMs = now();
+    if (kind === 'flights') {
+      if (Array.isArray(parsed.states)) {
+        tappedFlightsResponses += 1;
+        const n = trackRecorder?.recordFlightStates?.(parsed.states, tsMs) || 0;
+        tappedAircraftSamples += n;
+        tappedContactsTotal += n;
+        onFlightStates?.(parsed.states, parsed.time, 'passive_flights_tap');
+      } else {
+        const acList = Array.isArray(parsed.ac)
+          ? parsed.ac
+          : Array.isArray(parsed.aircraft)
+            ? parsed.aircraft
+            : [];
+        if (acList.length > 0) {
+          tappedFlightsResponses += 1;
+          const rows = readsbAircraftToStateRows(acList, parsed.now);
+          const n = trackRecorder?.recordFlightStates?.(rows, tsMs) || 0;
+          tappedAircraftSamples += n;
+          tappedContactsTotal += n;
+          onFlightStates?.(rows, parsed.now, 'passive_flights_tap');
+        }
+      }
+    } else if (kind === 'military') {
+      const acList = Array.isArray(parsed.ac)
+        ? parsed.ac
+        : Array.isArray(parsed.aircraft)
+          ? parsed.aircraft
+          : [];
+      if (acList.length > 0) {
+        tappedMilitaryResponses += 1;
+        const rows = readsbAircraftToStateRows(acList, parsed.now);
+        const n = trackRecorder?.recordFlightStates?.(rows, tsMs) || 0;
+        tappedAircraftSamples += n;
+        tappedContactsTotal += n;
+        onFlightStates?.(rows, parsed.now, 'passive_military_tap');
+      }
+    } else if (kind === 'vessels' && Array.isArray(parsed.rows)) {
+      tappedVesselResponses += 1;
+      const n = trackRecorder?.recordVesselRows?.(parsed.rows, tsMs) || 0;
+      tappedVesselSamples += n;
+      tappedContactsTotal += n;
+      onVesselRows?.(parsed.rows, tsMs);
+    }
+  }
+
+  function toSafeBuffer(chunk, encoding) {
+    if (Buffer.isBuffer(chunk)) return chunk;
+    if (ArrayBuffer.isView(chunk)) {
+      return Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength);
+    }
+    return Buffer.from(
+      String(chunk),
+      typeof encoding === 'string' ? encoding : 'utf8',
+    );
   }
 
   function decodeAndTap(kind, rawBuf, encodingHeader) {
@@ -1264,31 +1419,7 @@ export function createPassiveResponseTapMiddleware({
         return; // static assets only; JSON API responses use plain or gzip
       }
       const parsed = JSON.parse(buf.toString('utf8'));
-      const tsMs = now();
-      if (kind === 'flights' && Array.isArray(parsed?.states)) {
-        tappedFlightsResponses += 1;
-        const n = trackRecorder?.recordFlightStates?.(parsed.states, tsMs) || 0;
-        tappedContactsTotal += n;
-        onFlightStates?.(parsed.states, parsed.time, 'passive_flights_tap');
-      } else if (kind === 'military') {
-        const acList = Array.isArray(parsed?.ac)
-          ? parsed.ac
-          : Array.isArray(parsed?.aircraft)
-            ? parsed.aircraft
-            : [];
-        if (acList.length > 0) {
-          tappedMilitaryResponses += 1;
-          const rows = readsbAircraftToStateRows(acList, parsed?.now);
-          const n = trackRecorder?.recordFlightStates?.(rows, tsMs) || 0;
-          tappedContactsTotal += n;
-          onFlightStates?.(rows, parsed?.now, 'passive_military_tap');
-        }
-      } else if (kind === 'vessels' && Array.isArray(parsed?.rows)) {
-        tappedVesselResponses += 1;
-        const n = trackRecorder?.recordVesselRows?.(parsed.rows, tsMs) || 0;
-        tappedContactsTotal += n;
-        onVesselRows?.(parsed.rows, tsMs);
-      }
+      tapParsedPayload(kind, parsed);
     } catch {
       /* never disrupt HTTP response flow on non-JSON or truncated body */
     }
@@ -1319,6 +1450,8 @@ export function createPassiveResponseTapMiddleware({
     const origWriteHead = res.writeHead?.bind(res);
     const origWrite = res.write?.bind(res);
     const origEnd = res.end?.bind(res);
+    const origJson = typeof res.json === 'function' ? res.json.bind(res) : null;
+    const origSend = typeof res.send === 'function' ? res.send.bind(res) : null;
 
     if (origWriteHead) {
       res.writeHead = (statusCode, reasonOrHeaders, maybeHeaders) => {
@@ -1332,14 +1465,66 @@ export function createPassiveResponseTapMiddleware({
       };
     }
 
+    if (origJson) {
+      res.json = (body) => {
+        const status = recordedStatus || res.statusCode || 200;
+        if (
+          !req[OLIV_PASSIVE_TAP_RECORDED] &&
+          status >= 200 &&
+          status < 300 &&
+          body &&
+          typeof body === 'object'
+        ) {
+          req[OLIV_PASSIVE_TAP_RECORDED] = true;
+          try {
+            tapParsedPayload(kind, body);
+          } catch {
+            /* non-fatal passive tap */
+          }
+        }
+        markFlightsEnd();
+        return origJson(body);
+      };
+    }
+
+    if (origSend) {
+      res.send = (body) => {
+        const status = recordedStatus || res.statusCode || 200;
+        if (
+          !req[OLIV_PASSIVE_TAP_RECORDED] &&
+          status >= 200 &&
+          status < 300 &&
+          body !== undefined &&
+          body !== null
+        ) {
+          req[OLIV_PASSIVE_TAP_RECORDED] = true;
+          try {
+            if (
+              typeof body === 'object' &&
+              !Buffer.isBuffer(body) &&
+              !ArrayBuffer.isView(body)
+            ) {
+              tapParsedPayload(kind, body);
+            } else {
+              const contentEnc =
+                recordedHeaders?.['Content-Encoding'] ??
+                recordedHeaders?.['content-encoding'] ??
+                res.getHeader?.('content-encoding') ??
+                '';
+              decodeAndTap(kind, toSafeBuffer(body, 'utf8'), contentEnc);
+            }
+          } catch {
+            /* non-fatal passive tap */
+          }
+        }
+        markFlightsEnd();
+        return origSend(body);
+      };
+    }
+
     const pushChunk = (chunk, encoding) => {
       if (overflowed || !chunk || req[OLIV_PASSIVE_TAP_RECORDED]) return;
-      const b = Buffer.isBuffer(chunk)
-        ? chunk
-        : Buffer.from(
-            String(chunk),
-            typeof encoding === 'string' ? encoding : 'utf8',
-          );
+      const b = toSafeBuffer(chunk, encoding);
       totalBytes += b.length;
       if (totalBytes > MAX_TAP_PAYLOAD_BYTES) {
         overflowed = true;
@@ -1394,6 +1579,8 @@ export function createPassiveResponseTapMiddleware({
     tappedFlightsResponses,
     tappedMilitaryResponses,
     tappedVesselResponses,
+    tappedAircraftSamples,
+    tappedVesselSamples,
     tappedContactsTotal,
   });
 

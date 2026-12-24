@@ -153,6 +153,8 @@ export function olivServerPlugin(options = {}) {
   const vessels = createOpenWatersVesselsMiddleware({
     env,
     ...fetchOpt,
+    ...cacheOpt,
+    upstashTrackStore,
     openWatersTrackGuard,
     onVesselRows(rows) {
       trackRecorder.recordVesselRows(rows);
@@ -226,6 +228,11 @@ export function olivServerPlugin(options = {}) {
     openSkyTokenManager,
     getMilitaryShieldHealth: () => militaryShield.getHealth(),
     getGnssShieldHealth: () => gnssIntegrityShield.getHealth(),
+    getPassiveTapStats: () => ({
+      tap: passiveResponseTap.getStats(),
+      recorder: trackRecorder.getStats(),
+      vesselsWarmStore: vessels.getWarmStoreStats?.() || null,
+    }),
   });
   const celestrak = createCelestrakBridgeMiddleware({
     env,

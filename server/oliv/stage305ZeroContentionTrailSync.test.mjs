@@ -650,7 +650,7 @@ test('Stage 3.0.5 Gate 2: Nose-plane clip & icon-tail lock (FD513/VOZ723 0 overs
     { t: baseSec - 300, lat: -34.93, lon: 138.2, altMeters: 9_500 }, // behind
     { t: baseSec - 120, lat: -34.93, lon: 138.45, altMeters: 9_700 }, // behind
     { t: baseSec - 10, lat: -34.93, lon: 138.6003, altMeters: 9_800 }, // < 60m near icon -> strip
-    { t: baseSec - 5, lat: -34.93, lon: 138.66, altMeters: 9_800 }, // ahead of nose (dot > 0, <= 120km) -> strip
+    { t: baseSec - 5, lat: -34.93, lon: 138.608, altMeters: 9_800 }, // ahead of nose (< 1,200m final poll, dt <= 15s) -> strip
     { t: baseSec + 20, lat: -34.93, lon: 138.72, altMeters: 9_800 }, // newer than t_icon -> strip
   ];
   const fd513Locked = lockTrailToRenderedIcon(fd513Raw, fd513Icon);
