@@ -306,6 +306,7 @@ export function classifyFeedRowBadge(feed = {}) {
     !isHttpError &&
     rawBadge !== 'ERROR' &&
     rawBadge !== 'WAF_BLOCKED' &&
+    rawBadge !== 'FIREWALLED' &&
     rawBadge !== 'TIMEOUT' &&
     rawBadge !== 'RATE_LIMITED' &&
     rawBadge !== 'DEGRADED';
@@ -317,6 +318,19 @@ export function classifyFeedRowBadge(feed = {}) {
       badge: 'OK',
       pillClass: 'odm-pill odm-pill-ok',
       text: `OK · ${code} · ${latencyMs}ms`,
+    };
+  }
+
+  if (
+    rawBadge === 'FIREWALLED' ||
+    detail.includes('CLOUD_IP_FIREWALLED') ||
+    detail.includes('FIREWALLED')
+  ) {
+    return {
+      ok: false,
+      badge: 'FIREWALLED',
+      pillClass: 'odm-pill odm-pill-warn',
+      text: `FIREWALLED · ${latencyMs}ms`,
     };
   }
 

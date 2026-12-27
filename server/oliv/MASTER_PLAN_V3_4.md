@@ -88,6 +88,35 @@
     - [x] **Unified OpenSky OAuth2 (`502` Retry + `404` Empty + `5xx` Unauth Fallback With `6h` Lockout), Buffer-Safe Passive `6h` Tap & Verified `adsb.fi` + `adsb.lol` (`#2589` UA) Military Mesh:** Trims OAuth2 creds, sends strict `URLSearchParams` (`10s` timeout + 1 retry after `900 ms` on `5xx`, `28m` Upstash + RAM cache shared with `/api/flights/track`), treats `/api/tracks/all` `404` as clean empty `[]`, skips retired `globe.adsb.lol` `trace_full` when `OLIV_EDGE_TRACE_RELAY_URL` is unset, taps `res.json`/`res.send`/`res.end(Buffer|Uint8Array|string)` cleanly into `<= 12 MB` LRU + `6h` Upstash, orders `/api/military` as `adsb.fi -> adsb.lol` (`500/day` budget, `OLIV-Planetary-Engine/3.0` UA) with immediate `6h–24h` `401/403` lockout on optional tertiary hosts, and surfaces Passive Breadcrumb Tap + Upstash `6h` Store metrics in Diagnostics.
     - [x] **Studio Badge Sync (`STAGE 3.0.8 · 8 ENGINES`) & Cross-Platform Verification Suite (`stage308WebVerifiedTrailAndVesselSeal.test.mjs`).**
 
+12. **Stage 3.0.9-RC1 (AUDITED FLIGHT & MARITIME TRACK INTEGRATION — `[skip ci]` DRY-RUN):**
+    - [x] **Unhijack `/api/vessels/track`, Open Waters `from`/`to` 24h Hydration, Exact 3D Waterline Hull Weld & AIS Jitter Denoiser (`LS CYAN PHOENIX`, `MSC LUCIA III`, `AFRICAN REDWING`, `T MOUNT FUJI`):** Scopes `/api/vessels` bbox shield strictly to exact `/` or `/api/vessels` (+ `POST /hibernate`), immediately calling `next()` on `/api/vessels/track` (`0` prefix hijacks); queries official `GET /v1/vessels/{mmsi}/track?from=${iso24hAgo}&to=${isoNow}` (bare `/track` fallback, `3,500 ms` timeout, `120s` per-MMSI cache shared across `/api/vessels/track` & `/api/oliv/tracks/vessel`, parsing GeoJSON `LineString`/`MultiLineString`/`FeatureCollection` and array shapes); elevates ALL maritime wake vertices to exact rendered 3D scene waterline height `h_vessel_scene` (`clampToGround: false`) welded continuously into `P_vessel_mesh` (`0` per-frame allocs, `0.0 m` vertical gap); and runs a 1-pass water-verified 3-point binomial AIS jitter smoother (`turn < 18°`, cross-track `< 180 m`, `>= 5` points) ahead of water-safe Catmull-Rom curves.
+    - [x] **Early-Mount `/api/flights` Stream/Gzip Tap (`0 tapped` Fix), Cloud-Safe 4-Stage Flight History Waterfall & Dual Cloudflare/Node `edgeTraceRelayWorker.mjs`:** Mounts the magic-byte-safe stream/gzip/brotli/deflate passive tap FIRST ahead of `/api/flights`, `/api/military`, and `/api/vessels` storing 6-tuples `[tsSec, lat, lon, baroAltFt, trackDeg, gsKt]` into `<= 12 MB` LRU + `15s`-batched Upstash `6h` store (`tappedCount` increments on every poll); runs an ordered `<= 2,600 ms` interactive / `6.0s` background waterfall across (1) Non-GCP Edge Relay (`OLIV_EDGE_TRACE_RELAY_URL`), (2) `tar1090` concurrent `trace_full` + `trace_recent` cascade (`globe.adsb.fi` -> `globe.theairtraffic.com` -> `globe.airplanes.live`, Chrome UA + matching `Referer`, `6h` cooldown), (3) magic-byte-safe Flightradar24 `feed.js` (`bounds=N,S,W,E`) + `clickhandler` (inspecting raw `0x1f 0x8b` vs `0x7b` bytes before gunzip), and (4) `1,800 ms` TCP connect fast-fail OpenSky (`6h` `CLOUD_IP_FIREWALLED` breaker, zero `10s` cloud stalls); and ships zero-dependency dual Cloudflare Worker / standalone Node 24 relay `server/oliv/edgeTraceRelayWorker.mjs`.
+    - [x] **Single-Line Military Trails (`00000` / `22-14545`), Straight-Ocean Crab-Kink Fix (`ANA107` / `AMX090`) & Mid-Air Pickup Ring Removal (`VOZ723` / `QFA782`):** Suppresses stock `gods-eye-view` native `trail:*` `viewer.scene.primitives` and `trailRenderer.js` `draw`/`setSegments`/`setHead` whenever O.L.I.V. owns the selected contact and clears/hides on deselect; skips stagnant `< 45 m` / non-advancing transponder fixes and derives straight/gentle cruise (`turn < 18°` or `dt > 25s`) live-Hermite tangents strictly from geodesic ground chords (`< 1.5°` bend under `14°` crosswind crab); and removes circular blue mid-air/mid-ocean pickup rings (`o`), welding dashed `<ORIGIN> DEP` arcs seamlessly into `P_0` while keeping dots ONLY at actual airports (`<ORIGIN> DEP`) or `< 2,500 ft` `TAKEOFF` points.
+    - [x] **`adsb.fi` `400`-Safe Parameter Guard (`106729.jpg`), Leading-Zero Callsign Alias (`VOZ092 -> VOZ92`), `00000` Fallback (`22-14545`) & Top-HUD `104 px` `DEP` Clamp (`VOZ571`):** Validates finite `lat` (`[-90, 90]`, `.toFixed(4)`), `lon` (`[-180, 180]`, `.toFixed(4)`), and integer `dist` (`1..250`) locally before hitting `opendata.adsb.fi/api/v3/lat/...`, restricting `SERIALIZER_COOLDOWN` strictly to `429`, `502/503/504`, or network timeout (never `400`/`404`); expands leading-zero flight numbers (`VOZ092 -> VOZ92`, `AMX090 -> AMX90`, `JST044 -> JST44`) under the 3-invariant kinematic gate; displays registration (`22-14545`) or uppercase `ICAO24` for `/^(0+|N\/?A|NONE|NULL|\?+)$/i`; and hides `<ORIGIN> DEP` pins whenever projected `screenY < 104 px`.
+    - [x] **Studio `STAGE 3.0.9 · 8 ENGINES` Badge, Live Waterfall Diagnostics Audit & Cross-Platform Suite (`stage309AuditedTracksAndVesselWeld.test.mjs`).**
+
+### Optional 60-Second Deploy Guides for `server/oliv/edgeTraceRelayWorker.mjs` (Non-GCP Flight History Egress)
+
+`server/oliv/edgeTraceRelayWorker.mjs` has **zero npm dependencies** and runs identically on Cloudflare Workers OR any standalone Node 24 VPS (e.g., Hetzner) to execute the `tar1090 (trace_full + trace_recent)` -> `FR24` -> `OpenSky` waterfall from a non-GCP IP:
+
+- **Option A — 60-Second Cloudflare Worker Deploy (Zero Server Ops):**
+  ```bash
+  npx wrangler deploy server/oliv/edgeTraceRelayWorker.mjs --name oliv-edge-trace-relay --compatibility-date 2026-01-01
+  npx wrangler secret put OLIV_EDGE_TRACE_RELAY_KEY   # paste shared relay secret
+  # Optional OpenSky OAuth2 secrets if desired:
+  # npx wrangler secret put OPENSKY_CLIENT_ID && npx wrangler secret put OPENSKY_CLIENT_SECRET
+  ```
+  Then set on Cloud Run (`oliv-omni`):
+  - `OLIV_EDGE_TRACE_RELAY_URL=https://oliv-edge-trace-relay.<your-subdomain>.workers.dev/trace`
+  - `OLIV_EDGE_TRACE_RELAY_KEY=<same shared relay secret>`
+
+- **Option B — 60-Second Standalone Hetzner / Linux VPS Deploy (1-Command Node 24):**
+  ```bash
+  PORT=8787 OLIV_EDGE_TRACE_RELAY_KEY="<shared-secret>" node server/oliv/edgeTraceRelayWorker.mjs
+  # Verify health: curl -s http://127.0.0.1:8787/health
+  # Reverse-proxy via Caddy/Nginx TLS and set OLIV_EDGE_TRACE_RELAY_URL + OLIV_EDGE_TRACE_RELAY_KEY on Cloud Run.
+  ```
+
 ---
 
 ## App Plan 3.4 Extended Chronological & Empirical Backtest Architecture (Synchronized Reference)
@@ -131,7 +160,7 @@
 
 ---
 
-## Planned Core Planetary Phases (Strictly Gated After Stage 3.0.8)
+## Planned Core Planetary Phases (Strictly Gated After Stage 3.0.9)
 
 ### Phase 3B — Archives, Simulacrum, Emergency Pager OSINT & Ontology Graph
 - **Phase 3B.1 — H3 Planetary Grid, Docling Ingest & PMTiles / DuckDB-Wasm Streaming:** Incremental Colab Ultra delta ingest across the 5 core planetary Google Drive vaults (`archaix`, `Archaix Research Ingest`, `Ophis`, `PSYFR`, `My predictions data`), H3 hex-indexed spatial joins, and serverless PMTiles + DuckDB-Wasm browser streaming.

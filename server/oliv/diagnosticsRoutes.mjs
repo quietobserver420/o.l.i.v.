@@ -29,9 +29,13 @@ import {
 } from './cloudAuthGate.mjs';
 import {
   OPENSKY_OAUTH_TIMEOUT_MS,
+  OPENSKY_TCP_CONNECT_TIMEOUT_MS,
   OPENSKY_TRACKS_URL,
   OPENSKY_TRACK_TIMEOUT_MS,
+  TAR1090_CASCADE_HOSTS,
+  buildFr24BoundsFeedUrl,
   createOpenSkyOAuthTokenManager,
+  fastFailHttpsFetch,
 } from './craftTracks.mjs';
 import {
   OPENWATERS_USER_AGENT,
@@ -60,13 +64,21 @@ export const CLOUDRUN_DIAGNOSTIC_KEYS = Object.freeze([
 ]);
 
 const DIAG_USER_AGENT = OLIV_PLANETARY_USER_AGENT;
-export const ADSB_FI_LIVE_PROBE_URL = `${ADSB_FI_V3_BASE}/lat/-34.93/lon/138.60/dist/50`;
+const BROWSER_PROBE_UA =
+  'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
+export const ADSB_FI_LIVE_PROBE_URL = `${ADSB_FI_V3_BASE}/lat/-34.9300/lon/138.6000/dist/50`;
 export const ADSB_LOL_ROUTESET_PROBE_URL = 'https://api.adsb.lol/v2/routeset';
 export const ADSBDB_PROBE_URL = 'https://api.adsbdb.com/v0/callsign/QFA1';
 export const GLOBE_ADSB_LOL_TRACE_PROBE_URL =
   'https://globe.adsb.lol/data/traces/00/000000.json';
 export const OPENSKY_TRACKS_PROBE_URL = `${OPENSKY_TRACKS_URL}?icao24=000000&time=0`;
 export const OPENWATERS_VALID_PROBE_URL = `${OPENWATERS_VESSELS_URL}?bbox=-36,137,-34,139&max_age_moving=30m`;
+export const OPENWATERS_TRACK_PROBE_MMSI = '503123456';
+export function buildOpenWatersTrackProbeUrl(nowMs = Date.now()) {
+  const toIso = new Date(nowMs).toISOString();
+  const fromIso = new Date(nowMs - 24 * 3_600_000).toISOString();
+  return `${OPENWATERS_VESSELS_URL}/${OPENWATERS_TRACK_PROBE_MMSI}/track?from=${encodeURIComponent(fromIso)}&to=${encodeURIComponent(toIso)}`;
+}
 const TOMTOM_LEGACY_PROBE_TILE = '12/3626/2478';
 const USGS_CSEP_PROBE_URL =
   'https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&limit=1';
@@ -184,6 +196,9 @@ function buildPassiveBreadcrumbTapRow(passiveTapStats, upstashConfigured) {
   const rec = passiveTapStats?.recorder || {};
   const aircraftTracks = Number(rec.aircraftCount) || 0;
   const vesselTracks = Number(rec.vesselCount) || 0;
+  const tappedCount =
+    Number(tap.tappedCount ?? tap.tappedFlightsResponses) || 0;
+  const tappedFlightsResponses = Number(tap.tappedFlightsResponses) || 0;
   const tappedTotal = Number(tap.tappedContactsTotal) || 0;
   const warmVessels = Number(passiveTapStats?.vesselsWarmStore?.size) || 0;
   const storeTag = upstashConfigured ? 'Upstash 6h' : 'LRU 6h';
@@ -192,14 +207,17 @@ function buildPassiveBreadcrumbTapRow(passiveTapStats, upstashConfigured) {
     label: 'Passive Breadcrumb Tap + Upstash 6h Store',
     reachable: true,
     status: 200,
-    badge: aircraftTracks + vesselTracks > 0 ? 'OK' : 'READY',
+    badge:
+      tappedCount > 0 || aircraftTracks + vesselTracks > 0 ? 'OK' : 'READY',
     severity: 'ok',
     latencyMs: 0,
+    tappedCount,
+    tappedFlightsResponses,
     aircraftTracks,
     vesselTracks,
     tappedContactsTotal: tappedTotal,
     warmVessels,
-    detail: `${aircraftTracks} ac tracks · ${vesselTracks} vessel tracks · ${tappedTotal} tapped · ${warmVessels} warm AIS · ${storeTag}`,
+    detail: `${tappedCount} /api/flights tapped · ${tappedTotal} contacts · ${aircraftTracks} ac tracks · ${vesselTracks} vessel tracks · ${warmVessels} warm AIS · ${storeTag}`,
   };
 }
 
@@ -300,9 +318,12 @@ export async function runLiveFeedDiagnostics({
   allowNetwork = true,
   adsbFiSerializer = null,
   openSkyTokenManager = null,
+  openSkyTracksBreaker = null,
+  traceHostBreaker = null,
   getMilitaryShieldHealth = null,
   getGnssShieldHealth = null,
   getPassiveTapStats = null,
+  getFlightWaterfallStatus = null,
 } = {}) {
   const envKeys = inspectCloudRunEnvKeys(currentEnv);
   const edgeRelayUrl = sanitizeEnvSecret(currentEnv?.OLIV_EDGE_TRACE_RELAY_URL);
@@ -320,6 +341,10 @@ export async function runLiveFeedDiagnostics({
     typeof getGnssShieldHealth === 'function' ? getGnssShieldHealth() : null;
   const passiveTapStats =
     typeof getPassiveTapStats === 'function' ? getPassiveTapStats() : null;
+  const waterfallStatus =
+    typeof getFlightWaterfallStatus === 'function'
+      ? getFlightWaterfallStatus()
+      : null;
   const upstashConfigured = Boolean(
     envKeys.UPSTASH_REDIS_REST_URL && envKeys.UPSTASH_REDIS_REST_TOKEN,
   );
@@ -328,14 +353,18 @@ export async function runLiveFeedDiagnostics({
     passiveTapStats,
     upstashConfigured,
   );
-  const activeFetch =
-    typeof fetchImpl === 'function'
-      ? fetchImpl
-      : (...args) => globalThis.fetch(...args);
+  const hasCustomFetch = typeof fetchImpl === 'function';
+  const activeFetch = hasCustomFetch
+    ? fetchImpl
+    : (...args) => globalThis.fetch(...args);
 
-  if (!allowNetwork && typeof fetchImpl !== 'function') {
+  if (!allowNetwork && !hasCustomFetch) {
     const hasOpenSkyCreds =
       envKeys.OPENSKY_CLIENT_ID && envKeys.OPENSKY_CLIENT_SECRET;
+    const osFirewalled = Boolean(
+      openSkyTracksBreaker?.getStatus?.()?.cloudIpFirewalled ||
+      waterfallStatus?.openSkyFastFail?.cloudIpFirewalled,
+    );
     return {
       ok: true,
       checkedAt: new Date().toISOString(),
@@ -345,6 +374,7 @@ export async function runLiveFeedDiagnostics({
       militaryShield,
       gnssShield,
       passiveTapStats,
+      waterfallStatus,
       feeds: [
         {
           id: 'adsb_fi_live',
@@ -415,18 +445,8 @@ export async function runLiveFeedDiagnostics({
       traceRelay: [
         passiveTapFeedRow,
         {
-          id: 'opensky_oauth2_tracks',
-          label: 'OpenSky OAuth2 Tracks (/tracks/all)',
-          reachable: false,
-          status: null,
-          badge: hasOpenSkyCreds ? 'OFFLINE' : 'MISSING_ENV',
-          severity: 'missing',
-          latencyMs: 0,
-          detail: hasOpenSkyCreds ? 'STATELESS_OFFLINE_DRY_RUN' : 'MISSING_ENV',
-        },
-        {
-          id: 'globe_adsb_lol_traces',
-          label: 'globe.adsb.lol ODbL Traces',
+          id: 'openwaters_vessel_track',
+          label: 'Open Waters 24h Vessel Track (/v1/vessels/{mmsi}/track)',
           reachable: false,
           status: null,
           badge: 'OFFLINE',
@@ -445,6 +465,54 @@ export async function runLiveFeedDiagnostics({
           detail: hasEdgeTraceRelay
             ? 'STATELESS_OFFLINE_DRY_RUN'
             : 'OPTIONAL_NOT_CONFIGURED',
+        },
+        {
+          id: 'tar1090_trace_cascade',
+          label: 'tar1090 (adsb.fi/theairtraffic)',
+          reachable: false,
+          status: null,
+          badge: 'OFFLINE',
+          severity: 'missing',
+          latencyMs: 0,
+          detail: 'STATELESS_OFFLINE_DRY_RUN',
+        },
+        {
+          id: 'fr24_clickhandler',
+          label: 'FR24 clickhandler',
+          reachable: false,
+          status: null,
+          badge: 'OFFLINE',
+          severity: 'missing',
+          latencyMs: 0,
+          detail: 'STATELESS_OFFLINE_DRY_RUN',
+        },
+        {
+          id: 'opensky_oauth2_tracks',
+          label: 'OpenSky OAuth2 Tracks (/tracks/all)',
+          reachable: false,
+          status: null,
+          badge: osFirewalled
+            ? 'FIREWALLED'
+            : hasOpenSkyCreds
+              ? 'OFFLINE'
+              : 'MISSING_ENV',
+          severity: osFirewalled ? 'warn' : 'missing',
+          latencyMs: 0,
+          detail: osFirewalled
+            ? 'CLOUD_IP_FIREWALLED · 1.8s fast-fail'
+            : hasOpenSkyCreds
+              ? 'STATELESS_OFFLINE_DRY_RUN · 1.8s fast-fail'
+              : 'MISSING_ENV',
+        },
+        {
+          id: 'globe_adsb_lol_traces',
+          label: 'globe.adsb.lol ODbL Traces',
+          reachable: false,
+          status: null,
+          badge: 'OFFLINE',
+          severity: 'missing',
+          latencyMs: 0,
+          detail: 'STATELESS_OFFLINE_DRY_RUN',
         },
       ],
     };
@@ -786,15 +854,256 @@ export async function runLiveFeedDiagnostics({
     openSkyTokenManager && typeof openSkyTokenManager.getToken === 'function'
       ? openSkyTokenManager
       : createOpenSkyOAuthTokenManager({
-          fetchImpl: activeFetch,
+          fetchImpl: hasCustomFetch ? activeFetch : null,
           timeoutMs: effectiveOpenSkyOAuthTimeoutMs,
+          connectTimeoutMs: OPENSKY_TCP_CONNECT_TIMEOUT_MS,
         });
 
   const traceRelay = await Promise.all([
     timedProbe(
+      'openwaters_vessel_track',
+      'Open Waters 24h Vessel Track (/v1/vessels/{mmsi}/track)',
+      async () => {
+        const apiKey = sanitizeEnvSecret(currentEnv?.OPENWATERS_API_KEY);
+        const trackProbeUrl = buildOpenWatersTrackProbeUrl();
+        const resp = await activeFetch(trackProbeUrl, {
+          method: 'GET',
+          headers: {
+            Accept: 'application/geo+json, application/json',
+            'User-Agent': OPENWATERS_USER_AGENT,
+            ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+          },
+          signal: AbortSignal.timeout(timeoutMs),
+        });
+        void resp.body?.cancel?.().catch?.(() => {});
+        if (resp.status === 404) {
+          return {
+            reachable: true,
+            status: 404,
+            allow404Reachable: true,
+            badge: 'HOST_OK',
+            severity: 'ok',
+            detail: apiKey
+              ? 'KEYED_TRACK_REACHABLE_404'
+              : 'KEYLESS_TRACK_REACHABLE_404',
+          };
+        }
+        const cls = classifyDiagnosticHttpStatus(resp.status);
+        return {
+          reachable: cls.reachable,
+          status: resp.status,
+          badge: cls.badge,
+          severity: cls.severity,
+          detail: cls.reachable
+            ? apiKey
+              ? 'KEYED_24H_TRACK_OK'
+              : 'KEYLESS_24H_TRACK_OK'
+            : resp.status === 429
+              ? 'RATE_LIMITED'
+              : resp.status === 403
+                ? 'WAF_BLOCKED'
+                : `HTTP_${resp.status}`,
+        };
+      },
+    ),
+
+    timedProbe(
+      'edge_trace_relay',
+      'Edge Trace Relay (OLIV_EDGE_TRACE_RELAY_URL)',
+      async () => {
+        if (!hasEdgeTraceRelay) {
+          return {
+            reachable: false,
+            status: null,
+            badge: 'OPTIONAL_UNSET',
+            severity: 'missing',
+            detail: 'OPTIONAL_NOT_CONFIGURED',
+          };
+        }
+        const relayKey = sanitizeEnvSecret(
+          currentEnv?.OLIV_EDGE_TRACE_RELAY_KEY,
+        );
+        const sep = edgeRelayUrl.includes('?') ? '&' : '?';
+        const resp = await activeFetch(`${edgeRelayUrl}${sep}icao24=000000`, {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': DIAG_USER_AGENT,
+            ...(relayKey ? { 'X-Oliv-Relay-Key': relayKey } : {}),
+          },
+          signal: AbortSignal.timeout(effectiveTraceTimeoutMs),
+        });
+        void resp.body?.cancel?.().catch?.(() => {});
+        if (resp.status === 404) {
+          return {
+            reachable: true,
+            status: 404,
+            allow404Reachable: true,
+            badge: 'HOST_OK',
+            severity: 'ok',
+            detail: 'EDGE_RELAY_REACHABLE_404',
+          };
+        }
+        const cls = classifyDiagnosticHttpStatus(resp.status);
+        return {
+          reachable: cls.reachable,
+          status: resp.status,
+          badge: cls.badge,
+          severity: cls.severity,
+          detail: cls.reachable
+            ? 'EDGE_RELAY_OK'
+            : resp.status === 403
+              ? 'WAF_BLOCKED'
+              : `HTTP_${resp.status}`,
+        };
+      },
+    ),
+
+    timedProbe(
+      'tar1090_trace_cascade',
+      'tar1090 (adsb.fi/theairtraffic)',
+      async () => {
+        const targets = TAR1090_CASCADE_HOSTS.slice(0, 2);
+        const results = await Promise.all(
+          targets.map(async (host) => {
+            if (traceHostBreaker?.isOpen?.(host.hostKey)) {
+              const st = traceHostBreaker.getStatus?.(host.hostKey);
+              return {
+                host: host.hostKey.replace(/^globe\./, ''),
+                status: st?.statusCode || 403,
+                reachable: false,
+                label: `COOLDOWN_${st?.statusCode || 403}`,
+              };
+            }
+            const probeUrl = `${host.origin}/data/traces/00/trace_full_000000.json`;
+            try {
+              const resp = await activeFetch(probeUrl, {
+                method: 'GET',
+                headers: {
+                  Accept: 'application/json, */*; q=0.1',
+                  'User-Agent': BROWSER_PROBE_UA,
+                  Referer: `${host.origin}/`,
+                },
+                signal: AbortSignal.timeout(
+                  Math.min(2_200, effectiveTraceTimeoutMs),
+                ),
+              });
+              void resp.body?.cancel?.().catch?.(() => {});
+              const okHost =
+                (resp.status >= 200 && resp.status < 300) ||
+                resp.status === 404;
+              return {
+                host: host.hostKey.replace(/^globe\./, ''),
+                status: resp.status,
+                reachable: okHost,
+                label: String(resp.status),
+              };
+            } catch (err) {
+              const isTo =
+                err?.name === 'TimeoutError' || err?.name === 'AbortError';
+              return {
+                host: host.hostKey.replace(/^globe\./, ''),
+                status: null,
+                reachable: false,
+                label: isTo ? 'TIMEOUT' : 'ERR',
+              };
+            }
+          }),
+        );
+        const winner = results.find((r) => r.reachable);
+        const detail = results.map((r) => `${r.host}:${r.label}`).join(' · ');
+        if (winner) {
+          return {
+            reachable: true,
+            status: winner.status,
+            allow404Reachable: winner.status === 404,
+            badge: winner.status === 404 ? 'HOST_OK' : 'OK',
+            severity: 'ok',
+            detail,
+          };
+        }
+        const firstStatus =
+          results.find((r) => r.status !== null)?.status ?? null;
+        if (firstStatus === 403) {
+          return {
+            reachable: false,
+            status: 403,
+            badge: 'WAF_BLOCKED',
+            severity: 'blocked',
+            detail,
+          };
+        }
+        if (results.every((r) => r.label === 'TIMEOUT')) {
+          return {
+            reachable: false,
+            status: null,
+            badge: 'TIMEOUT',
+            severity: 'warn',
+            detail,
+          };
+        }
+        return {
+          reachable: false,
+          status: firstStatus,
+          badge: firstStatus === 429 ? 'RATE_LIMITED' : 'ERROR',
+          severity: firstStatus === 429 ? 'warn' : 'error',
+          detail,
+        };
+      },
+    ),
+
+    timedProbe('fr24_clickhandler', 'FR24 clickhandler', async () => {
+      if (traceHostBreaker?.isOpen?.('data-cloud.flightradar24.com')) {
+        const st = traceHostBreaker.getStatus?.('data-cloud.flightradar24.com');
+        return {
+          reachable: false,
+          status: st?.statusCode || 403,
+          badge: st?.statusCode === 429 ? 'RATE_LIMITED' : 'WAF_BLOCKED',
+          severity: st?.statusCode === 429 ? 'warn' : 'blocked',
+          detail: `COOLDOWN_${st?.statusCode || 403}`,
+        };
+      }
+      const feedUrl = buildFr24BoundsFeedUrl(-34.93, 138.6);
+      const resp = await activeFetch(feedUrl, {
+        method: 'GET',
+        headers: {
+          'User-Agent': BROWSER_PROBE_UA,
+          Accept: 'application/json, text/javascript, */*; q=0.01',
+          Origin: 'https://www.flightradar24.com',
+          Referer: 'https://www.flightradar24.com/',
+        },
+        signal: AbortSignal.timeout(Math.min(2_200, effectiveTraceTimeoutMs)),
+      });
+      void resp.body?.cancel?.().catch?.(() => {});
+      const cls = classifyDiagnosticHttpStatus(resp.status);
+      return {
+        reachable: cls.reachable,
+        status: resp.status,
+        badge: cls.badge,
+        severity: cls.severity,
+        detail: cls.reachable
+          ? 'FR24_FEED_OK'
+          : resp.status === 429
+            ? 'RATE_LIMITED'
+            : resp.status === 403
+              ? 'WAF_BLOCKED'
+              : `HTTP_${resp.status}`,
+      };
+    }),
+
+    timedProbe(
       'opensky_oauth2_tracks',
       'OpenSky OAuth2 Tracks (/tracks/all)',
       async () => {
+        if (openSkyTracksBreaker?.getStatus?.()?.cloudIpFirewalled) {
+          return {
+            reachable: false,
+            status: null,
+            badge: 'FIREWALLED',
+            severity: 'warn',
+            detail: 'CLOUD_IP_FIREWALLED · 1.8s fast-fail',
+          };
+        }
         if (!envKeys.OPENSKY_CLIENT_ID || !envKeys.OPENSKY_CLIENT_SECRET) {
           return {
             reachable: false,
@@ -809,13 +1118,22 @@ export async function runLiveFeedDiagnostics({
           { timeoutOverrideMs: effectiveOpenSkyOAuthTimeoutMs },
         );
         if (!tokenRes?.token) {
+          if (tokenRes?.connectTimedOut) {
+            return {
+              reachable: false,
+              status: null,
+              badge: 'FIREWALLED',
+              severity: 'warn',
+              detail: 'CLOUD_IP_FIREWALLED · 1.8s fast-fail',
+            };
+          }
           if (tokenRes?.timedOut) {
             return {
               reachable: false,
               status: null,
               badge: 'TIMEOUT',
               severity: 'warn',
-              detail: 'OAUTH2_TOKEN_TIMEOUT',
+              detail: 'OAUTH2_TOKEN_TIMEOUT · 1.8s fast-fail',
             };
           }
           const st = Number(tokenRes?.status) || 502;
@@ -831,15 +1149,45 @@ export async function runLiveFeedDiagnostics({
                 : `OAUTH2_HTTP_${st}`,
           };
         }
-        const resp = await activeFetch(OPENSKY_TRACKS_PROBE_URL, {
-          method: 'GET',
-          headers: {
-            Accept: 'application/json',
-            Authorization: `Bearer ${tokenRes.token}`,
-            'User-Agent': DIAG_USER_AGENT,
-          },
-          signal: AbortSignal.timeout(effectiveOpenSkyTracksTimeoutMs),
-        });
+        let resp;
+        try {
+          if (hasCustomFetch) {
+            resp = await activeFetch(OPENSKY_TRACKS_PROBE_URL, {
+              method: 'GET',
+              headers: {
+                Accept: 'application/json',
+                Authorization: `Bearer ${tokenRes.token}`,
+                'User-Agent': DIAG_USER_AGENT,
+              },
+              signal: AbortSignal.timeout(effectiveOpenSkyTracksTimeoutMs),
+            });
+          } else {
+            resp = await fastFailHttpsFetch(OPENSKY_TRACKS_PROBE_URL, {
+              method: 'GET',
+              headers: {
+                Accept: 'application/json',
+                Authorization: `Bearer ${tokenRes.token}`,
+                'User-Agent': DIAG_USER_AGENT,
+              },
+              connectTimeoutMs: OPENSKY_TCP_CONNECT_TIMEOUT_MS,
+              signal: AbortSignal.timeout(effectiveOpenSkyTracksTimeoutMs),
+            });
+          }
+        } catch (err) {
+          if (
+            err?.connectTimedOut ||
+            err?.code === 'OLIV_TCP_CONNECT_TIMEOUT'
+          ) {
+            return {
+              reachable: false,
+              status: null,
+              badge: 'FIREWALLED',
+              severity: 'warn',
+              detail: 'CLOUD_IP_FIREWALLED · 1.8s fast-fail',
+            };
+          }
+          throw err;
+        }
         void resp.body?.cancel?.().catch?.(() => {});
         if (resp.status === 404) {
           return {
@@ -848,7 +1196,7 @@ export async function runLiveFeedDiagnostics({
             allow404Reachable: true,
             badge: 'HOST_OK',
             severity: 'ok',
-            detail: 'OAUTH2_TRACKS_REACHABLE_404',
+            detail: 'OAUTH2_TRACKS_REACHABLE_404 · 1.8s fast-fail',
           };
         }
         if (resp.status === 401) {
@@ -861,7 +1209,7 @@ export async function runLiveFeedDiagnostics({
           badge: cls.badge,
           severity: cls.severity,
           detail: cls.reachable
-            ? 'OAUTH2_TRACKS_OK'
+            ? 'OAUTH2_TRACKS_OK · 1.8s fast-fail'
             : resp.status === 429
               ? 'RATE_LIMITED'
               : resp.status === 403
@@ -909,54 +1257,6 @@ export async function runLiveFeedDiagnostics({
         };
       },
     ),
-
-    timedProbe(
-      'edge_trace_relay',
-      'Edge Trace Relay (OLIV_EDGE_TRACE_RELAY_URL)',
-      async () => {
-        if (!hasEdgeTraceRelay) {
-          return {
-            reachable: false,
-            status: null,
-            badge: 'OPTIONAL_UNSET',
-            severity: 'missing',
-            detail: 'OPTIONAL_NOT_CONFIGURED',
-          };
-        }
-        const sep = edgeRelayUrl.includes('?') ? '&' : '?';
-        const resp = await activeFetch(`${edgeRelayUrl}${sep}icao=000000`, {
-          method: 'GET',
-          headers: {
-            Accept: 'application/json',
-            'User-Agent': DIAG_USER_AGENT,
-          },
-          signal: AbortSignal.timeout(effectiveTraceTimeoutMs),
-        });
-        void resp.body?.cancel?.().catch?.(() => {});
-        if (resp.status === 404) {
-          return {
-            reachable: true,
-            status: 404,
-            allow404Reachable: true,
-            badge: 'HOST_OK',
-            severity: 'ok',
-            detail: 'EDGE_RELAY_REACHABLE_404',
-          };
-        }
-        const cls = classifyDiagnosticHttpStatus(resp.status);
-        return {
-          reachable: cls.reachable,
-          status: resp.status,
-          badge: cls.badge,
-          severity: cls.severity,
-          detail: cls.reachable
-            ? 'EDGE_RELAY_OK'
-            : resp.status === 403
-              ? 'WAF_BLOCKED'
-              : `HTTP_${resp.status}`,
-        };
-      },
-    ),
   ]);
 
   return {
@@ -968,6 +1268,7 @@ export async function runLiveFeedDiagnostics({
     militaryShield,
     gnssShield,
     passiveTapStats,
+    waterfallStatus,
     feeds: probes,
     traceRelay: [passiveTapFeedRow, ...traceRelay],
   };
@@ -985,9 +1286,12 @@ export function createDiagnosticsMiddleware({
   openSkyTracksTimeoutMs = null,
   adsbFiSerializer = null,
   openSkyTokenManager = null,
+  openSkyTracksBreaker = null,
+  traceHostBreaker = null,
   getMilitaryShieldHealth = null,
   getGnssShieldHealth = null,
   getPassiveTapStats = null,
+  getFlightWaterfallStatus = null,
 } = {}) {
   return sameSiteGated(async (req, res, next) => {
     const currentEnv = env() || {};
@@ -1020,9 +1324,12 @@ export function createDiagnosticsMiddleware({
         allowNetwork,
         adsbFiSerializer,
         openSkyTokenManager,
+        openSkyTracksBreaker,
+        traceHostBreaker,
         getMilitaryShieldHealth,
         getGnssShieldHealth,
         getPassiveTapStats,
+        getFlightWaterfallStatus,
       });
       return sendJson(res, 200, report);
     }

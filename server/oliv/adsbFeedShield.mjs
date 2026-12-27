@@ -22,7 +22,7 @@
  *     server LRU with 15s throttled Upstash Redis batch flushing.
  */
 
-import { gunzipSync } from 'node:zlib';
+import { brotliDecompressSync, gunzipSync, inflateSync } from 'node:zlib';
 import {
   GNSS_CLASSIFIER,
   normalizeGnssAircraft,
@@ -134,24 +134,97 @@ export function parseRetryAfterMs(
 }
 
 /**
- * Build a compliant `opendata.adsb.fi` `/api/v3/lat/{lat}/lon/{lon}/dist/{dist}`
- * URL with radius strictly clamped to `[10, 250]` nautical miles.
+ * Stage 3.0.9 — Strictly validate `opendata.adsb.fi` `/api/v3/lat/{lat}/lon/{lon}/dist/{dist}`
+ * parameters locally before issuing any HTTP request (rejects NaN / out-of-range
+ * coordinates so `400`/`404` never count toward temporary IP limits).
  */
-export function buildAdsbFiV3GeoUrl(lat, lon, distNm = ADSB_FI_MAX_DIST_NM) {
+export function validateAdsbFiGeoParams(
+  lat,
+  lon,
+  distNm = ADSB_FI_MAX_DIST_NM,
+) {
+  if (
+    lat === null ||
+    lat === undefined ||
+    lat === '' ||
+    lon === null ||
+    lon === undefined ||
+    lon === ''
+  ) {
+    return { valid: false, reason: 'missing_coordinates' };
+  }
   const latNum = Number(lat);
   const lonNum = Number(lon);
-  const clampedDist = Math.max(
-    10,
-    Math.min(
-      ADSB_FI_MAX_DIST_NM,
-      Math.round(
-        Number.isFinite(Number(distNm)) && Number(distNm) > 0
-          ? Number(distNm)
-          : ADSB_FI_MAX_DIST_NM,
-      ),
-    ),
+  if (!Number.isFinite(latNum) || latNum < -90 || latNum > 90) {
+    return { valid: false, reason: 'invalid_lat' };
+  }
+  if (!Number.isFinite(lonNum) || lonNum < -180 || lonNum > 180) {
+    return { valid: false, reason: 'invalid_lon' };
+  }
+  const distRaw =
+    distNm === null || distNm === undefined || distNm === ''
+      ? ADSB_FI_MAX_DIST_NM
+      : Number(distNm);
+  if (!Number.isFinite(distRaw) || distRaw <= 0) {
+    return { valid: false, reason: 'invalid_dist' };
+  }
+  const distInt = Math.max(
+    1,
+    Math.min(ADSB_FI_MAX_DIST_NM, Math.round(distRaw)),
   );
-  return `${ADSB_FI_V3_BASE}/lat/${latNum}/lon/${lonNum}/dist/${clampedDist}`;
+  return {
+    valid: true,
+    lat: latNum.toFixed(4),
+    lon: lonNum.toFixed(4),
+    dist: distInt,
+  };
+}
+
+/**
+ * Verify a candidate `opendata.adsb.fi` `/api/v3/lat/.../lon/.../dist/...` URL
+ * carries strictly finite `lat` (`[-90, 90]`), `lon` (`[-180, 180]`), and
+ * integer `dist` (`1..250`).
+ */
+export function isValidAdsbFiV3GeoUrl(href) {
+  const s = String(href || '').trim();
+  const match = s.match(
+    /\/api\/v3\/lat\/([^/]+)\/lon\/([^/]+)\/dist\/([^/?#]+)(?:[/?#]|$)/i,
+  );
+  if (!match) return false;
+  const latStr = match[1];
+  const lonStr = match[2];
+  const distStr = match[3];
+  if (!/^-?\d+(?:\.\d+)?$/.test(latStr) || !/^-?\d+(?:\.\d+)?$/.test(lonStr)) {
+    return false;
+  }
+  if (!/^\d+$/.test(distStr)) {
+    return false;
+  }
+  const latNum = Number(latStr);
+  const lonNum = Number(lonStr);
+  const distNum = Number(distStr);
+  return (
+    Number.isFinite(latNum) &&
+    latNum >= -90 &&
+    latNum <= 90 &&
+    Number.isFinite(lonNum) &&
+    lonNum >= -180 &&
+    lonNum <= 180 &&
+    Number.isInteger(distNum) &&
+    distNum >= 1 &&
+    distNum <= ADSB_FI_MAX_DIST_NM
+  );
+}
+
+/**
+ * Build a compliant `opendata.adsb.fi` `/api/v3/lat/{lat}/lon/{lon}/dist/{dist}`
+ * URL with `lat`/`lon` formatted to 4 decimals and integer `dist` strictly
+ * clamped to `[1, 250]` nautical miles. Returns `null` on malformed inputs.
+ */
+export function buildAdsbFiV3GeoUrl(lat, lon, distNm = ADSB_FI_MAX_DIST_NM) {
+  const checked = validateAdsbFiGeoParams(lat, lon, distNm);
+  if (!checked.valid) return null;
+  return `${ADSB_FI_V3_BASE}/lat/${checked.lat}/lon/${checked.lon}/dist/${checked.dist}`;
 }
 
 /**
@@ -335,7 +408,20 @@ export function createAdsbFiSerializer({
       respectFlightsClearance = false,
     } = {},
   ) {
-    const href = String(url || '');
+    const href = String(url || '').trim();
+    if (
+      !href ||
+      (/\/api\/v3\/lat\//i.test(href) && !isValidAdsbFiV3GeoUrl(href))
+    ) {
+      return {
+        ok: false,
+        status: 400,
+        localValidationRejected: true,
+        coolingDown: false,
+        data: null,
+        response: null,
+      };
+    }
     // Permanently block all server requests to `globe.adsb.fi` (prevents 403 ban penalties)
     if (/(?:^|\/\/)globe\.adsb\.fi(?:\/|$)/i.test(href)) {
       return {
@@ -451,13 +537,13 @@ export function createAdsbFiSerializer({
             const { waitMs, exactDuration } = compute429WaitMs(resp, atMs);
             tripBackoff(429, waitMs, atMs, { exactDuration });
           } else if (
-            resp.status === 400 ||
-            resp.status === 401 ||
-            resp.status === 403 ||
-            resp.status === 404
+            resp.status === 502 ||
+            resp.status === 503 ||
+            resp.status === 504
           ) {
             tripBackoff(resp.status, backoffMs, now());
           }
+          // Stage 3.0.9: NEVER enter SERIALIZER_COOLDOWN on HTTP 400 or 404.
           if (!rawResponse) {
             void resp.body?.cancel?.().catch?.(() => {});
           }
@@ -1327,6 +1413,7 @@ export function createPassiveResponseTapMiddleware({
   let tappedAircraftSamples = 0;
   let tappedVesselSamples = 0;
   let tappedContactsTotal = 0;
+  let tappedCount = 0;
 
   function classifyTapRoute(req) {
     const raw = String(req.originalUrl || req.url || '/');
@@ -1350,8 +1437,11 @@ export function createPassiveResponseTapMiddleware({
       if (Array.isArray(parsed.states)) {
         tappedFlightsResponses += 1;
         const n = trackRecorder?.recordFlightStates?.(parsed.states, tsMs) || 0;
+        const counted =
+          n > 0 ? n : parsed.states.length > 0 ? parsed.states.length : 1;
         tappedAircraftSamples += n;
         tappedContactsTotal += n;
+        tappedCount += counted;
         onFlightStates?.(parsed.states, parsed.time, 'passive_flights_tap');
       } else {
         const acList = Array.isArray(parsed.ac)
@@ -1363,8 +1453,10 @@ export function createPassiveResponseTapMiddleware({
           tappedFlightsResponses += 1;
           const rows = readsbAircraftToStateRows(acList, parsed.now);
           const n = trackRecorder?.recordFlightStates?.(rows, tsMs) || 0;
+          const counted = n > 0 ? n : rows.length > 0 ? rows.length : 1;
           tappedAircraftSamples += n;
           tappedContactsTotal += n;
+          tappedCount += counted;
           onFlightStates?.(rows, parsed.now, 'passive_flights_tap');
         }
       }
@@ -1378,15 +1470,20 @@ export function createPassiveResponseTapMiddleware({
         tappedMilitaryResponses += 1;
         const rows = readsbAircraftToStateRows(acList, parsed.now);
         const n = trackRecorder?.recordFlightStates?.(rows, tsMs) || 0;
+        const counted = n > 0 ? n : rows.length > 0 ? rows.length : 1;
         tappedAircraftSamples += n;
         tappedContactsTotal += n;
+        tappedCount += counted;
         onFlightStates?.(rows, parsed.now, 'passive_military_tap');
       }
     } else if (kind === 'vessels' && Array.isArray(parsed.rows)) {
       tappedVesselResponses += 1;
       const n = trackRecorder?.recordVesselRows?.(parsed.rows, tsMs) || 0;
+      const counted =
+        n > 0 ? n : parsed.rows.length > 0 ? parsed.rows.length : 1;
       tappedVesselSamples += n;
       tappedContactsTotal += n;
+      tappedCount += counted;
       onVesselRows?.(parsed.rows, tsMs);
     }
   }
@@ -1413,10 +1510,17 @@ export function createPassiveResponseTapMiddleware({
     try {
       let buf = rawBuf;
       const enc = String(encodingHeader || '').toLowerCase();
-      if (enc.includes('gzip')) {
+      // Stage 3.0.9 Magic-Byte-Safe Decode: check actual payload magic bytes
+      // before trusting Content-Encoding headers (handles gzip, br, deflate,
+      // and mislabelled plain UTF-8 JSON safely).
+      if (rawBuf.length >= 2 && rawBuf[0] === 0x1f && rawBuf[1] === 0x8b) {
         buf = gunzipSync(rawBuf);
-      } else if (enc.includes('br')) {
-        return; // static assets only; JSON API responses use plain or gzip
+      } else if (rawBuf[0] !== 0x7b && rawBuf[0] !== 0x5b) {
+        if (enc.includes('br')) {
+          buf = brotliDecompressSync(rawBuf);
+        } else if (enc.includes('deflate')) {
+          buf = inflateSync(rawBuf);
+        }
       }
       const parsed = JSON.parse(buf.toString('utf8'));
       tapParsedPayload(kind, parsed);
@@ -1468,36 +1572,44 @@ export function createPassiveResponseTapMiddleware({
     if (origJson) {
       res.json = (body) => {
         const status = recordedStatus || res.statusCode || 200;
-        if (
+        const shouldTap =
           !req[OLIV_PASSIVE_TAP_RECORDED] &&
           status >= 200 &&
           status < 300 &&
           body &&
-          typeof body === 'object'
-        ) {
-          req[OLIV_PASSIVE_TAP_RECORDED] = true;
+          typeof body === 'object';
+        if (shouldTap) req[OLIV_PASSIVE_TAP_RECORDED] = true;
+        markFlightsEnd();
+        const result = origJson(body);
+        if (shouldTap) {
           try {
             tapParsedPayload(kind, body);
           } catch {
             /* non-fatal passive tap */
           }
         }
-        markFlightsEnd();
-        return origJson(body);
+        return result;
       };
     }
 
     if (origSend) {
       res.send = (body) => {
         const status = recordedStatus || res.statusCode || 200;
-        if (
+        const shouldTap =
           !req[OLIV_PASSIVE_TAP_RECORDED] &&
           status >= 200 &&
           status < 300 &&
           body !== undefined &&
-          body !== null
-        ) {
-          req[OLIV_PASSIVE_TAP_RECORDED] = true;
+          body !== null;
+        if (shouldTap) req[OLIV_PASSIVE_TAP_RECORDED] = true;
+        const contentEnc =
+          recordedHeaders?.['Content-Encoding'] ??
+          recordedHeaders?.['content-encoding'] ??
+          res.getHeader?.('content-encoding') ??
+          '';
+        markFlightsEnd();
+        const result = origSend(body);
+        if (shouldTap) {
           try {
             if (
               typeof body === 'object' &&
@@ -1506,19 +1618,13 @@ export function createPassiveResponseTapMiddleware({
             ) {
               tapParsedPayload(kind, body);
             } else {
-              const contentEnc =
-                recordedHeaders?.['Content-Encoding'] ??
-                recordedHeaders?.['content-encoding'] ??
-                res.getHeader?.('content-encoding') ??
-                '';
               decodeAndTap(kind, toSafeBuffer(body, 'utf8'), contentEnc);
             }
           } catch {
             /* non-fatal passive tap */
           }
         }
-        markFlightsEnd();
-        return origSend(body);
+        return result;
       };
     }
 
@@ -1551,24 +1657,31 @@ export function createPassiveResponseTapMiddleware({
           pushChunk(chunk, typeof encoding === 'string' ? encoding : 'utf8');
         }
         const status = recordedStatus || res.statusCode || 200;
-        if (
+        const shouldTap =
           !overflowed &&
           !req[OLIV_PASSIVE_TAP_RECORDED] &&
           status >= 200 &&
           status < 300 &&
-          chunks.length > 0
-        ) {
-          const contentEnc =
-            recordedHeaders?.['Content-Encoding'] ??
+          chunks.length > 0;
+        const contentEnc = shouldTap
+          ? (recordedHeaders?.['Content-Encoding'] ??
             recordedHeaders?.['content-encoding'] ??
             res.getHeader?.('content-encoding') ??
-            '';
-          const buf = chunks.length === 1 ? chunks[0] : Buffer.concat(chunks);
-          req[OLIV_PASSIVE_TAP_RECORDED] = true;
+            '')
+          : '';
+        const buf = shouldTap
+          ? chunks.length === 1
+            ? chunks[0]
+            : Buffer.concat(chunks)
+          : null;
+        if (shouldTap) req[OLIV_PASSIVE_TAP_RECORDED] = true;
+        markFlightsEnd();
+        // Flush HTTP response bytes FIRST, then decode/tap off the write path
+        const result = origEnd(chunk, encoding, cb);
+        if (shouldTap && buf) {
           decodeAndTap(kind, buf, contentEnc);
         }
-        markFlightsEnd();
-        return origEnd(chunk, encoding, cb);
+        return result;
       };
     }
 
@@ -1582,6 +1695,7 @@ export function createPassiveResponseTapMiddleware({
     tappedAircraftSamples,
     tappedVesselSamples,
     tappedContactsTotal,
+    tappedCount,
   });
 
   return middleware;
@@ -1708,6 +1822,9 @@ export function createGnssIntegrityShieldMiddleware({
           anchor.lon,
           ADSB_FI_MAX_DIST_NM,
         );
+        if (!url) {
+          throw new Error('adsb_fi_invalid_geo_params');
+        }
         const fiRes = await serializer.fetchJson(url, {
           ...(typeof fetchImpl === 'function'
             ? { fetchOverride: fetchImpl }

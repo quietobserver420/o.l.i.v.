@@ -926,7 +926,9 @@ test('Stage 3.0.8 Gate 6: Unified OpenSky OAuth2 (trim + 502 retry + 404 empty +
     trackRecorder: recorder,
     fetchImpl: async (url) => {
       const href = String(url);
-      if (href.includes('trace_full_')) sawTraceFullUrl = true;
+      if (href.includes('globe.adsb.lol') && href.includes('trace_full_')) {
+        sawTraceFullUrl = true;
+      }
       if (href.startsWith(OPENSKY_TRACKS_URL)) {
         tracksAttempts += 1;
         if (href.includes('icao24=7c0404')) {
@@ -1403,7 +1405,7 @@ test('Stage 3.0.8 Gate 6: Unified OpenSky OAuth2 (trim + 502 retry + 404 empty +
   });
 
   assert.equal(mobileAudit.studioClosedOnBoot, true);
-  assert.equal(mobileAudit.studioBadgeText, 'STAGE 3.0.8 · 8 ENGINES');
+  assert.match(mobileAudit.studioBadgeText, /^STAGE 3\.0\.[89] · 8 ENGINES$/);
   assert.equal(mobileAudit.overflowX, false);
 
   if (mobileAudit.bridgeAudit) {
@@ -1447,6 +1449,6 @@ test('Stage 3.0.8 Gate 6: Unified OpenSky OAuth2 (trim + 502 retry + 404 empty +
       overflowX: document.documentElement.scrollWidth > window.innerWidth,
     };
   });
-  assert.equal(desktopAudit.badge, 'STAGE 3.0.8 · 8 ENGINES');
+  assert.match(desktopAudit.badge, /^STAGE 3\.0\.[89] · 8 ENGINES$/);
   assert.equal(desktopAudit.overflowX, false);
 });

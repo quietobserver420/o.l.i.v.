@@ -112,7 +112,9 @@ export const WAKE_BOW_CLIP_AHEAD_M = -150;
 export const WAKE_BOW_CLIP_XTRACK_M = 3_500;
 export const WAKE_SHORT_HIDE_DOT_KM = 1.5;
 
-export const TAKEOFF_GROUND_ALT_FEET = 1_500;
+export const TAKEOFF_GROUND_ALT_FEET = 2_500;
+export const AIRCRAFT_STAGNANT_MIN_MOVE_M = 45;
+export const PLACEHOLDER_CALLSIGN_RE = /^(0+|N\/?A|NONE|NULL|\?+)$/i;
 export const ORIGIN_ARC_MIN_DISTANCE_KM = 15;
 export const ROTORCRAFT_LOW_SPEED_KT = 25;
 export const ROTORCRAFT_HOVER_DEDUPE_M = 45;
@@ -666,10 +668,23 @@ export function computeAntiCuspHermiteTailVertices(
       signedAngleDeltaDeg(chordBearing, effAnchorBearing),
     ),
   );
-  const d1Deg = Math.max(
-    -maxDeflectionDeg,
-    Math.min(maxDeflectionDeg, signedAngleDeltaDeg(chordBearing, effLiveTrack)),
-  );
+  const tAnchorVal = finiteNum(anchorPt.t);
+  const tMeshVal = finiteNum(meshPt.t);
+  const dtSec =
+    tAnchorVal !== null && tMeshVal !== null
+      ? Math.abs(tMeshVal - tAnchorVal)
+      : null;
+  const isStraightOrGentleCruise =
+    Math.abs(d0Deg) < 18 || (dtSec !== null && dtSec > 25);
+  const d1Deg = isStraightOrGentleCruise
+    ? 0
+    : Math.max(
+        -maxDeflectionDeg,
+        Math.min(
+          maxDeflectionDeg,
+          signedAngleDeltaDeg(chordBearing, effLiveTrack),
+        ),
+      );
   const b0Rad = ((chordBearing + d0Deg) * Math.PI) / 180;
   const b1Rad = ((chordBearing + d1Deg) * Math.PI) / 180;
   const mag0 =
@@ -1968,20 +1983,62 @@ export function formatVesselCardHeaderStatus({
 }
 
 /**
- * Expand Australian regional airline callsign aliases (`QLKxxxx -> QFAxxxx`,
- * `NWKxxxx -> QFAxxxx`) for route lookup fallback (strictly gated through the
- * 3-invariant kinematic corridor validator).
+ * Stage 3.0.9 — Placeholder `00000` / `N/A` / `NONE` / `NULL` / `???` callsign
+ * fallback: resolves to aircraft registration/serial (e.g. `22-14545`) or
+ * uppercase `ICAO24` whenever raw callsign is a transponder placeholder.
+ */
+export function sanitizeAircraftDisplayCallsign(
+  rawCallsign,
+  { registration = '', icao24 = '' } = {},
+) {
+  const clean = String(rawCallsign || '')
+    .trim()
+    .toUpperCase();
+  if (clean && !PLACEHOLDER_CALLSIGN_RE.test(clean)) {
+    return clean;
+  }
+  const cleanReg = String(registration || '')
+    .trim()
+    .toUpperCase();
+  if (cleanReg && !PLACEHOLDER_CALLSIGN_RE.test(cleanReg)) {
+    return cleanReg;
+  }
+  const cleanHex = String(icao24 || '')
+    .trim()
+    .toUpperCase();
+  return cleanHex || '';
+}
+
+/**
+ * Expand airline callsign route aliases for route lookup fallback (strictly
+ * gated through the 3-invariant kinematic corridor validator):
+ *  - Australian regional (`QLKxxxx -> QFAxxxx`, `NWKxxxx -> QFAxxxx`)
+ *  - Leading-zero flight numbers (`VOZ092 -> VOZ92`, `AMX090 -> AMX90`, `JST044 -> JST44`)
  */
 export function expandClientCallsignAliases(rawCallsign) {
   const clean = String(rawCallsign || '')
     .trim()
     .toUpperCase()
     .replace(/[^A-Z0-9]/g, '');
-  if (!clean) return [];
+  if (!clean || PLACEHOLDER_CALLSIGN_RE.test(clean)) return [];
   const aliases = [];
+  const addAlias = (cand) => {
+    if (cand && cand !== clean && !aliases.includes(cand)) {
+      aliases.push(cand);
+    }
+  };
+  const leadZeroMatch = clean.match(/^([A-Z]{3})0+(\d+[A-Z]?)$/);
+  if (leadZeroMatch) {
+    addAlias(`${leadZeroMatch[1]}${leadZeroMatch[2]}`);
+  }
   const qLinkMatch = clean.match(/^(?:QLK|NWK)(\d{1,4}[A-Z]?)$/);
   if (qLinkMatch) {
-    aliases.push(`QFA${qLinkMatch[1]}`);
+    const qfaAlias = `QFA${qLinkMatch[1]}`;
+    addAlias(qfaAlias);
+    const qfaLeadZero = qfaAlias.match(/^([A-Z]{3})0+(\d+[A-Z]?)$/);
+    if (qfaLeadZero) {
+      addAlias(`${qfaLeadZero[1]}${qfaLeadZero[2]}`);
+    }
   }
   return aliases;
 }
@@ -2928,33 +2985,44 @@ export function createPassiveClientBreadcrumbTap({
       ? Math.round((((headingDeg % 360) + 360) % 360) * 10) / 10
       : null;
 
-    // Monotonic transponder fix-time gate + <= 1.5s dedup
+    // Monotonic transponder fix-time gate + <= 1.5s dedup (skips non-advancing time_position/seen_pos)
     if (last && tsSec - last[0] <= SPIKE_TIME_DEDUP_SEC) {
       contacts.set(key, entry);
       return false;
     }
 
-    // Low-speed light aircraft / helicopter (< 110 kts, e.g., 8TO): require >= 120 m spacing
-    if (
-      last &&
-      kind === 'aircraft' &&
-      qSpd !== null &&
-      qSpd < FIXED_WING_MIN_SPEED_KT &&
-      haversineMeters(last[2], last[1], qLat, qLon) <
-        LIGHT_AIRCRAFT_MIN_SPACING_M
-    ) {
-      entry.updatedAt = tsMs;
-      contacts.set(key, entry);
-      return false;
+    const moveDistM = last
+      ? haversineMeters(last[2], last[1], qLat, qLon)
+      : Infinity;
+
+    // Stage 3.0.9 (AMX090 / ANA107 fix): skip stagnant aircraft transponder fixes
+    // whenever horizontal movement < 45 m (or < 120 m for low-speed < 110 kt craft).
+    if (last && kind === 'aircraft') {
+      if (moveDistM < AIRCRAFT_STAGNANT_MIN_MOVE_M) {
+        entry.updatedAt = tsMs;
+        contacts.set(key, entry);
+        return false;
+      }
+      if (
+        qSpd !== null &&
+        qSpd < FIXED_WING_MIN_SPEED_KT &&
+        moveDistM < LIGHT_AIRCRAFT_MIN_SPACING_M
+      ) {
+        entry.updatedAt = tsMs;
+        contacts.set(key, entry);
+        return false;
+      }
     }
 
     const moved =
       !last ||
-      Math.abs(last[1] - qLon) >= 0.00025 ||
-      Math.abs(last[2] - qLat) >= 0.00025 ||
-      Math.abs((last[3] || 0) - qAlt) >= 35;
+      (kind === 'aircraft'
+        ? moveDistM >= AIRCRAFT_STAGNANT_MIN_MOVE_M
+        : Math.abs(last[1] - qLon) >= 0.00025 ||
+          Math.abs(last[2] - qLat) >= 0.00025 ||
+          Math.abs((last[3] || 0) - qAlt) >= 35);
     const dt = last ? tsSec - last[0] : Infinity;
-    if (!last || (dt >= 3 && (moved || dt >= 30))) {
+    if (!last || (dt >= 3 && moved)) {
       tuples.push([tsSec, qLon, qLat, qAlt, qSpd, qHdg, altDatum || null]);
       if (tuples.length > maxPoints) {
         tuples.splice(0, tuples.length - maxPoints);
@@ -3412,7 +3480,7 @@ export function classifyAircraftOrigin(
             Number.isFinite(iconPoint.lon)
           ? iconPoint
           : null;
-  const cleanCall = String(callsign || '').trim();
+  const cleanCall = sanitizeAircraftDisplayCallsign(callsign);
   const prefix = cleanCall ? `${cleanCall} ` : '';
   if (!first) {
     return {
@@ -3431,7 +3499,7 @@ export function classifyAircraftOrigin(
   const startsOnGround = Boolean(
     !directOriginArcToIcon &&
     (first.onGround === true ||
-      (firstAltFeet !== null && firstAltFeet <= TAKEOFF_GROUND_ALT_FEET)),
+      (firstAltFeet !== null && firstAltFeet < TAKEOFF_GROUND_ALT_FEET)),
   );
 
   let originLabel = `${prefix}TAKEOFF`;
@@ -4879,6 +4947,7 @@ export function installCraftTrails(
       ? generation
       : selectionGeneration[kind];
     if (isStaleGeneration(kind, gen, id) || !id) return null;
+    getRenderBridge()?.suppressStockTrail?.(kind, true);
     if (livePoint) recordLivePoint(kind, id, livePoint);
     if (Array.isArray(clientPoints)) {
       for (const cp of clientPoints) {
@@ -4907,7 +4976,14 @@ export function installCraftTrails(
 
       let serverPoints = [];
       let source = 'client_live_only';
-      let resolvedCallsign = String(callsign || '').trim();
+      const fallbackReg = String(meshState?.registration || '').trim();
+      let resolvedCallsign =
+        kind === 'aircraft'
+          ? sanitizeAircraftDisplayCallsign(callsign, {
+              registration: fallbackReg,
+              icao24: id,
+            })
+          : String(callsign || '').trim();
       let resolvedVesselName = String(vesselLabel || '').trim();
       let resolvedDestination = String(vesselDestination || '').trim();
       let serverOriginAirport = null;
@@ -4944,8 +5020,13 @@ export function installCraftTrails(
             serverPoints = data.points;
             source = data.source || source;
             if (kind === 'aircraft') {
-              if (data.callsign)
-                resolvedCallsign = String(data.callsign).trim();
+              if (data.callsign) {
+                const srvCs = sanitizeAircraftDisplayCallsign(data.callsign, {
+                  registration: fallbackReg,
+                  icao24: id,
+                });
+                if (srvCs) resolvedCallsign = srvCs;
+              }
               if (data.originAirport) serverOriginAirport = data.originAirport;
               if (data.destinationAirport) {
                 serverDestAirport = data.destinationAirport;

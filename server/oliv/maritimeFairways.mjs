@@ -38,6 +38,9 @@ export const MARITIME_DASHED_BLACKOUT_MIN_DIST_M = 10_000; // 10 km -> dashed ES
 export const MARITIME_CURVE_MIN_TURN_DEG = 4;
 export const MARITIME_CURVE_MIN_SUBVERTICES = 6;
 export const MARITIME_CURVE_MAX_SUBVERTICES = 8;
+export const MARITIME_JITTER_MIN_POINTS = 5;
+export const MARITIME_JITTER_MAX_TURN_DEG = 18;
+export const MARITIME_JITTER_MAX_XTE_M = 180;
 export const MARITIME_SPLIT_MAX_GAP_SEC = 12 * 3_600; // 12 hours
 export const MARITIME_MAX_DETOUR_RATIO = 3.2;
 export const DEP_COAST_MAX_DISTANCE_M = 3_000; // 3 km
@@ -547,6 +550,114 @@ function evalCentripetalCatmullRom2D(
 }
 
 /**
+ * Stage 3.0.9 — AIS GPS Stair-Step Denoiser (`AFRICAN REDWING` fix):
+ * 1-pass water-verified 3-point binomial filter (`0.25 * P_{i-1} + 0.50 * P_i +
+ * 0.25 * P_{i+1}`) applied strictly to straight-run interior fixes (`>= 5`
+ * points, turn `< 18°`, cross-track offset `< 180 m`, endpoints pinned) ahead
+ * of water-safe centripetal Catmull-Rom curve smoothing.
+ */
+export function denoiseVesselTrackJitter(
+  points = [],
+  {
+    dataset = loadMaritimeFairwaysData(),
+    maxTurnDeg = MARITIME_JITTER_MAX_TURN_DEG,
+    maxCrossTrackM = MARITIME_JITTER_MAX_XTE_M,
+  } = {},
+) {
+  if (!Array.isArray(points) || points.length < MARITIME_JITTER_MIN_POINTS) {
+    return {
+      points: Array.isArray(points) ? [...points] : [],
+      denoisedCount: 0,
+      landSafeSkippedCount: 0,
+    };
+  }
+  const n = points.length;
+  const uLons = new Array(n);
+  uLons[0] = wrapLon180(points[0].lon);
+  for (let i = 1; i < n; i += 1) {
+    uLons[i] = uLons[i - 1] + shortestDeltaLon(uLons[i - 1], points[i].lon);
+  }
+
+  const out = new Array(n);
+  out[0] = points[0];
+  out[n - 1] = points[n - 1];
+  let denoisedCount = 0;
+  let landSafeSkippedCount = 0;
+
+  for (let i = 1; i < n - 1; i += 1) {
+    const prev = points[i - 1];
+    const cur = points[i];
+    const next = points[i + 1];
+    const dPrevCur = haversineMeters(prev.lat, prev.lon, cur.lat, cur.lon);
+    const dCurNext = haversineMeters(cur.lat, cur.lon, next.lat, next.lon);
+    if (dPrevCur < 5 || dCurNext < 5) {
+      out[i] = cur;
+      continue;
+    }
+    const bIn = initialBearingDeg(prev, cur);
+    const bOut = initialBearingDeg(cur, next);
+    const turnDeg = angleDiffDeg(bIn, bOut);
+    if (!(turnDeg < maxTurnDeg)) {
+      out[i] = cur;
+      continue;
+    }
+
+    const lat0 = (prev.lat + next.lat) * 0.5;
+    const cosLat0 = Math.max(1e-4, Math.cos((lat0 * Math.PI) / 180));
+    const mPerDegLon = METERS_PER_DEG_LAT * cosLat0;
+    const x0 = uLons[i - 1] * mPerDegLon;
+    const y0 = prev.lat * METERS_PER_DEG_LAT;
+    const x1 = uLons[i] * mPerDegLon;
+    const y1 = cur.lat * METERS_PER_DEG_LAT;
+    const x2 = uLons[i + 1] * mPerDegLon;
+    const y2 = next.lat * METERS_PER_DEG_LAT;
+    const chordM = Math.hypot(x2 - x0, y2 - y0);
+    if (chordM < 10) {
+      out[i] = cur;
+      continue;
+    }
+    const crossTrackM =
+      Math.abs((x1 - x0) * (y2 - y0) - (y1 - y0) * (x2 - x0)) / chordM;
+    if (!(crossTrackM < maxCrossTrackM)) {
+      out[i] = cur;
+      continue;
+    }
+
+    const candLat =
+      Math.round((0.25 * prev.lat + 0.5 * cur.lat + 0.25 * next.lat) * 1e6) /
+      1e6;
+    const candLon =
+      Math.round(
+        wrapLon180(0.25 * uLons[i - 1] + 0.5 * uLons[i] + 0.25 * uLons[i + 1]) *
+          1e6,
+      ) / 1e6;
+    const candidate = {
+      ...cur,
+      lat: candLat,
+      lon: candLon,
+    };
+
+    const crossesLand =
+      Boolean(findLandCrossing(out[i - 1], candidate, dataset)) ||
+      Boolean(findLandCrossing(candidate, next, dataset));
+    if (crossesLand) {
+      out[i] = cur;
+      landSafeSkippedCount += 1;
+      continue;
+    }
+
+    out[i] = candidate;
+    denoisedCount += 1;
+  }
+
+  return {
+    points: out,
+    denoisedCount,
+    landSafeSkippedCount,
+  };
+}
+
+/**
  * Stage 3.0.7 — Water-Verified Centripetal Catmull-Rom Maritime Turn Smoothing:
  * Smooths maritime wake turns (`>= 4°`, `6–8` sub-vertices in local East-North
  * meters) and verifies EVERY curved sub-segment against the coastal land-mask,
@@ -850,14 +961,30 @@ export function buildMaritimeWakeSegments(
 
   flushObserved();
 
-  // Water-verified Centripetal Catmull-Rom curve smoothing across turning wakes (>= 4°)
+  // Stage 3.0.9 AIS GPS stair-step denoiser (`>= 5` points, turn < 18°, XTE < 180 m,
+  // water-verified) ahead of water-verified Centripetal Catmull-Rom curve smoothing.
+  let denoisedJitterCount = 0;
+  let denoiseLandSafeSkippedCount = 0;
   let smoothedTurnCount = 0;
   let landSafeFallbackCount = 0;
   const segments = rawSegments.map((seg) => {
-    if (!smoothCurves || !Array.isArray(seg.points) || seg.points.length < 3) {
+    if (!Array.isArray(seg.points) || seg.points.length < 3) {
       return seg;
     }
-    const sm = smoothWaterSafeMaritimeSegment(seg.points, { dataset });
+    let workPoints = seg.points;
+    if (
+      seg.kind === 'OBSERVED' &&
+      workPoints.length >= MARITIME_JITTER_MIN_POINTS
+    ) {
+      const dn = denoiseVesselTrackJitter(workPoints, { dataset });
+      workPoints = dn.points;
+      denoisedJitterCount += dn.denoisedCount;
+      denoiseLandSafeSkippedCount += dn.landSafeSkippedCount;
+    }
+    if (!smoothCurves) {
+      return workPoints === seg.points ? seg : { ...seg, points: workPoints };
+    }
+    const sm = smoothWaterSafeMaritimeSegment(workPoints, { dataset });
     smoothedTurnCount += sm.smoothedTurnCount;
     landSafeFallbackCount += sm.landSafeFallbackCount;
     return {
@@ -889,6 +1016,8 @@ export function buildMaritimeWakeSegments(
     landCrossingsSuppressed,
     fairwayGuidedCount,
     estimatedChannelCount,
+    denoisedJitterCount,
+    denoiseLandSafeSkippedCount,
     smoothedTurnCount,
     landSafeFallbackCount,
     splitCount,

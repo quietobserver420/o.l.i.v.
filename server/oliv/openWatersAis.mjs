@@ -22,7 +22,6 @@ import {
   readResponseJsonCapped,
 } from '../providers/common/http.js';
 import {
-  OLIV_PASSIVE_TAP_RECORDED,
   OLIV_PLANETARY_USER_AGENT,
   createOpenWatersTrackGuard,
 } from './adsbFeedShield.mjs';
@@ -44,6 +43,7 @@ export const OPENWATERS_USER_AGENT = OLIV_PLANETARY_USER_AGENT;
 
 export const OPENWATERS_RESPONSE_DEADLINE_MS = 1_200;
 export const OPENWATERS_UPSTREAM_TIMEOUT_MS = 6_000;
+export const OPENWATERS_TRACK_TIMEOUT_MS = 3_500;
 export const OPENWATERS_MAX_REQ_PER_MIN = 50;
 export const OPENWATERS_WARM_STORE_MAX = 20_000;
 export const OPENWATERS_STATIONARY_TTL_MS = 2 * 3_600_000;
@@ -58,10 +58,11 @@ const DEFAULT_MIN_INTERVAL_MS = 1_000;
 const DEFAULT_TIMEOUT_MS = OPENWATERS_UPSTREAM_TIMEOUT_MS;
 const DEFAULT_COOLDOWN_MS = 30_000;
 const MAX_RESPONSE_BYTES = 10 * 1024 * 1024;
+const MAX_TRACK_RESPONSE_BYTES = 2 * 1024 * 1024;
 const MAX_CACHE_ENTRIES = 64;
 const MAX_TRACK_VESSELS = 12_000;
-const MAX_TRACK_SAMPLES = 60;
-const TRACK_RETENTION_SEC = 1_800;
+const MAX_TRACK_SAMPLES = 1_024;
+const TRACK_RETENTION_SEC = 86_400;
 const STREAM_VESSEL_TTL_MS = 20 * 60_000;
 const STREAM_IDLE_CLOSE_MS = 5 * 60_000;
 const MAX_STREAM_VESSELS = 8_000;
@@ -469,72 +470,551 @@ export function normalizeOpenWatersStreamEvent(frame, nowMs = Date.now()) {
 }
 
 /**
- * Normalize an Open Waters `/v1/vessels/{mmsi}/track` response into the
- * `{ lat, lon, t }` sample list expected by `normalizeVesselTrack`.
+ * Normalize an Open Waters `/v1/vessels/{mmsi}/track` or stock `/api/vessels/track`
+ * response into chronological `{ lat, lon, t, speed?, heading? }` samples.
+ *
+ * Supports:
+ *  - GeoJSON `Feature` (`LineString` or `MultiLineString` with `properties.times` /
+ *    `timestamps` / `time` / `t` arrays or 3rd/4th coordinate timestamps)
+ *  - GeoJSON `FeatureCollection` (`Point`, `LineString`, `MultiLineString`)
+ *  - `{ samples | points | positions | track | data }` arrays or top-level arrays
  */
 export function normalizeOpenWatersTrackPayload(payload) {
   const samples = [];
-  const pushPoint = (lat, lon, rawTime) => {
+  const pushPoint = (
+    lat,
+    lon,
+    rawTime,
+    { speed = null, heading = null } = {},
+  ) => {
     const nLat = finiteNum(lat);
     const nLon = finiteNum(lon);
     if (
       nLat === null ||
       nLon === null ||
       Math.abs(nLat) > 90 ||
-      Math.abs(nLon) > 180
+      Math.abs(nLon) > 180 ||
+      (nLat === 0 && nLon === 0)
     ) {
       return;
     }
     const t = parseEpochSeconds(rawTime);
-    samples.push({ lat: nLat, lon: nLon, ...(t !== null ? { t } : {}) });
+    const nSpd = finiteNum(speed);
+    const nHdg = finiteNum(heading);
+    samples.push({
+      lat: nLat,
+      lon: nLon,
+      ...(t !== null ? { t } : {}),
+      ...(nSpd !== null && nSpd >= 0 && nSpd <= 80 ? { speed: nSpd } : {}),
+      ...(nHdg !== null && nHdg >= 0 && nHdg <= 360 ? { heading: nHdg } : {}),
+    });
   };
 
-  if (Array.isArray(payload?.samples)) {
-    for (const s of payload.samples) {
-      pushPoint(s?.lat ?? s?.latitude, s?.lon ?? s?.longitude, s?.t ?? s?.time);
+  const readCoordTime = (coord, propTimes, idx) => {
+    if (Array.isArray(propTimes) && propTimes[idx] !== undefined) {
+      return propTimes[idx];
     }
-  } else if (Array.isArray(payload?.features)) {
-    for (const f of payload.features) {
-      if (f?.geometry?.type === 'Point') {
-        const [lon, lat] = f.geometry.coordinates || [];
-        pushPoint(
-          lat,
-          lon,
-          f.properties?.time ?? f.properties?.timestamp ?? f.properties?.t,
-        );
-      } else if (f?.geometry?.type === 'LineString') {
-        const times = Array.isArray(f.properties?.times)
-          ? f.properties.times
-          : [];
-        const coords = f.geometry.coordinates || [];
-        for (let i = 0; i < coords.length; i++) {
-          const [lon, lat] = coords[i] || [];
-          pushPoint(lat, lon, times[i]);
+    if (Array.isArray(coord)) {
+      if (coord.length >= 4 && finiteNum(coord[3]) !== null) return coord[3];
+      if (coord.length >= 3) {
+        const c2 = finiteNum(coord[2]);
+        if (c2 !== null && c2 > 1_000_000_000) return c2;
+      }
+    }
+    return undefined;
+  };
+
+  const extractTimesArray = (props) => {
+    if (!props || typeof props !== 'object') return [];
+    if (Array.isArray(props.times)) return props.times;
+    if (Array.isArray(props.timestamps)) return props.timestamps;
+    if (Array.isArray(props.time)) return props.time;
+    if (Array.isArray(props.t)) return props.t;
+    return [];
+  };
+
+  const extractSpeedsArray = (props) => {
+    if (!props || typeof props !== 'object') return [];
+    if (Array.isArray(props.speeds)) return props.speeds;
+    if (Array.isArray(props.sogs)) return props.sogs;
+    if (Array.isArray(props.sog)) return props.sog;
+    return [];
+  };
+
+  const extractHeadingsArray = (props) => {
+    if (!props || typeof props !== 'object') return [];
+    if (Array.isArray(props.headings)) return props.headings;
+    if (Array.isArray(props.cogs)) return props.cogs;
+    if (Array.isArray(props.cog)) return props.cog;
+    return [];
+  };
+
+  const ingestGeometry = (geom, props = {}) => {
+    if (!geom || typeof geom !== 'object') return;
+    const type = geom.type;
+    const coords = geom.coordinates;
+    if (!Array.isArray(coords)) return;
+
+    if (type === 'Point') {
+      const [lon, lat] = coords;
+      pushPoint(
+        lat,
+        lon,
+        props?.time ??
+          props?.timestamp ??
+          props?.ts ??
+          props?.t ??
+          readCoordTime(coords, null, 0),
+        {
+          speed: props?.sog ?? props?.speed,
+          heading: props?.cog ?? props?.heading ?? props?.course,
+        },
+      );
+      return;
+    }
+
+    if (type === 'LineString') {
+      const times = extractTimesArray(props);
+      const speeds = extractSpeedsArray(props);
+      const headings = extractHeadingsArray(props);
+      for (let i = 0; i < coords.length; i += 1) {
+        const c = coords[i];
+        if (!Array.isArray(c) || c.length < 2) continue;
+        pushPoint(c[1], c[0], readCoordTime(c, times, i), {
+          speed: speeds[i],
+          heading: headings[i],
+        });
+      }
+      return;
+    }
+
+    if (type === 'MultiLineString') {
+      const times = extractTimesArray(props);
+      const speeds = extractSpeedsArray(props);
+      const headings = extractHeadingsArray(props);
+      const nestedTimes = Array.isArray(times[0]);
+      let flatIdx = 0;
+      for (let s = 0; s < coords.length; s += 1) {
+        const line = coords[s];
+        if (!Array.isArray(line)) continue;
+        const segTimes =
+          nestedTimes && Array.isArray(times[s]) ? times[s] : null;
+        for (let i = 0; i < line.length; i += 1) {
+          const c = line[i];
+          if (!Array.isArray(c) || c.length < 2) {
+            flatIdx += 1;
+            continue;
+          }
+          const rawT = segTimes
+            ? readCoordTime(c, segTimes, i)
+            : readCoordTime(c, times, flatIdx);
+          pushPoint(c[1], c[0], rawT, {
+            speed: speeds[flatIdx],
+            heading: headings[flatIdx],
+          });
+          flatIdx += 1;
         }
       }
     }
-  } else if (
-    payload?.geometry?.type === 'LineString' &&
-    Array.isArray(payload.geometry.coordinates)
-  ) {
-    const times = Array.isArray(payload.properties?.times)
-      ? payload.properties.times
-      : [];
-    for (let i = 0; i < payload.geometry.coordinates.length; i++) {
-      const [lon, lat] = payload.geometry.coordinates[i] || [];
-      pushPoint(lat, lon, times[i]);
+  };
+
+  const ingestList = (list) => {
+    for (const item of list) {
+      if (!item) continue;
+      if (Array.isArray(item) && item.length >= 2) {
+        // Coordinate tuple: [lon, lat, ts?]
+        pushPoint(item[1], item[0], item[2]);
+      } else if (typeof item === 'object') {
+        if (item.geometry) {
+          ingestGeometry(item.geometry, item.properties || item);
+          continue;
+        }
+        const props =
+          item.properties && typeof item.properties === 'object'
+            ? item.properties
+            : item;
+        pushPoint(
+          props.lat ?? props.latitude ?? item.lat ?? item.latitude,
+          props.lon ??
+            props.lng ??
+            props.longitude ??
+            item.lon ??
+            item.lng ??
+            item.longitude,
+          props.t ??
+            props.time ??
+            props.timestamp ??
+            props.ts ??
+            props.last_position_epoch ??
+            item.t ??
+            item.time ??
+            item.timestamp,
+          {
+            speed: props.sog ?? props.speed ?? item.sog ?? item.speed,
+            heading:
+              props.cog ??
+              props.heading ??
+              props.course ??
+              item.cog ??
+              item.heading,
+          },
+        );
+      }
     }
-  } else if (Array.isArray(payload?.points || payload?.track)) {
-    for (const p of payload.points || payload.track) {
-      pushPoint(
-        p?.lat ?? p?.latitude,
-        p?.lon ?? p?.longitude,
-        p?.t ?? p?.time ?? p?.timestamp,
+  };
+
+  if (Array.isArray(payload)) {
+    ingestList(payload);
+  } else if (Array.isArray(payload?.features)) {
+    for (const f of payload.features) {
+      if (f?.geometry) ingestGeometry(f.geometry, f.properties || f);
+    }
+  } else if (payload?.geometry) {
+    ingestGeometry(payload.geometry, payload.properties || payload);
+  } else if (Array.isArray(payload?.samples)) {
+    ingestList(payload.samples);
+  } else if (Array.isArray(payload?.points)) {
+    ingestList(payload.points);
+  } else if (Array.isArray(payload?.positions)) {
+    ingestList(payload.positions);
+  } else if (Array.isArray(payload?.track)) {
+    ingestList(payload.track);
+  } else if (Array.isArray(payload?.data)) {
+    ingestList(payload.data);
+  }
+
+  return mergeVesselTrackSamples(samples);
+}
+
+/**
+ * Extract vessel name and destination metadata from any Open Waters track
+ * payload (`Feature`, `FeatureCollection`, `{ vessel }`, or top-level object).
+ */
+export function extractOpenWatersTrackMetadata(payload) {
+  let vesselName = '';
+  let destination = '';
+  const inspectObj = (obj) => {
+    if (!obj || typeof obj !== 'object') return;
+    if (!vesselName) {
+      vesselName = sanitizeAisVesselName(
+        obj.name || obj.ship_name || obj.vessel_name || '',
       );
+    }
+    if (!destination) {
+      destination = sanitizeAisVesselName(obj.destination || obj.dest || '');
+    }
+  };
+  inspectObj(payload?.vessel);
+  inspectObj(payload?.properties);
+  inspectObj(payload);
+  if (Array.isArray(payload?.features)) {
+    for (const f of payload.features) {
+      inspectObj(f?.properties);
+      if (vesselName && destination) break;
+    }
+  }
+  return { vesselName, destination };
+}
+
+/**
+ * Chronologically merge and deduplicate multiple vessel track sample arrays
+ * while preserving the most recent `MAX_TRACK_SAMPLES` (`1,024`) fixes.
+ */
+export function mergeVesselTrackSamples(...lists) {
+  const combined = [];
+  let seq = 0;
+  for (const list of lists) {
+    if (!Array.isArray(list)) continue;
+    for (const raw of list) {
+      if (!raw || typeof raw !== 'object') continue;
+      const lat = finiteNum(raw.lat ?? raw.latitude);
+      const lon = finiteNum(raw.lon ?? raw.lng ?? raw.longitude);
+      if (
+        lat === null ||
+        lon === null ||
+        Math.abs(lat) > 90 ||
+        Math.abs(lon) > 180 ||
+        (lat === 0 && lon === 0)
+      ) {
+        continue;
+      }
+      const t = parseEpochSeconds(raw.t ?? raw.time ?? raw.timestamp);
+      const speed = finiteNum(raw.speed ?? raw.sog);
+      const heading = finiteNum(raw.heading ?? raw.cog ?? raw.course);
+      combined.push({
+        lat,
+        lon,
+        ...(t !== null ? { t } : {}),
+        ...(speed !== null && speed >= 0 && speed <= 80 ? { speed } : {}),
+        ...(heading !== null && heading >= 0 && heading <= 360
+          ? { heading }
+          : {}),
+        _seq: seq++,
+      });
     }
   }
 
-  return samples.slice(-MAX_TRACK_SAMPLES);
+  const hasAnyTime = combined.some((p) => Number.isFinite(p.t));
+  if (hasAnyTime) {
+    combined.sort((a, b) => {
+      const ta = Number.isFinite(a.t) ? a.t : Infinity;
+      const tb = Number.isFinite(b.t) ? b.t : Infinity;
+      if (ta !== tb) return ta - tb;
+      return a._seq - b._seq;
+    });
+  }
+
+  const deduped = [];
+  for (const pt of combined) {
+    const { _seq, ...clean } = pt;
+    const prev = deduped[deduped.length - 1];
+    if (
+      prev &&
+      prev.t === clean.t &&
+      Math.abs(prev.lat - clean.lat) < 1e-6 &&
+      Math.abs(prev.lon - clean.lon) < 1e-6
+    ) {
+      // Preserve speed/heading metadata if the newer duplicate carries it
+      if (clean.speed !== undefined && prev.speed === undefined) {
+        prev.speed = clean.speed;
+      }
+      if (clean.heading !== undefined && prev.heading === undefined) {
+        prev.heading = clean.heading;
+      }
+      continue;
+    }
+    deduped.push(clean);
+  }
+  return deduped.slice(-MAX_TRACK_SAMPLES);
+}
+
+/**
+ * Shared Stage 3.0.9 Open Waters `GET /v1/vessels/{mmsi}/track?from=...&to=...`
+ * 24h track hydration helper used by BOTH `/api/vessels/track` AND
+ * `/api/oliv/tracks/vessel` via the single shared `openWatersTrackGuard` cache.
+ *
+ *  - Primary request uses official Open Waters `from` & `to` ISO timestamps
+ *    (default 24h window, `3,500 ms` timeout, `Authorization: Bearer` when keyed,
+ *    compliant `User-Agent: OLIV-Planetary-Engine/3.0`).
+ *  - Falls back cleanly ONCE to bare `/v1/vessels/{mmsi}/track` if the
+ *    timestamped query returns `400`, `422`, or `404`.
+ *  - Caches unified `{ samples, points, vesselName, destination, source }`
+ *    for `120s` per MMSI while strictly respecting Open Waters' track rate cap.
+ */
+export async function fetchOpenWatersVesselTrack24h(
+  rawMmsi,
+  {
+    currentEnv = {},
+    fetchImpl = (...args) => globalThis.fetch(...args),
+    trackGuard = null,
+    paceUpstream = null,
+    timeoutMs = OPENWATERS_TRACK_TIMEOUT_MS,
+    lookbackHours = 24,
+    now = () => Date.now(),
+    onRateLimited = null,
+  } = {},
+) {
+  const mmsi = String(rawMmsi || '')
+    .replace(/\D/g, '')
+    .trim();
+  if (!/^\d{5,10}$/.test(mmsi)) {
+    return {
+      samples: [],
+      points: [],
+      vesselName: '',
+      destination: '',
+      source: null,
+      rateCapped: false,
+      cached: false,
+      status: 400,
+    };
+  }
+
+  const nowMs = now();
+  const cached = trackGuard?.getCached?.(mmsi, nowMs);
+  if (cached) {
+    const cachedSamples = Array.isArray(cached.samples)
+      ? cached.samples
+      : Array.isArray(cached.points)
+        ? cached.points
+        : [];
+    const cachedPoints = Array.isArray(cached.points)
+      ? cached.points
+      : cachedSamples;
+    return {
+      samples: cachedSamples,
+      points: cachedPoints,
+      vesselName: cached.vesselName || '',
+      destination: cached.destination || '',
+      source: cached.source || 'openwaters_rest_cached',
+      rateCapped: false,
+      cached: true,
+      status: 200,
+    };
+  }
+
+  const runFetch = async () => {
+    const checkNow = now();
+    const recheck = trackGuard?.getCached?.(mmsi, checkNow);
+    if (recheck) {
+      const s = Array.isArray(recheck.samples)
+        ? recheck.samples
+        : Array.isArray(recheck.points)
+          ? recheck.points
+          : [];
+      const p = Array.isArray(recheck.points) ? recheck.points : s;
+      return {
+        samples: s,
+        points: p,
+        vesselName: recheck.vesselName || '',
+        destination: recheck.destination || '',
+        source: recheck.source || 'openwaters_rest_cached',
+        rateCapped: false,
+        cached: true,
+        status: 200,
+      };
+    }
+    if (
+      trackGuard &&
+      typeof trackGuard.tryConsume === 'function' &&
+      !trackGuard.tryConsume(checkNow)
+    ) {
+      return {
+        samples: [],
+        points: [],
+        vesselName: '',
+        destination: '',
+        source: null,
+        rateCapped: true,
+        cached: false,
+        status: 429,
+      };
+    }
+
+    const apiKey = sanitizeEnvSecret(currentEnv?.OPENWATERS_API_KEY);
+    const headers = {
+      Accept: 'application/geo+json, application/json',
+      'User-Agent': OPENWATERS_USER_AGENT,
+      ...(apiKey ? { Authorization: `Bearer ${apiKey}` } : {}),
+    };
+    const hours = Math.max(1, Math.min(168, Number(lookbackHours) || 24));
+    const fromIso = new Date(checkNow - hours * 3_600_000).toISOString();
+    const toIso = new Date(checkNow).toISOString();
+    const baseTrackUrl = `${OPENWATERS_VESSELS_URL}/${encodeURIComponent(mmsi)}/track`;
+    const primaryUrl = `${baseTrackUrl}?from=${encodeURIComponent(fromIso)}&to=${encodeURIComponent(toIso)}`;
+
+    const attempt = async (targetUrl, msBudget) => {
+      if (typeof paceUpstream === 'function') {
+        await paceUpstream();
+      }
+      const signal = AbortSignal.timeout(Math.max(250, msBudget));
+      const resp = await fetchImpl(targetUrl, { headers, signal });
+      return { resp, signal };
+    };
+
+    try {
+      const effectiveBudget = Math.max(
+        300,
+        Math.min(10_000, Number(timeoutMs) || OPENWATERS_TRACK_TIMEOUT_MS),
+      );
+      const startedAt = now();
+      let { resp, signal } = await attempt(primaryUrl, effectiveBudget);
+      let queryMode = 'from_to';
+
+      // Clean fallback to bare `/v1/vessels/{mmsi}/track` if `?from=&to=` gets 400/422/404
+      if (
+        !resp.ok &&
+        (resp.status === 400 || resp.status === 422 || resp.status === 404)
+      ) {
+        void resp.body?.cancel?.().catch?.(() => {});
+        const elapsed = Math.max(0, now() - startedAt);
+        const remaining = effectiveBudget - elapsed;
+        if (remaining >= 250) {
+          ({ resp, signal } = await attempt(baseTrackUrl, remaining));
+          queryMode = 'bare_fallback';
+        }
+      }
+
+      if (resp.status === 429 || resp.status === 503) {
+        trackGuard?.tripCooldown?.(resp, now());
+        onRateLimited?.(resp);
+        void resp.body?.cancel?.().catch?.(() => {});
+        return {
+          samples: [],
+          points: [],
+          vesselName: '',
+          destination: '',
+          source: null,
+          rateCapped: true,
+          cached: false,
+          status: resp.status,
+        };
+      }
+      if (!resp.ok) {
+        void resp.body?.cancel?.().catch?.(() => {});
+        return {
+          samples: [],
+          points: [],
+          vesselName: '',
+          destination: '',
+          source: null,
+          rateCapped: false,
+          cached: false,
+          status: resp.status,
+        };
+      }
+
+      const raw = await readResponseJsonCapped(
+        resp,
+        MAX_TRACK_RESPONSE_BYTES,
+        signal,
+      );
+      const samples = normalizeOpenWatersTrackPayload(raw);
+      const meta = extractOpenWatersTrackMetadata(raw);
+      const sourceTag = apiKey
+        ? 'openwaters_rest_keyed'
+        : 'openwaters_rest_keyless';
+      const points = samples.map((s) => ({
+        t: Number.isFinite(s.t) ? s.t : Math.floor(now() / 1000),
+        lat: Math.round(s.lat * 1e5) / 1e5,
+        lon: Math.round(s.lon * 1e5) / 1e5,
+        altMeters: 0,
+        ...(s.speed !== undefined ? { speed: s.speed } : {}),
+        ...(s.heading !== undefined ? { heading: s.heading } : {}),
+        source: sourceTag,
+      }));
+      const packed = {
+        samples,
+        points,
+        vesselName: meta.vesselName,
+        destination: meta.destination,
+        source: sourceTag,
+        queryMode,
+        rateCapped: false,
+        cached: false,
+        status: 200,
+      };
+      trackGuard?.setCached?.(mmsi, packed, now());
+      return packed;
+    } catch {
+      return {
+        samples: [],
+        points: [],
+        vesselName: '',
+        destination: '',
+        source: null,
+        rateCapped: false,
+        cached: false,
+        status: 504,
+      };
+    }
+  };
+
+  if (typeof trackGuard?.coalesce === 'function') {
+    const coalesced = trackGuard.coalesce(mmsi, runFetch);
+    return coalesced.promise;
+  }
+  return runFetch();
 }
 
 /**
@@ -984,6 +1464,7 @@ export function createOpenWatersVesselsMiddleware({
   cacheMs = DEFAULT_CACHE_MS,
   minIntervalMs = DEFAULT_MIN_INTERVAL_MS,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  trackTimeoutMs = OPENWATERS_TRACK_TIMEOUT_MS,
   responseDeadlineMs = OPENWATERS_RESPONSE_DEADLINE_MS,
   cooldownMs = DEFAULT_COOLDOWN_MS,
   maxReqPerMin = OPENWATERS_MAX_REQ_PER_MIN,
@@ -991,7 +1472,9 @@ export function createOpenWatersVesselsMiddleware({
   upstashCache = null,
   upstashTrackStore = null,
   onVesselRows = null,
+  openWatersTrackGuard = null,
   trackGuard = null,
+  trackRecorder = null,
   sleep = (ms) =>
     new Promise((resolve) => {
       const t = setTimeout(resolve, ms);
@@ -1011,7 +1494,8 @@ export function createOpenWatersVesselsMiddleware({
   const redis = upstashCache || createUpstashCache({ env, fetchImpl });
   const trackRedis =
     upstashTrackStore || createUpstashTrackStore({ env, fetchImpl });
-  const effectiveTrackGuard = trackGuard || createOpenWatersTrackGuard({ now });
+  const effectiveTrackGuard =
+    openWatersTrackGuard || trackGuard || createOpenWatersTrackGuard({ now });
 
   let lastUpstreamAt = -Infinity;
   let paceChain = Promise.resolve();
@@ -1587,7 +2071,9 @@ export function createOpenWatersVesselsMiddleware({
   }
 
   async function handleTrackRequest(req, res, incoming, currentEnv) {
-    const mmsi = String(incoming.searchParams.get('mmsi') || '').trim();
+    const mmsi = String(incoming.searchParams.get('mmsi') || '')
+      .replace(/\D/g, '')
+      .trim();
     if (!/^\d{5,10}$/.test(mmsi)) {
       res.writeHead(400, {
         'Content-Type': 'application/json; charset=utf-8',
@@ -1598,80 +2084,113 @@ export function createOpenWatersVesselsMiddleware({
         JSON.stringify({
           error: 'mmsi query param required',
           samples: [],
+          points: [],
           source: OPENWATERS_SOURCE_LABEL,
         }),
       );
       return;
     }
 
-    const cachedTrack = effectiveTrackGuard.getCached(mmsi, now());
-    let samples = trackStore.get(mmsi) ? [...trackStore.get(mmsi)] : [];
-    let rateCapped = false;
+    const reqHours = finiteNum(incoming.searchParams.get('hours'));
+    const lookbackHours =
+      reqHours !== null && reqHours > 0
+        ? Math.max(1, Math.min(168, Math.round(reqHours)))
+        : 24;
 
-    if (cachedTrack) {
-      samples = Array.isArray(cachedTrack.samples)
-        ? cachedTrack.samples
-        : samples;
-    } else if (
-      now() < cooldownUntil ||
-      effectiveTrackGuard.isCoolingDown(now())
-    ) {
-      rateCapped = true;
-    } else {
+    const rollingSamples = trackStore.get(mmsi)
+      ? [...trackStore.get(mmsi)]
+      : [];
+    let passiveRecorderSamples = [];
+    let passiveName = '';
+    if (trackRecorder?.getVesselTrack) {
       try {
-        const coalesced = effectiveTrackGuard.coalesce(mmsi, async () => {
-          if (!effectiveTrackGuard.tryConsume(now())) {
-            return { rateCapped: true, samples: null };
-          }
-          await paceUpstream();
-          const { headers } = buildAuthHeaders(currentEnv);
-          const signal = AbortSignal.timeout(timeoutMs);
-          const upstream = await fetchImpl(
-            `${OPENWATERS_VESSELS_URL}/${encodeURIComponent(mmsi)}/track`,
-            { headers, signal },
-          );
-          if (upstream.ok) {
-            const raw = await readResponseJsonCapped(
-              upstream,
-              1024 * 1024,
-              signal,
-            );
-            const remoteSamples = normalizeOpenWatersTrackPayload(raw);
-            effectiveTrackGuard.setCached(
-              mmsi,
-              { samples: remoteSamples },
-              now(),
-            );
-            return { rateCapped: false, samples: remoteSamples };
-          }
-          if (upstream.status === 429) {
-            const retryMs = parseRetryAfterMs(upstream, cooldownMs);
-            cooldownUntil = now() + retryMs;
-            effectiveTrackGuard.tripCooldown(upstream, now());
-          }
-          void upstream.body?.cancel?.().catch?.(() => {});
-          return { rateCapped: upstream.status === 429, samples: null };
-        });
-        const outcome = await coalesced.promise;
-        if (outcome?.rateCapped) rateCapped = true;
-        if (Array.isArray(outcome?.samples) && outcome.samples.length > 0) {
-          samples = outcome.samples;
+        const rec = await trackRecorder.getVesselTrack(mmsi);
+        if (rec?.name) passiveName = sanitizeAisVesselName(rec.name);
+        if (Array.isArray(rec?.points) && rec.points.length > 0) {
+          passiveRecorderSamples = rec.points;
         }
       } catch {
-        /* keep local accumulated track samples */
+        /* non-fatal passive recorder read */
       }
     }
+
+    let remoteSamples = [];
+    let vesselName = passiveName || vesselMetaStore.get(mmsi)?.name || '';
+    let destination = vesselMetaStore.get(mmsi)?.destination || '';
+    let rateCapped = false;
+    let cacheStatus = 'MISS';
+    let queryMode = null;
+
+    if (now() < cooldownUntil || effectiveTrackGuard?.isCoolingDown?.(now())) {
+      const cached = effectiveTrackGuard?.getCached?.(mmsi, now());
+      if (cached) {
+        remoteSamples = Array.isArray(cached.samples)
+          ? cached.samples
+          : Array.isArray(cached.points)
+            ? cached.points
+            : [];
+        if (!vesselName && cached.vesselName) vesselName = cached.vesselName;
+        if (!destination && cached.destination)
+          destination = cached.destination;
+        cacheStatus = 'HIT';
+      } else {
+        rateCapped = true;
+      }
+    } else {
+      const outcome = await fetchOpenWatersVesselTrack24h(mmsi, {
+        currentEnv,
+        fetchImpl,
+        trackGuard: effectiveTrackGuard,
+        paceUpstream,
+        timeoutMs: trackTimeoutMs,
+        lookbackHours,
+        now,
+        onRateLimited(resp) {
+          const retryMs = parseRetryAfterMs(resp, cooldownMs);
+          cooldownUntil = Math.max(cooldownUntil, now() + retryMs);
+        },
+      });
+      if (outcome.cached) cacheStatus = 'HIT';
+      if (outcome.rateCapped) rateCapped = true;
+      if (outcome.queryMode) queryMode = outcome.queryMode;
+      if (!vesselName && outcome.vesselName) vesselName = outcome.vesselName;
+      if (!destination && outcome.destination)
+        destination = outcome.destination;
+      if (Array.isArray(outcome.samples) && outcome.samples.length > 0) {
+        remoteSamples = outcome.samples;
+      }
+    }
+
+    const samples = mergeVesselTrackSamples(
+      remoteSamples,
+      passiveRecorderSamples,
+      rollingSamples,
+    );
+    const points = samples.map((s) => ({
+      t: Number.isFinite(s.t) ? s.t : Math.floor(now() / 1000),
+      lat: Math.round(s.lat * 1e5) / 1e5,
+      lon: Math.round(s.lon * 1e5) / 1e5,
+      altMeters: 0,
+      ...(s.speed !== undefined ? { speed: s.speed } : {}),
+      ...(s.heading !== undefined ? { heading: s.heading } : {}),
+      source: OPENWATERS_SOURCE_LABEL,
+    }));
 
     res.writeHead(200, {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
       'X-Feed-Source': OPENWATERS_SOURCE_LABEL,
+      'X-Feed-Cache': cacheStatus,
+      ...(queryMode ? { 'X-OpenWaters-Track-Query': queryMode } : {}),
       ...(rateCapped ? { 'X-OpenWaters-Track-Guard': 'passive-fallback' } : {}),
     });
     res.end(
       JSON.stringify({
         mmsi,
+        ...(vesselName ? { vesselName } : {}),
+        ...(destination ? { destination } : {}),
         samples,
+        points,
         rateCapped,
         source: OPENWATERS_SOURCE_LABEL,
         attribution: OPENWATERS_ATTRIBUTION,
@@ -1680,6 +2199,47 @@ export function createOpenWatersVesselsMiddleware({
     );
   }
 
+  /**
+   * Dedicated `/api/vessels/track` middleware sharing `openWatersTrackGuard`
+   * and passive vessel breadcrumbs with `/api/oliv/tracks/vessel`.
+   */
+  const trackHandler = async (req, res, next) => {
+    const currentEnv = env() || {};
+    if (
+      String(currentEnv.OLIV_VESSELS_PROVIDER || '')
+        .trim()
+        .toLowerCase() === 'aisstream' &&
+      sanitizeEnvSecret(currentEnv.AISSTREAM_API_KEY)
+    ) {
+      return next();
+    }
+    const incoming = new URL(req.url || '/', 'http://localhost');
+    const cleanPath = incoming.pathname.replace(/\/+$/, '') || '/';
+    if (
+      cleanPath !== '/' &&
+      cleanPath !== '/track' &&
+      cleanPath !== '/api/vessels/track'
+    ) {
+      return next();
+    }
+    if (req.method !== 'GET' && req.method !== 'HEAD') {
+      res.writeHead(405, {
+        'Content-Type': 'application/json; charset=utf-8',
+        Allow: 'GET, HEAD',
+      });
+      res.end(JSON.stringify({ error: 'Method Not Allowed' }));
+      return undefined;
+    }
+    await handleTrackRequest(req, res, incoming, currentEnv);
+    return undefined;
+  };
+
+  /**
+   * Stage 3.0.9 Exact-Path `/api/vessels` BBox Snapshot Shield:
+   * Handles ONLY exact `/api/vessels` (`/` when prefix-mounted) and
+   * `POST /hibernate`, immediately calling `next()` for `/api/vessels/track`
+   * or ANY `/api/vessels/*` subpath (`0` prefix hijacks).
+   */
   const middleware = async (req, res, next) => {
     const currentEnv = env() || {};
     // Allow explicit opt-in back to legacy AISStream only when requested + keyed.
@@ -1693,7 +2253,13 @@ export function createOpenWatersVesselsMiddleware({
     }
 
     const incoming = new URL(req.url || '/', 'http://localhost');
-    if (incoming.pathname === '/hibernate' && req.method === 'POST') {
+    const rawPath = incoming.pathname;
+    const cleanPath = rawPath.replace(/\/+$/, '') || '/';
+
+    if (
+      (cleanPath === '/hibernate' || cleanPath === '/api/vessels/hibernate') &&
+      req.method === 'POST'
+    ) {
       if (streamIdleTimer) {
         clearTimeout(streamIdleTimer);
         streamIdleTimer = null;
@@ -1705,6 +2271,12 @@ export function createOpenWatersVesselsMiddleware({
       return undefined;
     }
 
+    // Strict exact-pathname guard: NEVER swallow `/api/vessels/track` or any
+    // `/api/vessels/*` subpath!
+    if (cleanPath !== '/' && cleanPath !== '/api/vessels') {
+      return next();
+    }
+
     if (req.method !== 'GET' && req.method !== 'HEAD') {
       res.writeHead(405, {
         'Content-Type': 'application/json; charset=utf-8',
@@ -1712,18 +2284,6 @@ export function createOpenWatersVesselsMiddleware({
       });
       res.end(JSON.stringify({ error: 'Method Not Allowed' }));
       return undefined;
-    }
-
-    if (
-      incoming.pathname === '/track' ||
-      incoming.pathname.startsWith('/track/')
-    ) {
-      await handleTrackRequest(req, res, incoming, currentEnv);
-      return undefined;
-    }
-
-    if (incoming.pathname !== '/' && incoming.pathname !== '') {
-      return next();
     }
 
     const rawMax = Number(incoming.searchParams.get('maxRows'));
@@ -1738,13 +2298,6 @@ export function createOpenWatersVesselsMiddleware({
       maxRows,
       currentEnv,
     );
-    if (
-      typeof onVesselRows === 'function' &&
-      Array.isArray(result.rows) &&
-      result.rows.length > 0
-    ) {
-      req[OLIV_PASSIVE_TAP_RECORDED] = true;
-    }
     const encoded = encodedBody(req, result.body, result.gzip);
     const staleAgeMs = Number(result.staleAgeMs) || 0;
     res.writeHead(200, {
@@ -1765,6 +2318,7 @@ export function createOpenWatersVesselsMiddleware({
     return undefined;
   };
 
+  middleware.trackHandler = trackHandler;
   middleware.getRollingTrack = (mmsi) => {
     const key = String(mmsi || '')
       .replace(/\D/g, '')
@@ -1789,4 +2343,13 @@ export function createOpenWatersVesselsMiddleware({
     maxReqPerMin,
   });
   return middleware;
+}
+
+/**
+ * Create a standalone `/api/vessels/track` middleware wired to Open Waters
+ * `GET /v1/vessels/{mmsi}/track?from=...&to=...` and shared passive caches.
+ */
+export function createOpenWatersVesselTrackMiddleware(options = {}) {
+  const vessels = createOpenWatersVesselsMiddleware(options);
+  return vessels.trackHandler;
 }

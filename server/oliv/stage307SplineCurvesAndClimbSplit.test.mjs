@@ -1361,7 +1361,7 @@ test('Stage 3.0.7 Gate 6: Zero upstream diffs, 4 Chronos seeds < 600 KB, MASTER_
   });
 
   assert.equal(mobileAudit.studioClosedOnBoot, true);
-  assert.match(mobileAudit.studioBadgeText, /^STAGE 3\.0\.(7|8) · 8 ENGINES$/);
+  assert.match(mobileAudit.studioBadgeText, /^STAGE 3\.0\.(7|8|9) · 8 ENGINES$/);
   assert.equal(mobileAudit.milDiagFound, true);
   assert.equal(mobileAudit.hasClusterOcclusionHook, true);
   assert.equal(mobileAudit.hasReticleGapHook, true);
@@ -1394,6 +1394,6 @@ test('Stage 3.0.7 Gate 6: Zero upstream diffs, 4 Chronos seeds < 600 KB, MASTER_
       overflowX: document.documentElement.scrollWidth > window.innerWidth,
     };
   });
-  assert.match(desktopAudit.badge, /^STAGE 3\.0\.(7|8) · 8 ENGINES$/);
+  assert.match(desktopAudit.badge, /^STAGE 3\.0\.(7|8|9) · 8 ENGINES$/);
   assert.equal(desktopAudit.overflowX, false);
 });

@@ -215,8 +215,8 @@ test('Stage 3.0.5 Gate 1: Zero unsolicited boot timers, #2589 coalesced /api/mil
   // 1C. Global adsb.fi 1,100 ms serializer, /v3/ URL builder, permanent globe.adsb.fi block & 429 Retry-After backoff
   assert.equal(
     buildAdsbFiV3GeoUrl(-34.93, 138.6, 400),
-    'https://opendata.adsb.fi/api/v3/lat/-34.93/lon/138.6/dist/250',
-    'adsb.fi geo URL must use /api/v3/ and clamp dist <= 250 NM',
+    'https://opendata.adsb.fi/api/v3/lat/-34.9300/lon/138.6000/dist/250',
+    'adsb.fi geo URL must use /api/v3/ with 4-decimal coords and clamp dist <= 250 NM',
   );
   let virtualNow = 100_000;
   const dispatchTimes = [];

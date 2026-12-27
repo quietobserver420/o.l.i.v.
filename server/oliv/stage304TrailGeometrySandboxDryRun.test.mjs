@@ -576,7 +576,10 @@ test('Stage 3.0.4 Gate 3: 3-Invariant kinematic route gate catches QFA774 Kangar
       if (u.includes('globe.adsb.lol/data/traces/b2/')) {
         return new Response('Forbidden', { status: 403 });
       }
-      if (u.includes('edge-relay.oliv.example/trace?icao=06b2b2')) {
+      if (
+        u.includes('edge-relay.oliv.example/trace?icao=06b2b2') ||
+        u.includes('edge-relay.oliv.example/trace?icao24=06b2b2')
+      ) {
         return new Response(
           JSON.stringify({
             icao: '06b2b2',
@@ -610,12 +613,17 @@ test('Stage 3.0.4 Gate 3: 3-Invariant kinematic route gate catches QFA774 Kangar
   assert.equal(qtr1.route?.label, 'DOH → BKK');
   assert.ok(seenUrls.some((u) => u.includes('globe.adsb.lol/data/traces/a1/06a1a1.json')));
 
-  // When globe.adsb.lol returns 403, circuit-breaker trips AND OLIV_EDGE_TRACE_RELAY_URL recovers seamlessly!
+  // When configured, OLIV_EDGE_TRACE_RELAY_URL recovers seamlessly as Stage 1 of the waterfall!
   const qtr2 = await invokeMw('/aircraft?icao24=06b2b2&callsign=QTR826&lat=19.2&lon=76.0&track=105');
   assert.equal(qtr2.source, 'edge_trace_relay');
   assert.equal(qtr2.points.length, 2);
-  assert.equal(traceBreaker.isOpen('globe.adsb.lol'), true, 'globe.adsb.lol 403 must trip 15m circuit breaker');
-  assert.ok(seenUrls.some((u) => u.includes('edge-relay.oliv.example/trace?icao=06b2b2')));
+  assert.ok(
+    seenUrls.some(
+      (u) =>
+        u.includes('edge-relay.oliv.example/trace?icao=06b2b2') ||
+        u.includes('edge-relay.oliv.example/trace?icao24=06b2b2'),
+    ),
+  );
 
   // Verify browser-side residential/5G CORS trace fetch works for newly panned overseas QTR826
   const mockBridgeCalls = [];

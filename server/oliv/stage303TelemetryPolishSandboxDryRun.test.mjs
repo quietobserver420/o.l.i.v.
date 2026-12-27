@@ -586,7 +586,8 @@ test('Stage 3.0.3 Gate 3: Shared 15-min OpenSky circuit-breaker, Upstash/server 
   assert.equal(tr1.json.originStatus.originArc.label, 'MEL DEP');
   assert.equal(tr1.json.openSkyCircuitBroken, true);
   assert.equal(traceHostBreaker.isOpen('globe.adsb.lol'), true, '403 trace host must be circuit-broken');
-  assert.equal(adsbFiTraceCalls, 0, 'globe.adsb.fi must remain permanently disabled on server');
+  assert.equal(traceHostBreaker.isOpen('globe.adsb.fi'), true, '403 globe.adsb.fi tar1090 host must trip 6h cooldown');
+  assert.ok(adsbFiTraceCalls <= 2, `globe.adsb.fi tar1090 probe must stop immediately after 403 (got ${adsbFiTraceCalls})`);
 
   // Verify subsequent /api/flights call also fails over in < 50ms (0ms OpenSky stall)
   const t2 = Date.now();

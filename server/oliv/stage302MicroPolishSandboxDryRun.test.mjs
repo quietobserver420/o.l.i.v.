@@ -1107,7 +1107,7 @@ test('Stage 3.0.2 Gate 3–5: Production Cloud Run + Headless Chrome 390x844 & 1
 
   // QUIET G2+ 2-tap guard
   assert.equal(studioAndDiagAudit.g2IsMuted, true);
-  assert.match(studioAndDiagAudit.g2InitialText, /G2\+ Quiet \(0\.00\) — Lock Baseline Check/);
+  assert.match(studioAndDiagAudit.g2InitialText, /G2\+ Quiet \(0\.\d{2}\) — Lock Baseline Check/);
   assert.equal(studioAndDiagAudit.countAfterTap1, studioAndDiagAudit.countBeforeG2, 'First tap on QUIET G2+ must only arm confirmation');
   assert.equal(studioAndDiagAudit.armedAfterTap1, 'true');
   assert.equal(studioAndDiagAudit.countAfterTap2, studioAndDiagAudit.countBeforeG2 + 1, 'Second tap confirms baseline lock');

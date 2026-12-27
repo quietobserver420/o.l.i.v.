@@ -622,10 +622,14 @@ test('Open Waters AIS adapter serves keyless Live Vessels GeoJSON snapshots, opt
     'Bearer ak1_test_openwaters_token',
   );
 
-  // 4. Track endpoint returns normalized { lat, lon, t } samples
+  // 4. Exact-path /api/vessels shield passes /track through via next(), and dedicated trackHandler returns normalized { lat, lon, t } samples
   clock += 2_000;
-  const trackRes = await invokeMiddleware(vessels, {
+  const passThroughRes = await invokeMiddleware(vessels, {
     url: '/track?mmsi=503123456',
+  });
+  assert.equal(passThroughRes.handled, false);
+  const trackRes = await invokeMiddleware(vessels.trackHandler, {
+    url: '/?mmsi=503123456',
   });
   assert.equal(trackRes.statusCode, 200);
   const trackPayload = JSON.parse(trackRes.body);

@@ -159,15 +159,43 @@ function quantizeAltFt(altMetersOrFt, isFeet = false) {
   return Math.max(-1000, Math.min(120_000, Math.round(ft / 25) * 25));
 }
 
+export const FLIGHT_STAGNANT_MIN_MOVE_M = 45;
+const EARTH_RADIUS_M = 6_378_137.0;
+
+function haversineMeters(lat1, lon1, lat2, lon2) {
+  const toRad = Math.PI / 180;
+  const dLat = (lat2 - lat1) * toRad;
+  const dLon = (lon2 - lon1) * toRad;
+  const r1 = lat1 * toRad;
+  const r2 = lat2 * toRad;
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(r1) * Math.cos(r2) * Math.sin(dLon / 2) ** 2;
+  return 2 * EARTH_RADIUS_M * Math.asin(Math.min(1, Math.sqrt(a)));
+}
+
 function quantizeSpeedKt(speedKt) {
   const n = Number(speedKt);
   if (!Number.isFinite(n) || n < 0) return 0;
   return Math.round(Math.min(100, n) * 10) / 10;
 }
 
+function quantizeFlightGsKt(gsKt) {
+  const n = Number(gsKt);
+  if (!Number.isFinite(n) || n < 0) return null;
+  return Math.round(Math.min(1_200, n) * 10) / 10;
+}
+
+function quantizeTrackDeg(trackDeg) {
+  const n = Number(trackDeg);
+  if (!Number.isFinite(n)) return null;
+  return Math.round((((n % 360) + 360) % 360) * 10) / 10;
+}
+
 /**
  * Compact quantized breadcrumb tuple codec:
- *  - Flight tuple: `[tsSec, lat, lon, altFt]`
+ *  - Flight tuple: `[tsSec, lat, lon, baroAltFt, trackDeg, gsKt]`
+ *    (backward-compatible with legacy 4-element `[tsSec, lat, lon, altFt]`)
  *  - Vessel tuple: `[tsSec, lat, lon, speedKt]`
  */
 export function decodeFlightTuples(tuples) {
@@ -179,6 +207,14 @@ export function decodeFlightTuples(tuples) {
     const lat = Number(row[1]);
     const lon = Number(row[2]);
     const altFt = Number(row[3] ?? 0);
+    const trackDeg =
+      row.length >= 5 && row[4] !== null && row[4] !== undefined
+        ? Number(row[4])
+        : NaN;
+    const gsKt =
+      row.length >= 6 && row[5] !== null && row[5] !== undefined
+        ? Number(row[5])
+        : NaN;
     if (!Number.isFinite(t) || !Number.isFinite(lat) || !Number.isFinite(lon)) {
       continue;
     }
@@ -188,6 +224,9 @@ export function decodeFlightTuples(tuples) {
       lat,
       lon,
       altMeters,
+      ...(Number.isFinite(altFt) ? { baroAltFt: Math.round(altFt) } : {}),
+      ...(Number.isFinite(trackDeg) ? { heading: trackDeg } : {}),
+      ...(Number.isFinite(gsKt) ? { speed: gsKt } : {}),
       onGround: Number.isFinite(altFt) && altFt <= 50,
     });
   }
@@ -219,7 +258,7 @@ export function decodeVesselTuples(tuples) {
 
 /**
  * Create a bounded server LRU + optional Upstash Redis ring-buffer track
- * recorder for both live aircraft ADS-B polls (`oliv:ftrack:<icao24>`, 3h TTL)
+ * recorder for both live aircraft ADS-B polls (`oliv:ftrack:<icao24>`, 6h TTL)
  * and live vessel AIS polls/streams (`oliv:vtrack:<mmsi>`, 12h TTL).
  */
 export function createServerTrackRecorder({
@@ -231,7 +270,7 @@ export function createServerTrackRecorder({
   flushIntervalMs = UPSTASH_FLUSH_MIN_INTERVAL_MS,
   now = () => Date.now(),
 } = {}) {
-  const flightRing = new Map(); // icao24 -> { callsign, tuples: [[tsSec, lat, lon, altFt]], bytes, updatedAt }
+  const flightRing = new Map(); // icao24 -> { callsign, tuples: [[tsSec, lat, lon, baroAltFt, trackDeg, gsKt]], bytes, updatedAt }
   const vesselRing = new Map(); // mmsi -> { name, tuples: [[tsSec, lat, lon, speedKt]], bytes, updatedAt }
   const dirtyFlights = new Set();
   const dirtyVessels = new Set();
@@ -240,7 +279,7 @@ export function createServerTrackRecorder({
   let lastFlushAt = 0;
   let flushPending = false;
 
-  const estimateTupleBytes = (tuples) => tuples.length * 40 + 64;
+  const estimateTupleBytes = (tuples) => tuples.length * 48 + 64;
 
   function evictFlightsIfNeeded() {
     while (flightRing.size > maxAircraft || totalFlightBytes > maxBytes) {
@@ -357,6 +396,17 @@ export function createServerTrackRecorder({
           ? Number(s[13])
           : 0;
       const altFt = onGround ? 0 : quantizeAltFt(altMeters, false);
+      const velMps =
+        s[9] !== null && s[9] !== undefined && Number.isFinite(Number(s[9]))
+          ? Number(s[9])
+          : NaN;
+      const gsKt = Number.isFinite(velMps)
+        ? quantizeFlightGsKt(velMps * 1.943844)
+        : null;
+      const trackDeg =
+        s[10] !== null && s[10] !== undefined && Number.isFinite(Number(s[10]))
+          ? quantizeTrackDeg(Number(s[10]))
+          : null;
       const qLat = roundCoord(lat);
       const qLon = roundCoord(lon);
 
@@ -374,16 +424,19 @@ export function createServerTrackRecorder({
         tuples.shift();
       }
       const last = tuples[tuples.length - 1];
-      const moved =
+      // Stage 3.0.9 Ocean Crab-Kink Fix: skip stagnant transponder fixes when
+      // `(lat, lon)` moves `< 45 m` OR `time_position` / `seen_pos` has not advanced.
+      const movedEnough =
         !last ||
-        Math.abs(last[1] - qLat) >= 0.0005 ||
-        Math.abs(last[2] - qLon) >= 0.0005 ||
-        Math.abs(last[3] - altFt) >= 100;
-      if (!last || (tsSec - last[0] >= FLIGHT_MIN_STEP_SEC && moved)) {
-        if (last && tsSec < last[0]) {
-          // Out-of-order stale frame; keep ring monotonic
+        haversineMeters(last[1], last[2], qLat, qLon) >=
+          FLIGHT_STAGNANT_MIN_MOVE_M;
+      const timeAdvanced =
+        !last || (tsSec > last[0] && tsSec - last[0] >= FLIGHT_MIN_STEP_SEC);
+      if (!last || (timeAdvanced && movedEnough)) {
+        if (last && tsSec <= last[0]) {
+          // Out-of-order or stagnant frame; keep ring strictly monotonic
         } else {
-          tuples.push([tsSec, qLat, qLon, altFt]);
+          tuples.push([tsSec, qLat, qLon, altFt, trackDeg, gsKt]);
           while (tuples.length > maxPoints) tuples.shift();
           recorded += 1;
           dirtyFlights.add(icao);
@@ -594,7 +647,16 @@ export function createServerTrackRecorder({
         ? Number(pt.altMeters)
         : 0;
       const altFt = pt.onGround ? 0 : quantizeAltFt(altM, false);
-      mergedRaw.push([t, roundCoord(pt.lat), roundCoord(pt.lon), altFt]);
+      const trackDeg = quantizeTrackDeg(pt.heading ?? pt.track ?? NaN);
+      const gsKt = quantizeFlightGsKt(pt.speed ?? pt.gs ?? NaN);
+      mergedRaw.push([
+        t,
+        roundCoord(pt.lat),
+        roundCoord(pt.lon),
+        altFt,
+        trackDeg,
+        gsKt,
+      ]);
       added += 1;
     }
     mergedRaw.sort((a, b) => a[0] - b[0]);
@@ -632,6 +694,16 @@ export function createServerTrackRecorder({
     return scheduleUpstashFlush(true) || Promise.resolve();
   }
 
+  function getRawFlightTuples(icao24) {
+    const key = String(icao24 || '')
+      .trim()
+      .toLowerCase();
+    const rec = key ? flightRing.get(key) : null;
+    return rec && Array.isArray(rec.tuples)
+      ? rec.tuples.map((row) => [...row])
+      : [];
+  }
+
   function getStats() {
     return {
       aircraftCount: flightRing.size,
@@ -650,6 +722,7 @@ export function createServerTrackRecorder({
     recordVesselRows,
     getFlightTrack,
     getVesselTrack,
+    getRawFlightTuples,
     flushNow,
     getStats,
   };

@@ -30,7 +30,6 @@ import {
   createOpenWatersTrackGuard,
   createPassiveResponseTapMiddleware,
   createSmartLayerErrorShieldMiddleware,
-  readsbAircraftToStateRows,
 } from './adsbFeedShield.mjs';
 import { createCelestrakBridgeMiddleware } from './celestrakBridge.mjs';
 import {
@@ -156,9 +155,7 @@ export function olivServerPlugin(options = {}) {
     ...cacheOpt,
     upstashTrackStore,
     openWatersTrackGuard,
-    onVesselRows(rows) {
-      trackRecorder.recordVesselRows(rows);
-    },
+    trackRecorder,
   });
   const flights = createResilientFlightsMiddleware({
     env,
@@ -171,23 +168,12 @@ export function olivServerPlugin(options = {}) {
       if (currentEnv.OLIV_STATELESS_NO_CACHE === '1') return;
       openSkyTokenManager.warmUp?.(currentEnv);
     },
-    onFlightStates(states, timeSec, source) {
-      if (!Array.isArray(states)) return;
-      trackRecorder.recordFlightStates(states);
-      recordFlightStatesToRolling(states, timeSec, source);
-    },
   });
   const militaryShield = createMilitaryShieldMiddleware({
     env,
     ...fetchOpt,
     ...cacheOpt,
     adsbFiSerializer,
-    onMilitaryAircraft(acList, nowSec, source) {
-      const rows = readsbAircraftToStateRows(acList, nowSec);
-      if (rows.length === 0) return;
-      trackRecorder.recordFlightStates(rows);
-      recordFlightStatesToRolling(rows, nowSec, `military_${source}`);
-    },
   });
   const gnssIntegrityShield = createGnssIntegrityShieldMiddleware({
     env,
@@ -226,6 +212,9 @@ export function olivServerPlugin(options = {}) {
     ...fetchOpt,
     adsbFiSerializer,
     openSkyTokenManager,
+    openSkyTracksBreaker,
+    traceHostBreaker,
+    getFlightWaterfallStatus: () => craftTracks.getWaterfallStatus?.() || null,
     getMilitaryShieldHealth: () => militaryShield.getHealth(),
     getGnssShieldHealth: () => gnssIntegrityShield.getHealth(),
     getPassiveTapStats: () => ({
@@ -299,9 +288,12 @@ export function olivServerPlugin(options = {}) {
         next();
       });
     }
+    // Stage 3.0.9: Mount passive stream/gzip response tap FIRST ahead of
+    // staleFeedCache, smartLayerErrorShield, /api/flights, /api/military & /api/vessels
+    // so every single response increments tappedCount cleanly.
+    server.middlewares.use(passiveResponseTap);
     server.middlewares.use(staleFeedCache);
     server.middlewares.use(smartLayerErrorShield);
-    server.middlewares.use(passiveResponseTap);
     server.middlewares.use(stockTrackBackfillShield);
     server.middlewares.use('/api/oliv/chronos', chronosRoutes);
     server.middlewares.use('/api/oliv/tracks', craftTracks);
@@ -315,6 +307,7 @@ export function olivServerPlugin(options = {}) {
     server.middlewares.use('/api/gemini/chat', chronosChatEnrichment);
     server.middlewares.use('/api/gemini/hud-summary', geminiHudSummary);
     server.middlewares.use('/api/openai/hud-summary', openAiHudFallback);
+    server.middlewares.use('/api/vessels/track', vessels.trackHandler);
     server.middlewares.use('/api/vessels', vessels);
     server.middlewares.use('/api/flights', flights);
     server.middlewares.use('/api/military', militaryShield);

@@ -42,7 +42,6 @@ import { validRegionalPoint } from '../providers/regional/query.js';
 import { fetchRegionalWeather } from '../providers/regional/weather.js';
 import {
   ADSB_FI_SERIALIZER_INTERVAL_MS,
-  OLIV_PASSIVE_TAP_RECORDED,
   OLIV_PLANETARY_USER_AGENT,
   buildAdsbFiV3GeoUrl,
   parseRetryAfterMs,
@@ -400,6 +399,7 @@ export function createResilientFlightsMiddleware({
 
   async function tryAdsbFiCell(roundedLat, roundedLon, distNm) {
     const url = buildAdsbFiV3GeoUrl(roundedLat, roundedLon, distNm);
+    if (!url) return null;
     if (adsbFiSerializer) {
       const res = await adsbFiSerializer.fetchJson(url, {
         fetchOverride: fetchImpl,
@@ -431,7 +431,11 @@ export function createResilientFlightsMiddleware({
         if (upstream.status === 429) {
           adsbFiCooldownUntil =
             now() + parseRetryAfterMs(upstream, adsbFiCooldownMs, now());
-        } else if (upstream.status >= 400 && upstream.status < 500) {
+        } else if (
+          upstream.status === 502 ||
+          upstream.status === 503 ||
+          upstream.status === 504
+        ) {
           adsbFiCooldownUntil = now() + adsbFiCooldownMs;
         }
         void upstream.body?.cancel?.().catch?.(() => {});
@@ -711,13 +715,6 @@ export function createResilientFlightsMiddleware({
   async function serveRegionalAdsb(req, res, reason) {
     const fallback = await fetchRegionalPoint(req);
     if (!fallback) return false;
-    if (
-      typeof onFlightStates === 'function' &&
-      fallback.count > 0 &&
-      (fallback.cacheStatus === 'MISS' || fallback.cacheStatus === 'INFLIGHT')
-    ) {
-      req[OLIV_PASSIVE_TAP_RECORDED] = true;
-    }
     const encoded = encodedBody(req, fallback.body, fallback.gzip);
     const healthyLive = fallback.cacheStatus !== 'STALE' && fallback.count > 0;
     const coverageHeader = healthyLive
