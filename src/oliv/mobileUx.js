@@ -1689,7 +1689,16 @@ export function installOlivMobileUx(targetWindow = globalThis) {
     if (pill) {
       pill.setAttribute('aria-expanded', String(timelineExpanded));
       const caret = pill.querySelector('.oliv-tl-caret');
-      if (caret) caret.textContent = timelineExpanded ? '▾' : '▴'; // i18n-ignore: O.L.I.V. mobile UX
+      if (caret) {
+        caret.setAttribute('data-dir', timelineExpanded ? 'down' : 'up');
+        const chevronPath = caret.querySelector?.('path');
+        if (chevronPath) {
+          chevronPath.setAttribute(
+            'd',
+            timelineExpanded ? 'M1 1.5L5 4.75L9 1.5' : 'M1 4.75L5 1.5L9 4.75',
+          );
+        }
+      }
     }
   };
 
@@ -1834,7 +1843,24 @@ export function installOlivMobileUx(targetWindow = globalThis) {
       const caret = doc.createElement('span');
       caret.className = 'oliv-tl-caret';
       caret.setAttribute('aria-hidden', 'true');
-      caret.textContent = '▴'; // i18n-ignore: O.L.I.V. mobile UX
+      caret.setAttribute('data-dir', 'up');
+      if (typeof doc.createElementNS === 'function') {
+        const svgNs = 'http://www.w3.org/2000/svg';
+        const svg = doc.createElementNS(svgNs, 'svg');
+        svg.setAttribute('viewBox', '0 0 10 6');
+        svg.setAttribute('width', '9');
+        svg.setAttribute('height', '6');
+        svg.setAttribute('aria-hidden', 'true');
+        const path = doc.createElementNS(svgNs, 'path');
+        path.setAttribute('d', 'M1 4.75L5 1.5L9 4.75');
+        path.setAttribute('fill', 'none');
+        path.setAttribute('stroke', 'currentColor');
+        path.setAttribute('stroke-width', '1.6');
+        path.setAttribute('stroke-linecap', 'round');
+        path.setAttribute('stroke-linejoin', 'round');
+        svg.appendChild(path);
+        caret.appendChild(svg);
+      }
       pill.append(dot, label, tzChip, caret);
       pill.addEventListener('click', () => {
         if (doc.getElementById('world-timeline')) {

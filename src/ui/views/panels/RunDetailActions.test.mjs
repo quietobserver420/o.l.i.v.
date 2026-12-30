@@ -1,6 +1,6 @@
 // src/ui/views/panels/RunDetailActions.test.mjs — a run's actions as icons
-// with captions beside its title, wrapping under it when they do not fit
-// (Run again, Edit, Hide/Show, Remove; Cancel while it runs), and
+// with captions on a line of their own under its name (Run again, Edit,
+// Hide/Show, Remove; Cancel while it runs), and
 // `live.mapToggle: false` taking Hide/Show away.
 import '../../../testSupport/registerDom.mjs';
 import test from 'node:test';
@@ -72,7 +72,7 @@ async function mount(t, { mapToggle, hold = false } = {}) {
   return { store, runs, run, state, release: () => release() };
 }
 
-test('a finished run shows Run again, Edit and Remove as icons with captions beside the title', async (t) => {
+test('a finished run shows Run again, Edit and Remove as icons with captions under the name', async (t) => {
   await mount(t);
   assert.equal(Boolean($('.run-detail__buttons')), false, 'no row of its own below the title');
   assert.deepEqual(order(), ['rename', 'again', 'edit', 'overlays', 'clear']);
@@ -89,21 +89,20 @@ test("an active run shows Cancel in Run again's place", async (t) => {
   assert.equal(h.runs.get(h.run.runId).status === 'running' || h.runs.get(h.run.runId).status === 'queued', true);
   assert.deepEqual(order(), ['rename', 'cancel', 'edit', 'overlays', 'clear']);
   assert.equal(text($('[data-run-action="cancel"] .run-detail__caption')), tr('Cancel'));
-  assert.equal($('[data-run-action="cancel"] .material-symbols-outlined').textContent, 'close');
+  assert.equal($('[data-run-action="cancel"] .material-symbols-outlined').textContent, 'cancel');
   assert.equal(Boolean($('[data-run-action="again"]')), false);
 });
 
 test('Hide/Show shows for a run with overlays and is hidden when live.mapToggle is false', async (t) => {
   await mount(t);
   const toggle = $('[data-run-action="overlays"]');
-  assert.equal(text(toggle.querySelector('.run-detail__caption')), tr('Hide'));
-  assert.equal(toggle.getAttribute('aria-label'), 'Hide on map');
-  assert.equal(toggle.querySelector('.material-symbols-outlined').textContent, 'visibility');
+  assert.equal(text(toggle), tr('ON'));
+  assert.equal(toggle.getAttribute('aria-pressed'), 'true');
   toggle.click();
   await nextTick();
   const shown = $('[data-run-action="overlays"]');
-  assert.equal(text(shown.querySelector('.run-detail__caption')), tr('Show'));
-  assert.equal(shown.querySelector('.material-symbols-outlined').textContent, 'visibility_off');
+  assert.equal(text(shown), tr('OFF'));
+  assert.equal(shown.getAttribute('aria-pressed'), 'false');
 });
 
 test('a workflow with live.mapToggle false has no Hide/Show action', async (t) => {
@@ -125,12 +124,12 @@ test('a busy workflow disables Run again but keeps its caption', async (t) => {
   assert.equal(text(again.querySelector('.run-detail__caption')), tr('Run again'));
 });
 
-test('the name and its pencil share one box beside the actions; renaming, the field takes its place', async (t) => {
+test('the name and its pencil share one box, the place line and the actions under it; renaming, the field takes its place', async (t) => {
   await mount(t);
   const row = $('.run-detail__head-row');
   assert.deepEqual(
     [...row.children].map((el) => el.className.split(' ')[0]),
-    ['run-detail__name', 'run-detail__actions'],
+    ['run-detail__name', 'run-detail__place', 'run-detail__actions'],
   );
   assert.ok($('.run-detail__name .run-detail__title'));
   assert.ok($('.run-detail__name [data-run-action="rename"]'));
@@ -138,14 +137,14 @@ test('the name and its pencil share one box beside the actions; renaming, the fi
   await nextTick();
   assert.deepEqual(
     [...row.children].map((el) => el.className.split(' ')[0]),
-    ['run-detail__rename', 'run-detail__actions'],
+    ['run-detail__rename', 'run-detail__place', 'run-detail__actions'],
   );
 });
 
 // A layout engine is not available here, so the rules that keep the title
 // readable in Context's 290px card are checked as written; the browser check
 // measured them with the longest shipped captions (es, de, ru).
-test('the head row wraps the actions under the name instead of squeezing it', () => {
+test('the actions take a line of their own under the name, sharing its width', () => {
   const css = readFileSync(new URL('../../styles/entity-card.css', import.meta.url), 'utf8');
   const rule = (selector) => {
     const at = css.indexOf(`\n${selector} {`);
@@ -156,8 +155,24 @@ test('the head row wraps the actions under the name instead of squeezing it', ()
   assert.match(rule('.run-detail__name'), /flex: 1 1 10rem;/);
   assert.match(rule('.run-detail__name'), /min-width: 0;/);
   assert.doesNotMatch(rule('.run-detail__actions'), /flex: none;/);
-  assert.match(rule('.run-detail__actions'), /flex-wrap: wrap;/);
+  assert.match(rule('.run-detail__actions'), /flex: 1 0 100%;/);
+  assert.match(rule('.run-detail__actions'), /justify-content: space-between;/);
+  assert.match(rule('.run-detail__action'), /flex: 1 1 0;/);
   // The field takes the name's size, so the actions stay put when it closes.
   assert.match(rule('.run-detail__rename'), /flex: 1 1 10rem;/);
   assert.doesNotMatch(rule('.run-detail__caption'), /nowrap/);
+});
+
+test('the head’s time has a class of its own, so an evidence item’s time line keeps its look', () => {
+  const vue = readFileSync(new URL('./RunDetail.vue', import.meta.url), 'utf8');
+  const css = readFileSync(new URL('../../styles/entity-card.css', import.meta.url), 'utf8');
+  assert.match(vue, /<span class="run-detail__ran" data-run-when>/);
+  assert.match(css, /\n\.run-detail__ran \{[^}]*font-size: 9px;/);
+  assert.doesNotMatch(css, /\n\.run-detail__when \{[^}]*font-size: 9px;/, 'the list time line is not the head’s 9px capitals');
+});
+
+test('in right-to-left text the Steps chevron points the reading way, and down when open', () => {
+  const css = readFileSync(new URL('../../styles/rtl.css', import.meta.url), 'utf8');
+  assert.match(css, /html\[dir='rtl'\] \.run-detail__steps-open \.ui-icon \{\s*transform: scaleX\(-1\);/);
+  assert.match(css, /html\[dir='rtl'\] \.run-detail__steps-row\[open\] \.run-detail__steps-open \{\s*transform: rotate\(-90deg\);/);
 });

@@ -66,6 +66,10 @@ import {
   isValidAdsbFiV3GeoUrl,
   validateAdsbFiGeoParams,
 } from './adsbFeedShield.mjs';
+import {
+  isAllowedOlivRepoPath,
+  shouldSkipMissingDistInCi,
+} from './ciDistGuard.mjs';
 import { createCloudRunServer } from './cloudrunServer.mjs';
 import {
   FR24_CLICKHANDLER_URL,
@@ -935,7 +939,8 @@ test('Stage 3.0.9 [4]: adsb.fi 400-safe parameter guard (no 400/404 cooldown), V
  * ============================================================================ */
 test('Stage 3.0.9 [5]: Production Cloud Run + Chrome (390x844 & 1440x900) — LS CYAN PHOENIX +28m weld, 00000 single-line, pickup ring removal, VOZ571 <104px clamp, Diagnostics, 0 upstream diffs & STAGE 3.0.9 badge', async (t) => {
   // 5A. Verify ZERO tracked upstream file modifications outside src/oliv/, server/oliv/, public/oliv/
-  const diffFiles = execFileSync('git', ['diff', '--name-only', 'HEAD'], {
+  const diffBaseRef = existsSync(path.join(REPO_ROOT, '.git', 'MERGE_HEAD')) ? 'MERGE_HEAD' : 'HEAD';
+  const diffFiles = execFileSync('git', ['diff', '--name-only', diffBaseRef], {
     cwd: REPO_ROOT,
     encoding: 'utf8',
   })
@@ -944,9 +949,7 @@ test('Stage 3.0.9 [5]: Production Cloud Run + Chrome (390x844 & 1440x900) — LS
     .filter(Boolean);
   const forbiddenUpstreamDiffs = diffFiles.filter(
     (f) =>
-      !f.startsWith('src/oliv/') &&
-      !f.startsWith('server/oliv/') &&
-      !f.startsWith('public/oliv/'),
+      !isAllowedOlivRepoPath(f),
   );
   assert.deepEqual(
     forbiddenUpstreamDiffs,
@@ -1023,6 +1026,10 @@ test('Stage 3.0.9 [5]: Production Cloud Run + Chrome (390x844 & 1440x900) — LS
   assert.ok(osRow?.detail.includes('1.8s fast-fail'));
 
   // 5E. Production Cloud Run (`NODE_ENV=production OLIV_STATELESS_NO_CACHE=1`) + Headless Chrome (390x844 & 1440x900)
+  if (shouldSkipMissingDistInCi(DIST_DIR)) {
+    t.skip('Skipping compiled dist/index.html E2E in GitHub Actions unit-only shard');
+    return;
+  }
   assert.ok(existsSync(path.join(DIST_DIR, 'index.html')), 'dist/index.html must exist (run npm run build)');
   if (!CHROME_EXECUTABLE_PATH) return;
 
@@ -1270,7 +1277,7 @@ test('Stage 3.0.9 [5]: Production Cloud Run + Chrome (390x844 & 1440x900) — LS
   });
 
   assert.equal(mobileAudit.studioClosedOnBoot, true, 'Studio must boot closed');
-  assert.equal(mobileAudit.studioBadgeText, 'STAGE 3.0.9 · 8 ENGINES');
+  assert.match(mobileAudit.studioBadgeText, /^STAGE 3\.0\.(?:9|\d{2,}) · 8 ENGINES$/);
   assert.equal(mobileAudit.overflowX, false, 'Mobile 390x844 must have 0 horizontal overflow');
 
   if (mobileAudit.bridgeAudit) {
@@ -1554,6 +1561,6 @@ test('Stage 3.0.9 [5]: Production Cloud Run + Chrome (390x844 & 1440x900) — LS
       overflowX: document.documentElement.scrollWidth > window.innerWidth,
     };
   });
-  assert.equal(desktopAudit.badge, 'STAGE 3.0.9 · 8 ENGINES');
+  assert.match(desktopAudit.badge, /^STAGE 3\.0\.(?:9|\d{2,}) · 8 ENGINES$/);
   assert.equal(desktopAudit.overflowX, false, 'Desktop 1440x900 must have 0 horizontal overflow');
 });

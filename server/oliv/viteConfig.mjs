@@ -16,6 +16,7 @@
 import { existsSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import {
+  cloudRunOptionsFromEnv,
   codespacesOptionsFromEnv,
   resolveAllowedHosts,
 } from '../../build/allowedHosts.js';
@@ -370,10 +371,10 @@ export function withOlivConfig(config, viteEnv = {}, runtimeEnv = process.env) {
     return config;
   }
 
-  const allowedHosts = resolveAllowedHosts(
-    runtimeEnv.GEV_ALLOWED_HOSTS,
-    codespacesOptionsFromEnv(runtimeEnv),
-  );
+  const allowedHosts = resolveAllowedHosts(runtimeEnv.GEV_ALLOWED_HOSTS, {
+    ...codespacesOptionsFromEnv(runtimeEnv),
+    ...cloudRunOptionsFromEnv(runtimeEnv),
+  });
 
   const cesiumToken =
     String(runtimeEnv.CESIUM_ION_TOKEN || '').trim() ||

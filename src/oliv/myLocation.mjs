@@ -1562,7 +1562,8 @@ export function installMyLocationBeacon(
         const active = pinsVisible && categoryVisibility[cat] !== false;
         chip.setAttribute('data-active', String(active));
         chip.setAttribute('aria-pressed', String(active));
-        chip.textContent = `${active ? '●' : '○'} ${cat} (${catCounts[cat] || 0})${active ? '' : ' · OFF'}`;
+        const dot = String.fromCodePoint(active ? 0x25cf : 0x25cb);
+        chip.textContent = `${dot} ${cat} (${catCounts[cat] || 0})${active ? '' : ' · OFF'}`;
         chip.addEventListener('click', (ev) => {
           ev.preventDefault();
           ev.stopPropagation();

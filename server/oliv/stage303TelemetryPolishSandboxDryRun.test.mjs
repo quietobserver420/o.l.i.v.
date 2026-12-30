@@ -59,6 +59,10 @@ import {
 import { injectOlivRuntimeHooks } from '../../src/oliv/viteOlivPlugin.mjs';
 import { createCloudRunServer } from './cloudrunServer.mjs';
 import {
+  isAllowedOlivRepoPath,
+  shouldSkipMissingDistInCi,
+} from './ciDistGuard.mjs';
+import {
   createCraftTracksMiddleware,
   filterVesselAnchorJitter,
   resolveCallsignRoute,
@@ -131,9 +135,7 @@ test('Stage 3.0.3 Gate 1: Zero tracked upstream diffs, 4 seeds < 600 KB, compact
     .filter(Boolean);
   const forbiddenUpstreamEdits = diffFiles.filter(
     (file) =>
-      !file.startsWith('src/oliv/') &&
-      !file.startsWith('server/oliv/') &&
-      !file.startsWith('public/oliv/') &&
+      !isAllowedOlivRepoPath(file) &&
       file !== 'AGENTS.md',
   );
   assert.deepEqual(
@@ -744,6 +746,10 @@ test('Stage 3.0.3 Gate 4: Open Waters /v1/ valid params, 1,200 m anchorage swing
  * ============================================================================ */
 
 test('Stage 3.0.3 Gate 5: Production Cloud Run + Headless Chrome 390x844 & 1440x900 full-height leaderboard, horizon culling, honest 4xx diagnostics & top-left banner stack', async (t) => {
+  if (shouldSkipMissingDistInCi(DIST_DIR)) {
+    t.skip('Skipping compiled dist/index.html E2E in GitHub Actions unit-only shard');
+    return;
+  }
   assert.equal(
     existsSync(path.join(DIST_DIR, 'index.html')),
     true,

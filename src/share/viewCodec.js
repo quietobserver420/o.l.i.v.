@@ -351,6 +351,8 @@ export const SHARE_VIEW_LAYER_OPTION_ABSENT = Object.freeze({
     detail: 'auto',
     maxCloud: 'any',
     satellite: 'any',
+    kind: 'optical',
+    show: '',
   }),
   'street-level': Object.freeze({
     mapillary: true,
@@ -561,6 +563,7 @@ const position = (p) =>
 function validRegion(region) {
   if (
     !hasOnlyKeys(region, [
+      'frame',
       'bbox',
       'center',
       'radiusKm',
@@ -572,6 +575,30 @@ function validRegion(region) {
   )
     return false;
   if ('label' in region && !shortText(region.label)) return false;
+  if ('frame' in region) {
+    const f = region.frame;
+    const vec = (v, limit) =>
+      hasOnlyKeys(v, ['x', 'y', 'z']) &&
+      ['x', 'y', 'z'].every((key) => inRange(v[key], -limit, limit));
+    return (
+      hasOnlyKeys(region, ['frame', 'label']) &&
+      hasOnlyKeys(f, [
+        'position',
+        'direction',
+        'right',
+        'up',
+        'tanY',
+        'tanX',
+        'groundM',
+      ]) &&
+      vec(f.position, 1e9) &&
+      [f.direction, f.right, f.up].every((v) => vec(v, 1)) &&
+      inRange(f.tanY, Number.MIN_VALUE, 1000) &&
+      inRange(f.tanX, Number.MIN_VALUE, 1000) &&
+      Number.isInteger(f.groundM) &&
+      inRange(f.groundM, -500, 9000)
+    );
+  }
   if ('bbox' in region) {
     const b = region.bbox;
     if (

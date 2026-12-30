@@ -1248,7 +1248,7 @@ export function installChronosStudio(
     const statusBadge = el(doc, 'span', {
       id: 'oliv-chronos-status-badge',
       className: 'ocs-badge ocs-badge-cyan',
-      textContent: 'STAGE 3.0.9 · 8 ENGINES',
+      textContent: 'STAGE 3.0.10 · 8 ENGINES',
     });
 
     const header = el(doc, 'header', { className: 'ocs-header' }, [
@@ -1387,11 +1387,10 @@ export function installChronosStudio(
       value:
         '2024-03-14\n2024-06-21\n2024-09-22\n2024-12-21\n2025-03-20\n2025-06-21\n2025-09-22\n2025-12-21',
     });
-    const f8Check = el(doc, 'input', { id: 'oliv-oph-f8', type: 'checkbox' });
-    const sunsetCheck = el(doc, 'input', {
-      id: 'oliv-oph-sunset',
-      type: 'checkbox',
-    });
+    const f8Check = el(doc, 'input', { id: 'oliv-oph-f8' });
+    f8Check.setAttribute('type', 'checkbox');
+    const sunsetCheck = el(doc, 'input', { id: 'oliv-oph-sunset' });
+    sunsetCheck.setAttribute('type', 'checkbox');
 
     const runForwardBtn = el(doc, 'button', {
       id: 'oliv-oph-run-forward',
@@ -3020,7 +3019,9 @@ export function installChronosStudio(
 
     const necroSearchInput = el(doc, 'input', {
       id: 'oliv-necro-search',
-      type: 'search',
+      type: 'text',
+      role: 'searchbox',
+      inputmode: 'search',
       placeholder: 'Filter Dormant Vault (e.g. MLB, Rule 54, SSB, Gann)...', // i18n-ignore: O.L.I.V. Chronos Studio search
       enterkeyhint: 'go',
     });
@@ -3558,7 +3559,7 @@ export function installChronosStudio(
         `LOCKED #${cell.cellKey} TO SCRIPTORIUM (${rec.sha256.slice(0, 10)}…)`,
         { durationMs: 2800, tone: 'gold' },
       );
-      lockBtn.textContent = 'Locked to Scriptorium ✓'; // i18n-ignore: O.L.I.V. stress dossier locked state
+      lockBtn.textContent = 'Locked to Scriptorium'; // i18n-ignore: O.L.I.V. stress dossier locked state
     });
 
     const openTab3Btn = el(doc, 'button', {

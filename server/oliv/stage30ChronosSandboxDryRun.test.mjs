@@ -32,6 +32,7 @@ import { fileURLToPath } from 'node:url';
 import puppeteer from 'puppeteer';
 
 import { createCloudRunServer } from './cloudrunServer.mjs';
+import { shouldSkipMissingDistInCi } from './ciDistGuard.mjs';
 import {
   buildSplitConformalIntervals,
   computeBakerMcHaleKelly,
@@ -303,6 +304,10 @@ test('Stage 3.0 Unit: Situation Math Router enforces 4 regimes and Rule 54 / MLB
  * ============================================================================ */
 
 test('Stage 3.0 Production Sandbox & Headless Chrome E2E (390x844 & 1440x900)', async (t) => {
+  if (shouldSkipMissingDistInCi(DIST_DIR)) {
+    t.skip('Skipping compiled dist/index.html E2E in GitHub Actions unit-only shard');
+    return;
+  }
   assert.equal(
     existsSync(path.join(DIST_DIR, 'index.html')),
     true,

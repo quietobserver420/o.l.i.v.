@@ -78,6 +78,10 @@ import {
   createMilitaryShieldMiddleware,
   createPassiveResponseTapMiddleware,
 } from './adsbFeedShield.mjs';
+import {
+  isAllowedOlivRepoPath,
+  shouldSkipMissingDistInCi,
+} from './ciDistGuard.mjs';
 import { createCloudRunServer } from './cloudrunServer.mjs';
 import {
   OPENSKY_OAUTH_TIMEOUT_MS,
@@ -1156,9 +1160,7 @@ test('Stage 3.0.8 Gate 6: Unified OpenSky OAuth2 (trim + 502 retry + 404 empty +
     .filter(Boolean);
   for (const rel of diffFiles) {
     assert.ok(
-      rel.startsWith('src/oliv/') ||
-        rel.startsWith('server/oliv/') ||
-        rel.startsWith('public/oliv/'),
+      isAllowedOlivRepoPath(rel),
       `Zero-Touch Upstream Isolation violation: tracked upstream file modified: ${rel}`,
     );
   }
@@ -1179,6 +1181,10 @@ test('Stage 3.0.8 Gate 6: Unified OpenSky OAuth2 (trim + 502 retry + 404 empty +
   assert.ok(masterPlanMd.includes('Stage 3.0.8'), 'MASTER_PLAN_V3_4.md must record Stage 3.0.8');
 
   // 6G. Production Cloud Run (`NODE_ENV=production OLIV_STATELESS_NO_CACHE=1`) + Headless Chrome (390x844 & 1440x900)
+  if (shouldSkipMissingDistInCi(DIST_DIR)) {
+    t.skip('Skipping compiled dist/index.html E2E in GitHub Actions unit-only shard');
+    return;
+  }
   assert.ok(existsSync(path.join(DIST_DIR, 'index.html')), 'dist/index.html must exist (run npm run build)');
   if (!CHROME_EXECUTABLE_PATH) return;
 
@@ -1405,7 +1411,7 @@ test('Stage 3.0.8 Gate 6: Unified OpenSky OAuth2 (trim + 502 retry + 404 empty +
   });
 
   assert.equal(mobileAudit.studioClosedOnBoot, true);
-  assert.match(mobileAudit.studioBadgeText, /^STAGE 3\.0\.[89] · 8 ENGINES$/);
+  assert.match(mobileAudit.studioBadgeText, /^STAGE 3\.0\.(?:[89]|\d{2,}) · 8 ENGINES$/);
   assert.equal(mobileAudit.overflowX, false);
 
   if (mobileAudit.bridgeAudit) {
@@ -1449,6 +1455,6 @@ test('Stage 3.0.8 Gate 6: Unified OpenSky OAuth2 (trim + 502 retry + 404 empty +
       overflowX: document.documentElement.scrollWidth > window.innerWidth,
     };
   });
-  assert.match(desktopAudit.badge, /^STAGE 3\.0\.[89] · 8 ENGINES$/);
+  assert.match(desktopAudit.badge, /^STAGE 3\.0\.(?:[89]|\d{2,}) · 8 ENGINES$/);
   assert.equal(desktopAudit.overflowX, false);
 });

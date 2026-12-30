@@ -149,7 +149,7 @@ function unwrapped(points) {
       if (step > 180) shift -= 360;
       else if (step < -180) shift += 360;
     }
-    const next = { lat: point.lat, lon: point.lon + shift };
+    const next = { lat: point.lat, lon: point.lon + shift, ms: point.ms };
     points[index] = next;
     return next;
   });
@@ -331,14 +331,23 @@ function goldenMin(f, lo, hi, tolMs = 100) {
 }
 
 function trackOf(at, riseMs, setMs, stepS = TRACK_STEP_S) {
-  const track = [];
+  // The rise and the set each have their own point, so the stretch in view
+  // ends where the pass does; a step's point right beside one gives way to it.
+  const times = [riseMs, setMs];
   for (
     let ms = riseMs - TRACK_MARGIN_S * 1000;
     ms <= setMs + TRACK_MARGIN_S * 1000;
     ms += stepS * 1000
-  ) {
+  )
+    if (
+      Math.abs(ms - riseMs) >= stepS * 250 &&
+      Math.abs(ms - setMs) >= stepS * 250
+    )
+      times.push(ms);
+  const track = [];
+  for (const ms of [...new Set(times)].sort((a, b) => a - b)) {
     const point = at(ms);
-    if (point) track.push({ lat: point.lat, lon: point.lon });
+    if (point) track.push({ lat: point.lat, lon: point.lon, ms });
   }
   return unwrapped(track);
 }
@@ -346,7 +355,8 @@ function trackOf(at, riseMs, setMs, stepS = TRACK_STEP_S) {
 /**
  * A pass's ground track: the satellite's ground point every `stepS`
  * seconds (20 unless a long pass asks for fewer points) from two minutes
- * before its rise to two after its set, longitudes continuous.
+ * before its rise to two after its set, and at the rise and the set,
+ * longitudes continuous, each point with its time (`ms`).
  */
 export function passTrack(satrec, lat, lon, pass, stepS = TRACK_STEP_S) {
   return trackOf(
@@ -638,4 +648,21 @@ export function coverageOf({
       acrossKm: placeAcrossKm({ closestKm, side, radiusKm }),
     })?.coverage ?? null
   );
+}
+
+/**
+ * The first and last index of `track`'s points from `riseMs` to `setMs`
+ * (the stretch the satellite is in view), or null when none is.
+ * @param {Array<{ms?: number}>} track A track from passTrack.
+ * @returns {?[number, number]}
+ */
+export function trackSpan(track, riseMs, setMs) {
+  let first = -1;
+  let last = -1;
+  track.forEach((point, index) => {
+    if (!(point.ms >= riseMs && point.ms <= setMs)) return;
+    if (first < 0) first = index;
+    last = index;
+  });
+  return first < 0 ? null : [first, last];
 }

@@ -204,6 +204,10 @@ const SOURCE_REBRAND_REPLACEMENTS = Object.freeze([
     /'A GEV scene, played on the live globe\.'/g,
     "'An O.L.I.V. scene, played on the live globe.'",
   ],
+  [
+    /'A scene you made in GEV, played on the live globe\.'/g,
+    "'A scene you made in O.L.I.V., played on the live globe.'",
+  ],
   [/'Back to GEV'/g, "'Back to O.L.I.V.'"],
   [/'Opened in GEV'/g, "'Opened in O.L.I.V.'"],
   [/'Open this moment in GEV'/g, "'Open this moment in O.L.I.V.'"],
@@ -1321,30 +1325,55 @@ export function buildOlivRenderBridgeSnippet() {
       const olivHiddenDuplicateEntities = new Map();
       const olivHiddenDuplicatePrimitives = new Map();
       const olivStockTrailSuppressed = { aircraft: false, vessel: false };
-      const olivSyncStockTrailPrimitivesVisibility = (hideFlag, clearSaved = false) => {
-        const prims = viewer?.scene?.primitives;
-        const len =
-          prims && typeof prims.length === 'number' ? prims.length : 0;
-        let hiddenCount = 0;
-        for (let i = 0; i < len; i += 1) {
-          const p =
-            typeof prims.get === 'function' ? prims.get(i) : prims[i];
-          const did = typeof p?.drawSetId === 'string' ? p.drawSetId : '';
-          if (!did || did.charCodeAt(0) !== 116 || !did.startsWith('trail:')) {
-            continue;
+      const olivRequestRender = (reason = 'oliv-bridge') => {
+        try {
+          if (typeof governorRequestRender === 'function') {
+            governorRequestRender(reason);
           }
-          if (hideFlag) {
-            if (!olivHiddenDuplicatePrimitives.has(p)) {
-              olivHiddenDuplicatePrimitives.set(p, p.show !== false);
+        } catch {
+          /* ignore if renderGovernor is not installed */
+        }
+        viewer?.scene?.requestRender?.();
+      };
+      const olivIsStockOwnedTrailDrawSet = (did) => {
+        if (typeof did !== 'string' || !did) return false;
+        if (did.startsWith('transit-trail:')) return false;
+        return (
+          (did.length > 6 && did.charCodeAt(0) === 116 && did.startsWith('trail:')) ||
+          did.startsWith('contact-trail:aircraft:') ||
+          did.startsWith('contact-trail:vessel:')
+        );
+      };
+      const olivSyncStockTrailPrimitivesVisibility = (hideFlag, clearSaved = false) => {
+        const collections = [
+          viewer?.scene?.primitives,
+          viewer?.scene?.groundPrimitives,
+        ];
+        let hiddenCount = 0;
+        for (let c = 0; c < collections.length; c += 1) {
+          const prims = collections[c];
+          const len =
+            prims && typeof prims.length === 'number' ? prims.length : 0;
+          for (let i = 0; i < len; i += 1) {
+            const p =
+              typeof prims.get === 'function' ? prims.get(i) : prims[i];
+            const did = typeof p?.drawSetId === 'string' ? p.drawSetId : '';
+            if (!olivIsStockOwnedTrailDrawSet(did)) {
+              continue;
             }
-            if (p.show !== false) p.show = false;
-            hiddenCount += 1;
-          } else if (clearSaved) {
-            if (p.show !== false) p.show = false;
-            olivHiddenDuplicatePrimitives.delete(p);
-          } else if (olivHiddenDuplicatePrimitives.has(p)) {
-            p.show = olivHiddenDuplicatePrimitives.get(p);
-            olivHiddenDuplicatePrimitives.delete(p);
+            if (hideFlag) {
+              if (!olivHiddenDuplicatePrimitives.has(p)) {
+                olivHiddenDuplicatePrimitives.set(p, p.show !== false);
+              }
+              if (p.show !== false) p.show = false;
+              hiddenCount += 1;
+            } else if (clearSaved) {
+              if (p.show !== false) p.show = false;
+              olivHiddenDuplicatePrimitives.delete(p);
+            } else if (olivHiddenDuplicatePrimitives.has(p)) {
+              p.show = olivHiddenDuplicatePrimitives.get(p);
+              olivHiddenDuplicatePrimitives.delete(p);
+            }
           }
         }
         if (clearSaved) {
@@ -1364,8 +1393,9 @@ export function buildOlivRenderBridgeSnippet() {
           });
         globalMap[key] = flag;
         globalThis.__OLIV_SET_STOCK_TRAIL_SUPPRESSED__?.(key, flag);
-        // Hide stock native trail:* scene primitives (findDraw(viewer).lines({ id: 'trail:N' }))
-        // so military/flight contacts (e.g. 00000 / 22-14545) NEVER draw a duplicate inner line.
+        globalThis.__OLIV_SET_CONTACT_TRAIL_SUPPRESSED__?.(key, flag);
+        // Hide stock native trail:* scene/ground primitives (findDraw(viewer).lines({ id: 'trail:N' }))
+        // so military/flight/vessel contacts NEVER draw a duplicate grey/inner line.
         const anySuppressed =
           olivStockTrailSuppressed.aircraft || olivStockTrailSuppressed.vessel;
         olivSyncStockTrailPrimitivesVisibility(
@@ -4552,6 +4582,7 @@ export function buildOlivRenderBridgeSnippet() {
             // Clear any stranded stock trail geometry AND keep native trail:* primitives
             // hidden on deselect so deselecting never flashes or leaves orphaned stock lines behind.
             globalThis.__OLIV_CLEAR_STOCK_TRAIL__?.(k);
+            globalThis.__OLIV_CLEAR_CONTACT_TRAIL__?.(k);
             olivSuppressStockTrail(k, false, { forceHideOnRelease: true });
             olivActiveTrailHeadRef[isVessel ? 'vessel' : 'aircraft'] = null;
             olivTakeoffPillActive = false;
@@ -4579,7 +4610,7 @@ export function buildOlivRenderBridgeSnippet() {
             }
             olivCraftBackfillState[isVessel ? 'vessel' : 'aircraft'] = null;
           }
-          viewer.scene?.requestRender?.();
+          olivRequestRender('oliv-clear-craft-trail');
           return true;
         },
         getCraftBackfillTrailState() {
@@ -4671,7 +4702,7 @@ export function buildOlivRenderBridgeSnippet() {
           if (viewer.scene?.primitives) {
             applyPrimitives(viewer.scene.primitives);
           }
-          viewer.scene?.requestRender?.();
+          olivRequestRender('oliv-orbital-declutter');
           return true;
         },
         dispose() {
@@ -4718,6 +4749,8 @@ export function buildOlivRenderBridgeSnippet() {
           viewer.entities?.removeById?.('oliv-craft-backfill-vessel-origin');
           globalThis.__OLIV_CLEAR_STOCK_TRAIL__?.('aircraft');
           globalThis.__OLIV_CLEAR_STOCK_TRAIL__?.('vessel');
+          globalThis.__OLIV_CLEAR_CONTACT_TRAIL__?.('aircraft');
+          globalThis.__OLIV_CLEAR_CONTACT_TRAIL__?.('vessel');
           olivSuppressStockTrail('aircraft', false);
           olivSuppressStockTrail('vessel', false);
           olivActiveTrailHeadRef.aircraft = null;
@@ -5024,12 +5057,18 @@ export function buildOlivRenderBridgeSnippet() {
             const pr =
               typeof prims.get === 'function' ? prims.get(i) : prims[i];
             const did = typeof pr?.drawSetId === 'string' ? pr.drawSetId : '';
-            if (
-              did.length > 6 &&
-              did.charCodeAt(0) === 116 &&
-              did.startsWith('trail:') &&
-              pr.show !== false
-            ) {
+            if (olivIsStockOwnedTrailDrawSet(did) && pr.show !== false) {
+              pr.show = false;
+            }
+          }
+          const gPrims = viewer?.scene?.groundPrimitives;
+          const gLen =
+            gPrims && typeof gPrims.length === 'number' ? gPrims.length : 0;
+          for (let i = 0; i < gLen; i += 1) {
+            const pr =
+              typeof gPrims.get === 'function' ? gPrims.get(i) : gPrims[i];
+            const did = typeof pr?.drawSetId === 'string' ? pr.drawSetId : '';
+            if (olivIsStockOwnedTrailDrawSet(did) && pr.show !== false) {
               pr.show = false;
             }
           }
@@ -5210,6 +5249,14 @@ export function injectOlivRuntimeHooks(code, id) {
 
   if (normalized.endsWith('/src/render/cesium/applicationViewer.js')) {
     if (
+      next.includes("import { frameRateCap } from '../../renderGovernor.js';")
+    ) {
+      next = next.replace(
+        "import { frameRateCap } from '../../renderGovernor.js';",
+        "import { frameRateCap, governorRequestRender } from '../../renderGovernor.js';",
+      );
+    }
+    if (
       next.includes('return viewer;') &&
       !next.includes('__olivRenderBridge')
     ) {
@@ -5231,7 +5278,9 @@ export function injectOlivRuntimeHooks(code, id) {
   }
 
   // Unlock keyless Open Waters AIS (`openwaters.io`) for Live Vessels with a
-  // clear 18° regional window subtitle without gating on deprecated AISStream.
+  // clear 18° regional window subtitle without gating on deprecated AISStream,
+  // and restore zero-alloc `_olivRangeM` + `__OLIV_DECLUTTER_VESSEL_LABELS__`
+  // on v0.4.0 `DetectableVessel` + `state._detectionResult` + `sizer.view`.
   if (normalized.endsWith('/src/layers/vessels/queries.js')) {
     next = next.replace(
       /source:\s*'AISStream',/,
@@ -5241,10 +5290,31 @@ export function injectOlivRuntimeHooks(code, id) {
       /requiresKeyId:\s*'aisstream',/,
       'requiresKeyId: null,',
     );
-    if (!next.includes('_olivRangeM')) {
+    if (
+      next.includes('class DetectableVessel {') &&
+      !next.includes('this._olivRangeM')
+    ) {
+      next = next.replace(
+        '    declareDetectionFields(this);',
+        '    this._olivRangeM = Number.NaN;\n    declareDetectionFields(this);',
+      );
+    }
+    if (!next.includes('object._olivRangeM =')) {
+      next = next.replace(
+        '    if (camPos === undefined) {\n      const eye = readCameraPosition();\n      sizer.view(view.pose, eye, view.viewportHeight);\n    }\n    object.position = position;',
+        '    let _olivEyePos = camPos;\n    if (camPos === undefined) {\n      _olivEyePos = readCameraPosition();\n      sizer.view(view.pose, _olivEyePos, view.viewportHeight);\n    }\n    object._olivRangeM = _olivEyePos ? distance(_olivEyePos, position) : Number.NaN;\n    object.position = position;',
+      );
+    }
+    if (!next.includes('object._olivRangeM =')) {
       next = next.replace(
         'const rangeM = eyePos ? distance(eyePos, position) : NaN;\n    object.position = position;',
         'const rangeM = eyePos ? distance(eyePos, position) : NaN;\n    object._olivRangeM = rangeM;\n    object.position = position;',
+      );
+    }
+    if (!next.includes('__OLIV_DECLUTTER_VESSEL_LABELS__')) {
+      next = next.replace(
+        '      if (result.length !== count) result.length = count;\n      return result;',
+        '      if (result.length !== count) result.length = count;\n      globalThis.__OLIV_DECLUTTER_VESSEL_LABELS__?.(result, selected?.id ?? null, view.pose?.height ?? globalThis.__OLIV_CAMERA_ALTITUDE_M__);\n      return result;',
       );
     }
     if (!next.includes('__OLIV_DECLUTTER_VESSEL_LABELS__')) {
@@ -5353,12 +5423,14 @@ export function injectOlivRuntimeHooks(code, id) {
     for (const entry of _olivRegistry.values()) {
       if (entry.kind === k) entry.setSuppressed(flag);
     }
+    globalThis.__OLIV_SET_CONTACT_TRAIL_SUPPRESSED__?.(k, flag);
   };
   globalThis.__OLIV_CLEAR_STOCK_TRAIL__ = (kind = null) => {
     const target = kind ? (kind === 'vessel' ? 'vessel' : 'aircraft') : null;
     for (const entry of _olivRegistry.values()) {
       if (!target || entry.kind === target) entry.clear?.();
     }
+    globalThis.__OLIV_CLEAR_CONTACT_TRAIL__?.(target);
   };
 
   return {
@@ -5368,6 +5440,145 @@ export function injectOlivRuntimeHooks(code, id) {
     next = next.replace(
       '    destroy() {\n      destroyed = true;',
       '    destroy() {\n      _olivRegistry.delete(seq);\n      destroyed = true;',
+    );
+  }
+
+  // Stage 3.0.10: Extend native grey selected-contact trail suppression to
+  // `src/data/contactTrailRenderer.js` for O.L.I.V.-owned aircraft/vessel trails
+  // while keeping native transit (`olivKind: 'transit'`) & non-O.L.I.V. trails intact.
+  if (
+    normalized.endsWith('/src/data/contactTrailRenderer.js') &&
+    !next.includes('__OLIV_SET_CONTACT_TRAIL_SUPPRESSED__')
+  ) {
+    next = next.replace(
+      'export function createContactTrailRenderer(viewer) {',
+      `export function createContactTrailRenderer(viewer, olivOptions = {}) {
+  const _olivRawKind = String(
+    olivOptions?.olivKind || olivOptions?.kind || 'transit',
+  ).toLowerCase();
+  const _olivKind =
+    _olivRawKind === 'aircraft' || _olivRawKind === 'vessel'
+      ? _olivRawKind
+      : 'transit';
+  const _olivSuppressedMap =
+    globalThis.__OLIV_STOCK_TRAIL_SUPPRESSED_KINDS__ ||
+    (globalThis.__OLIV_STOCK_TRAIL_SUPPRESSED_KINDS__ = {
+      aircraft: false,
+      vessel: false,
+    });
+  let olivSuppressed =
+    (_olivKind === 'aircraft' || _olivKind === 'vessel') &&
+    Boolean(_olivSuppressedMap[_olivKind]);`,
+    );
+    next = next.replace(
+      '  const prefix = `transit-trail:${++trailSeq}`;',
+      `  const prefix =
+    _olivKind === 'transit'
+      ? \`transit-trail:\${++trailSeq}\`
+      : \`contact-trail:\${_olivKind}:\${++trailSeq}\`;`,
+    );
+    next = next.replace(
+      '  const body =\n    draw?.lines({\n      id: `${prefix}:body`,\n      pickable: false,\n      drawOrder: TRAIL_DRAW_ORDER,\n    }) ?? null;',
+      `  const body =
+    draw?.lines({
+      id: \`\${prefix}:body\`,
+      pickable: false,
+      show: !olivSuppressed,
+      drawOrder: TRAIL_DRAW_ORDER,
+    }) ?? null;`,
+    );
+    next = next.replace(
+      '  function replaceHistory(next) {\n    if (next.revision === revision) return;',
+      `  function replaceHistory(next) {
+    if (olivSuppressed) {
+      showHead(false);
+      headLines?.clear();
+      if (body) {
+        if (body.show !== false) body.show = false;
+        body.clear();
+      }
+      return;
+    }
+    if (next.revision === revision) return;`,
+    );
+    next = next.replace(
+      '  function setDisplaySample(sample, renderedPosition) {\n    if (!sample || !renderedPosition) {',
+      `  function setDisplaySample(sample, renderedPosition) {
+    if (olivSuppressed) {
+      showHead(false);
+      if (body && body.show !== false) body.show = false;
+      return;
+    }
+    if (!sample || !renderedPosition) {`,
+    );
+    next = next.replace(
+      '    setVisible(next) {\n      visible = next;\n      if (body && body.show !== next) body.show = next;\n      if (!next) showHead(false);\n    },',
+      `    setVisible(next) {
+      visible = next;
+      const effectiveShow = Boolean(next) && !olivSuppressed;
+      if (body && body.show !== effectiveShow) body.show = effectiveShow;
+      if (!effectiveShow) showHead(false);
+    },`,
+    );
+    next = next.replace(
+      '  return {\n    replaceHistory,',
+      `  const _olivContactRegistry =
+    globalThis.__OLIV_CONTACT_TRAIL_REGISTRY__ ||
+    (globalThis.__OLIV_CONTACT_TRAIL_REGISTRY__ = new Map());
+  const _olivContactClear = () => {
+    revision = -1;
+    segments = [];
+    runs = [];
+    completed = -1;
+    lastSecond = -1;
+    active = null;
+    revealed = -1;
+    showHead(false);
+    headLines?.clear();
+    body?.clear();
+  };
+  const _olivContactApplySuppressed = (flag) => {
+    if (_olivKind !== 'aircraft' && _olivKind !== 'vessel') return;
+    olivSuppressed = Boolean(flag);
+    if (olivSuppressed) {
+      _olivContactClear();
+      if (body && body.show !== false) body.show = false;
+      return;
+    }
+    if (body) body.show = Boolean(visible) && runs.length > 0;
+  };
+  _olivContactRegistry.set(prefix, {
+    kind: _olivKind,
+    setSuppressed: _olivContactApplySuppressed,
+    clear: _olivContactClear,
+  });
+  globalThis.__OLIV_SET_CONTACT_TRAIL_SUPPRESSED__ = (kind, suppressed) => {
+    if (kind !== 'aircraft' && kind !== 'vessel') return;
+    const flag = Boolean(suppressed);
+    _olivSuppressedMap[kind] = flag;
+    for (const entry of _olivContactRegistry.values()) {
+      if (entry.kind === kind) entry.setSuppressed(flag);
+    }
+  };
+  globalThis.__OLIV_CLEAR_CONTACT_TRAIL__ = (kind = null) => {
+    const target =
+      kind === 'aircraft' || kind === 'vessel' ? kind : null;
+    for (const entry of _olivContactRegistry.values()) {
+      if (
+        (entry.kind === 'aircraft' || entry.kind === 'vessel') &&
+        (!target || entry.kind === target)
+      ) {
+        entry.clear?.();
+      }
+    }
+  };
+
+  return {
+    replaceHistory,`,
+    );
+    next = next.replace(
+      '    destroy() {\n      body?.dispose();',
+      '    destroy() {\n      _olivContactRegistry.delete(prefix);\n      body?.dispose();',
     );
   }
 
@@ -5629,6 +5840,14 @@ export function injectOlivRuntimeHooks(code, id) {
       '    const named =\n      _toCleanText(info?.callsign) ||\n      _toCleanText(info?.registration) ||\n      _toCleanText(info?.typeCode);',
       '    const named =\n      _olivSafeContactCallsign(info?.callsign) ||\n      _toCleanText(info?.registration) ||\n      _toCleanText(info?.typeCode);',
     );
+    next = next.replace(
+      '        object.id = label ?? icao24;',
+      "        object.id = label ?? String(icao24 || '').toUpperCase();",
+    );
+    next = next.replace(
+      "      object.callsign = callsign || '';",
+      "      object.callsign = _olivSafeContactCallsign(callsign) || '';",
+    );
   }
   if (
     normalized.endsWith('/src/layers/military/queries.js') &&
@@ -5779,15 +5998,15 @@ export function injectOlivRuntimeHooks(code, id) {
     );
   }
 
-  // Stage 3.0.8: Hard 2.2 kt physical guard on ANCHORED/ATON, AIS 6-bit name sanitizer,
-  // and unclipped top-right header freshness pills (0 bottom-row `POS: ... · S...` clipping).
+  // Stage 3.0.8 / 3.0.10: Hard 2.2 kt physical guard on ANCHORED/ATON, AIS 6-bit name
+  // sanitizer (`SUSANI???0 -> SUSANI`), unclipped top-right header freshness pills
+  // (`STALE · Xh`, `ANCHORED · Xh`), and v0.4.0 `isFixedMarkKind(mark)` + split
+  // `vesselFixAgeLine` compatibility (zero `ReferenceError` on vessel tap).
   if (
     normalized.endsWith('/src/layers/vessels/cards.js') &&
     !next.includes('__OLIV_SELECTED_VESSEL_STATUS__')
   ) {
-    next = next.replace(
-      "    const stale = (record.missedRefreshes || 0) > 0;\n    details.push(\n      `MMSI ${facts.mmsi || '--'} · ${formatPositionTime(facts.positionTime)}${stale ? ` · ${t('STALE')}` : ''}`,\n    );",
-      `    const olivVesMeta =
+    const olivVesselMetaPrelude = `    const olivVesMeta =
       globalThis.__OLIV_SELECTED_VESSEL_STATUS__?.mmsi ===
       String(record.mmsi || record.id || '')
         ? globalThis.__OLIV_SELECTED_VESSEL_STATUS__
@@ -5819,8 +6038,24 @@ export function injectOlivRuntimeHooks(code, id) {
     // Strip trailing \`· STALE ...\` from bottom row so MMSI/POS never truncates to \`S...\`
     details.push(
       \`MMSI \${facts.mmsi || '--'} · \${formatPositionTime(facts.positionTime)}\`,
-    );`,
-    );
+    );`;
+
+    if (
+      next.includes(
+        'if (stale) details.push(vesselFixAgeLine(record, fixAgeNow()));',
+      )
+    ) {
+      next = next.replace(
+        "    const stale = (record.missedRefreshes || 0) > 0;\n    details.push(\n      `MMSI ${facts.mmsi || '--'} · ${formatPositionTime(facts.positionTime)}`,\n    );\n    // The fix's age on a line of its own, so the card's width never cuts it.\n    if (stale) details.push(vesselFixAgeLine(record, fixAgeNow()));",
+        `${olivVesselMetaPrelude}\n    // The fix's age on a line of its own when no top-right freshness pill is active.\n    if (stale && !olivStalePill) details.push(vesselFixAgeLine(record, fixAgeNow()));`,
+      );
+    }
+    if (!next.includes('const olivVesMeta =')) {
+      next = next.replace(
+        /    const stale = \(record\.missedRefreshes \|\| 0\) > 0;\n    details\.push\(\n      `MMSI \$\{facts\.mmsi \|\| '--'\} · \$\{formatPositionTime\(facts\.positionTime\)\}\$\{stale \? ` · \$\{t\('STALE'\)\}` : ''\}`,\n    \);/,
+        olivVesselMetaPrelude,
+      );
+    }
     next = next.replace(
       '      title: trimHudValue(displayVesselName(record), 32),\n      details,\n      selected: true,',
       `      title: trimHudValue(
@@ -5849,10 +6084,16 @@ export function injectOlivRuntimeHooks(code, id) {
         // Unconditional hard 2.2 kt physical speed guard: underway or unknown-speed
         // vessels NEVER classify as ANCHORED or ATON regardless of navStatus/dest.
         const physicalUnderway = speedKn === null || speedKn > 2.2;
+        const isFixedMark =
+          typeof isFixedMarkKind === 'function'
+            ? isFixedMarkKind(mark)
+            : typeof isFixed === 'function'
+              ? isFixed(mark)
+              : false;
         const isAton =
           !physicalUnderway &&
           (olivVesMeta?.isAton === true ||
-            isFixed(mark) ||
+            isFixedMark ||
             record.virtual === true ||
             globalThis.__OLIV_IS_AMSA_ATON__?.(
               vesName,
@@ -5880,7 +6121,7 @@ export function injectOlivRuntimeHooks(code, id) {
             ? olivAgeTag
               ? \`ANCHORED · \${olivAgeTag}\`
               : 'ANCHORED'
-            : olivStalePill || (stale ? t('STALE') : null);
+            : olivStalePill || (stale ? 'STALE' : null);
         return st ? { status: st } : {};
       })(),
       details,

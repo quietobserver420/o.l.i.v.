@@ -1,4 +1,5 @@
 import { createLocalGeoJsonLayer } from './localGeojsonCore.js';
+import { INFRA_FOOTPRINT_MIN_PX } from './localGeojsonLod.js';
 import { INFRASTRUCTURE_DATA_URLS } from '../sources/infrastructureData.js';
 
 const farColor = (style, color) =>
@@ -29,7 +30,7 @@ export function createInfrastructureLayers(services, presentation = {}) {
       url: datacentersUrl,
       name: 'Datacenters',
       color: dcColor,
-      icon: '▣',
+      icon: 'dns',
       source: 'Local',
       labels: true,
       labelMax: 700,
@@ -48,6 +49,7 @@ export function createInfrastructureLayers(services, presentation = {}) {
       globeDotSizePx: dcStyle.globeDotSizePx ?? 4.5,
       globeDotAlpha: dcStyle.globeDotAlpha ?? 0.95,
       globeDotMinHeightM: dcStyle.globeDotMinHeightM ?? 1_500_000,
+      footprintMinPx: dcStyle.footprintMinPx ?? INFRA_FOOTPRINT_MIN_PX,
     },
     services,
   );
@@ -58,7 +60,7 @@ export function createInfrastructureLayers(services, presentation = {}) {
       url: damsUrl,
       name: 'Dams',
       color: damColor,
-      icon: '▰',
+      icon: 'water',
       source: 'OpenStreetMap / OpenInfraMap',
       labels: true,
       labelMax: 900,

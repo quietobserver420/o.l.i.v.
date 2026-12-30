@@ -33,6 +33,7 @@ ENV VITE_CESIUM_ION_TOKEN=${VITE_CESIUM_ION_TOKEN}
 ENV MAPILLARY_CLIENT_TOKEN=${MAPILLARY_CLIENT_TOKEN}
 
 RUN NODE_OPTIONS="--max-old-space-size=4096" npm run build \
+  && NODE_OPTIONS="--max-old-space-size=4096" npm run build:panel \
   && node src/oliv/verifyIntegrity.mjs
 
 # ---------------------------------------------------------------------------

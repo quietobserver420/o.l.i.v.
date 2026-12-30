@@ -19,6 +19,7 @@
  *  6. Pre-compiled static `dist/` file server with compression & SPA fallback.
  */
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import {
   createReadStream,
   existsSync,
@@ -42,9 +43,17 @@ import {
   resolveAllowedHosts,
 } from '../../build/allowedHosts.js';
 import { embedFramingPlugin } from '../../build/embed-framing.js';
-import { isCloudRunHost } from '../../src/localRequestGate.mjs';
+import {
+  admitSameSiteRequest,
+  isCloudRunHost,
+  isCloudRunProxyEnabled,
+} from '../../src/localRequestGate.mjs';
 import { OLIV_MANIFEST } from '../../src/oliv/viteOlivPlugin.mjs';
+import { createMcpHttpHandler } from '../../src/tools/mcp/index.js';
 import { localMcpPlugin } from '../mcp/plugin.js';
+import { createLocalMcpServer } from '../mcp/server.js';
+import { readRequestBody } from '../providers/common/request.js';
+import { sameSiteGateInput } from '../providers/common/same-site.js';
 import { localProviderPlugins } from '../providers/local.js';
 import { apiNotFoundPlugin } from '../standalone/api-not-found.js';
 import { googleTokenUnavailablePlugin } from '../standalone/google-token-unavailable.js';
@@ -562,6 +571,50 @@ export function createCloudRunServer({
     res.end('Blocked request. This host is not allowed.');
   });
 
+  // 3b. Verified Cloud Run multi-hop GFE proxy protocol normalization:
+  //     When `cloudAuthGate` cryptographically verified the session cookie and
+  //     `admitSameSiteRequest` accepts the Cloud Run GFE headers, collapse
+  //     multi-hop `X-Forwarded-Proto` (`https, http`) or RFC 7239 `Forwarded:
+  //     proto=https` to single `https` so upstream keyless routes (`/api/cctv`,
+  //     `/api/terrain/heights`, `/api/overpass`) never return false 403s for
+  //     Galaxy S26 Ultra WebAPK or Brax3 (stripped Sec-Fetch-Site) origins.
+  stack.use((req, res, next) => {
+    const currentEnv = env();
+    if (
+      !req[OLIV_CLOUD_AUTH_VERIFIED] ||
+      !isCloudRunHost(req.headers?.host) ||
+      !isCloudRunProxyEnabled(currentEnv)
+    ) {
+      next();
+      return;
+    }
+    const verdict = admitSameSiteRequest({
+      ...sameSiteGateInput(req),
+      cloudRunSessionVerified: true,
+      env: currentEnv,
+    });
+    if (!verdict.ok) {
+      next();
+      return;
+    }
+    const rawProto = String(req.headers?.['x-forwarded-proto'] || '').trim();
+    const firstProto = rawProto
+      ? rawProto.split(',', 1)[0].trim().toLowerCase()
+      : '';
+    const fwdMatch = /(?:^|[;,\s])proto=(?:"?)(https?)(?:"?)(?:$|[;,\s])/i.exec(
+      String(req.headers?.forwarded || ''),
+    );
+    const resolvedProto =
+      firstProto || (fwdMatch ? fwdMatch[1].toLowerCase() : '');
+    if (
+      (resolvedProto === 'https' || resolvedProto === 'http') &&
+      rawProto.toLowerCase() !== resolvedProto
+    ) {
+      req.headers['x-forwarded-proto'] = resolvedProto;
+    }
+    next();
+  });
+
   // 4. Rebranded O.L.I.V. web app manifest & network-only PWA service worker.
   const serviceWorkerMiddleware = createOlivServiceWorkerMiddleware();
   stack.use(serviceWorkerMiddleware);
@@ -646,6 +699,33 @@ export function createCloudRunServer({
         : {}),
       layerCountWarmup,
     });
+    // Guard `/api/cctv` on verified Cloud Run sessions against disallowed CDN
+    // headers / cross-origin calls while preserving keyless multi-hop GFE admission.
+    stack.use('/api/cctv', (req, res, next) => {
+      const activeEnv = env();
+      if (
+        !req[OLIV_CLOUD_AUTH_VERIFIED] ||
+        !isCloudRunHost(req.headers?.host) ||
+        !isCloudRunProxyEnabled(activeEnv)
+      ) {
+        next();
+        return;
+      }
+      const verdict = admitSameSiteRequest({
+        ...sameSiteGateInput(req),
+        cloudRunSessionVerified: true,
+        env: activeEnv,
+      });
+      if (!verdict.ok) {
+        res.writeHead(verdict.status, {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+        });
+        res.end(JSON.stringify({ error: verdict.error }));
+        return;
+      }
+      next();
+    });
     for (const plugin of providerPlugins) {
       if (
         typeof plugin?.apply === 'function' &&
@@ -655,6 +735,117 @@ export function createCloudRunServer({
       }
       plugin?.configurePreviewServer?.(serverShim);
     }
+    // Verified Cloud Run `/mcp` bridge (runs before upstream `localMcpPlugin`,
+    // which requires loopback host/socket and zero proxy headers). Unauthenticated
+    // or non-Cloud-Run requests pass directly to `localMcpPlugin` (403 on proxy headers).
+    const cloudMcpCookieStore = new AsyncLocalStorage();
+    const cloudMcpHandlers = new Map();
+    const MCP_MAX_BODY_BYTES = 1024 * 1024;
+    const MCP_BODY_TIMEOUT_MS = 30 * 1000;
+    const getCloudMcpHandler = (apiBase) => {
+      if (!cloudMcpHandlers.has(apiBase)) {
+        const baseOrigin = new URL(apiBase).origin;
+        const baseFetch = fetchImpl || ((...args) => globalThis.fetch(...args));
+        const loopbackFetch = (input, init) => {
+          const targetUrl = String(
+            input instanceof Request ? input.url : input,
+          );
+          let sameLoopback = false;
+          try {
+            sameLoopback = new URL(targetUrl, apiBase).origin === baseOrigin;
+          } catch {
+            sameLoopback = false;
+          }
+          const cookie = sameLoopback ? cloudMcpCookieStore.getStore() : '';
+          if (!cookie) return baseFetch(input, init);
+          const headers = new Headers(
+            init?.headers || (input instanceof Request ? input.headers : {}),
+          );
+          if (!headers.has('cookie')) headers.set('cookie', cookie);
+          return baseFetch(input, { ...init, headers });
+        };
+        cloudMcpHandlers.set(
+          apiBase,
+          createMcpHttpHandler(
+            createLocalMcpServer({ apiBase, fetchImpl: loopbackFetch }),
+          ),
+        );
+      }
+      return cloudMcpHandlers.get(apiBase);
+    };
+    stack.use('/mcp', async (req, res, next) => {
+      const activeEnv = env();
+      const host = String(req.headers?.host || '');
+      if (
+        !req[OLIV_CLOUD_AUTH_VERIFIED] ||
+        !isCloudRunHost(host) ||
+        !isCloudRunProxyEnabled(activeEnv)
+      ) {
+        next();
+        return;
+      }
+      const verdict = admitSameSiteRequest({
+        ...sameSiteGateInput(req),
+        cloudRunSessionVerified: true,
+        env: activeEnv,
+      });
+      if (!verdict.ok) {
+        res.writeHead(verdict.status, {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+        });
+        res.end(JSON.stringify({ error: verdict.error }));
+        return;
+      }
+      const disconnect = new AbortController();
+      const onClose = () => {
+        if (!res.writableFinished) disconnect.abort();
+      };
+      res.on('close', onClose);
+      try {
+        const body =
+          req.method === 'POST'
+            ? await readRequestBody(
+                req,
+                MCP_MAX_BODY_BYTES,
+                AbortSignal.timeout(MCP_BODY_TIMEOUT_MS),
+              )
+            : undefined;
+        const localPort =
+          req.socket?.localPort || resolveListenPort(activeEnv.PORT);
+        const apiBase = `http://127.0.0.1:${localPort}`;
+        const request = new Request(`https://${host}/mcp`, {
+          method: req.method,
+          headers: Object.entries(req.headers).flatMap(([name, value]) =>
+            value === undefined ? [] : [[name, String(value)]],
+          ),
+          body,
+          signal: disconnect.signal,
+        });
+        const response = await cloudMcpCookieStore.run(
+          String(req.headers?.cookie || ''),
+          () => getCloudMcpHandler(apiBase)(request),
+        );
+        res.writeHead(response.status, Object.fromEntries(response.headers));
+        res.end(Buffer.from(await response.arrayBuffer()));
+      } catch (error) {
+        if (disconnect.signal.aborted) return;
+        if (res.headersSent) return res.destroy();
+        const [status, message] =
+          error?.code === 'BODY_TOO_LARGE'
+            ? [413, 'Request too large']
+            : error?.name === 'TimeoutError'
+              ? [408, 'Request timed out']
+              : [400, 'Bad request'];
+        res.writeHead(status, {
+          'Content-Type': 'application/json',
+          'Cache-Control': 'no-store',
+        });
+        res.end(JSON.stringify({ error: message }));
+      } finally {
+        res.off('close', onClose);
+      }
+    });
     localMcpPlugin().configurePreviewServer?.(serverShim);
     googleTokenUnavailablePlugin().configurePreviewServer?.(serverShim);
     apiNotFoundPlugin().configurePreviewServer?.(serverShim);

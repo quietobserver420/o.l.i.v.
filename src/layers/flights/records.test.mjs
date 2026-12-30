@@ -637,6 +637,20 @@ test('a low contact near the view carries the ground under it; others carry none
     near,
   ).meta;
   assert.equal(cruise.groundM, null);
+  // Nor from a whole-globe view over it: 23,000 km up, no floor shows.
+  const globe = { ...near, viewerHeightKm: 23_000, floorWarmPoints: [] };
+  const fromGlobe = store.receive(
+    observation({ id: 'g1', ...denver, ellipsoidAltitudeM: 1900 }),
+    globe,
+  ).meta;
+  assert.equal(fromGlobe.groundM, null);
+  assert.deepEqual(globe.floorWarmPoints, []);
+  // A parked one there is warmed from any height: its cell is read once.
+  store.receive(
+    observation({ id: 'p1', ...denver, onGround: true, baroAltitudeM: null }),
+    globe,
+  );
+  assert.deepEqual(globe.floorWarmPoints, [{ lat: 39.85, lon: -104.67 }]);
   // Nor without a view to be near.
   const away = store.receive(
     observation({ id: 'a1', ...denver, ellipsoidAltitudeM: 1900 }),
@@ -672,6 +686,24 @@ test('TWR, GND and ground transmitters are fixed ground stations', () => {
     assert.equal(meta.klass, 'station', String(typeCode));
     assert.equal(meta.transmitter, true);
     assert.equal(meta.onGround, true);
+  }
+  // A TXP transmitter, as feeds send one: typed ZVEH or with no type, no
+  // height, standing still and not on the ground.
+  for (const typeCode of ['ZVEH', null]) {
+    const meta = store.receive(
+      observation({
+        id: `txp${typeCode}`,
+        typeCode,
+        callsign: 'TXP1HAWK',
+        baroAltitudeM: null,
+        speedMps: 0,
+        onGround: false,
+      }),
+      view(),
+    ).meta;
+    assert.equal(meta.klass, 'station', String(typeCode));
+    assert.equal(meta.transmitter, true, String(typeCode));
+    assert.equal(meta.onGround, true, String(typeCode));
   }
   // A feed's ground transmitter (readsb C0 adsb_icao_nt on the ground).
   const c0 = store.receive(
@@ -830,4 +862,18 @@ test('a hidden contact keeps its callsign and category through a dropout, but no
   assert.equal(after.category, null);
   // Nothing to go on: the default airliner.
   assert.equal(after.klass, 'airliner');
+});
+
+test('a snapshot that stands for several polls counts for them, but two are needed in flight', () => {
+  const judged = (likelyLanded, polls, times) => {
+    const kept = records();
+    kept.receive(observation(), view());
+    return Array.from({ length: times }, () =>
+      kept.absence('abc123', { complete: true, likelyLanded, polls }),
+    );
+  };
+  assert.deepEqual(judged(false, 1, 3), ['stale', 'stale', 'remove']);
+  assert.deepEqual(judged(false, 2, 2), ['stale', 'remove']);
+  assert.deepEqual(judged(false, 4, 2), ['stale', 'remove']);
+  assert.deepEqual(judged(true, 4, 1), ['remove']);
 });

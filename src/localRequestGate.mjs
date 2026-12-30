@@ -40,14 +40,34 @@ export const PROXY_SIGNALS = Object.freeze([
   'cf-ray',
 ]);
 
-/**
- * Whether a request carries reverse-proxy or CDN forwarding headers. `headers`
- * is keyed by lower-case header name.
- */
-export function hasProxySignals(headers = {}) {
+function hasAnyProxySignalHeader(headers = {}) {
   return PROXY_SIGNALS.some(
     (name) => String(headers[name] || '').trim() !== '',
   );
+}
+
+/**
+ * Whether a request carries reverse-proxy or CDN forwarding headers. `headers`
+ * is keyed by lower-case header name. Verified Cloud Run sessions carrying the
+ * unforgeable in-process `CLOUD_RUN_AUTH_SYMBOL` stamped by `cloudAuthGate.mjs`
+ * are admitted for trusted GFE `X-Forwarded-*` headers only (still refusing
+ * unauthenticated proxy headers and disallowed CDN headers like Cloudflare).
+ */
+export function hasProxySignals(headers = {}, env) {
+  if (
+    headers?.[CLOUD_RUN_AUTH_SYMBOL] === true &&
+    isTrustedCloudRunProxyRequest({
+      hostHeader: headers?.host,
+      proxyHeaders: headers,
+      cloudRunSessionVerified: true,
+      env:
+        env ??
+        (typeof globalThis.process === 'object' ? globalThis.process.env : {}),
+    })
+  ) {
+    return false;
+  }
+  return hasAnyProxySignalHeader(headers);
 }
 
 /** A listed proxy may add one X-Forwarded-For and one HTTP(S) scheme. */
@@ -60,7 +80,7 @@ function isSingleHopForwarding(headers) {
   const rest = { ...headers };
   delete rest['x-forwarded-for'];
   delete rest['x-forwarded-proto'];
-  return !hasProxySignals(rest);
+  return !hasAnyProxySignalHeader(rest);
 }
 
 /**
@@ -248,6 +268,18 @@ export function isCloudRunHost(hostHeader) {
   );
 }
 
+function firstForwardedProto(proxyHeaders = {}) {
+  const raw = String(proxyHeaders['x-forwarded-proto'] || '').trim();
+  if (raw) {
+    return raw.split(',', 1)[0].trim().toLowerCase();
+  }
+  const forwarded = String(proxyHeaders.forwarded || '');
+  const match = /(?:^|[;,\s])proto=(?:"?)(https?)(?:"?)(?:$|[;,\s])/i.exec(
+    forwarded,
+  );
+  return match ? match[1].toLowerCase() : '';
+}
+
 function isTrustedCloudRunProxyRequest({
   hostHeader,
   proxyHeaders = {},
@@ -272,9 +304,7 @@ function isTrustedCloudRunProxyRequest({
       return false;
     }
   }
-  const forwardedProto = String(proxyHeaders['x-forwarded-proto'] || '')
-    .trim()
-    .toLowerCase();
+  const forwardedProto = firstForwardedProto(proxyHeaders);
   if (
     forwardedProto !== '' &&
     forwardedProto !== 'http' &&
@@ -349,7 +379,7 @@ export function admitSameSiteRequest({
     codespacesProxy ||
     cloudRunProxy ||
     (isTrustedProxy && isSingleHopForwarding(proxyHeaders));
-  if (hasProxySignals(proxyHeaders) && !proxyAllowed) {
+  if (hasAnyProxySignalHeader(proxyHeaders) && !proxyAllowed) {
     return {
       ok: false,
       status: 403,
@@ -380,11 +410,7 @@ export function admitSameSiteRequest({
       };
     }
     const forwardedProto =
-      codespacesProxy || cloudRunProxy
-        ? String(proxyHeaders['x-forwarded-proto'] || '')
-            .trim()
-            .toLowerCase()
-        : '';
+      codespacesProxy || cloudRunProxy ? firstForwardedProto(proxyHeaders) : '';
     const effectiveProtocol = forwardedProto === 'https' ? 'https:' : protocol;
     const authority = requestAuthority(hostHeader, effectiveProtocol);
     let parsedOrigin;

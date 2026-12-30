@@ -48,6 +48,7 @@ import {
   synthesizeSatcatCsvFromOmm,
   tleTextToOmmJson,
 } from './celestrakBridge.mjs';
+import { shouldSkipMissingDistInCi } from './ciDistGuard.mjs';
 import {
   createCloudRunServer,
   createMiddlewareStack,
@@ -575,6 +576,10 @@ test(
   'Stage 1.5 Master Audit #3: Real headless Chrome E2E audit against compiled dist/ server at 390x844 mobile & 1440x900 desktop',
   { timeout: 120_000 },
   async (t) => {
+    if (shouldSkipMissingDistInCi(DIST_DIR)) {
+      t.skip('Skipping compiled dist/index.html E2E in GitHub Actions unit-only shard');
+      return;
+    }
     assert.ok(
       existsSync(path.join(DIST_DIR, 'index.html')),
       'Compiled dist/index.html must exist (run npm run build first)',

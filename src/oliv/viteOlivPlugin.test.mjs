@@ -123,12 +123,12 @@ test('rebrandHtml transforms real index.html with Phoenix v3.3 manifest, favicon
 
 test('rebrandSource transforms Vue views, HUD Phoenix crest, subtitle, and JS strings while preserving CSS classes', () => {
   const sceneChrome = rebrandSource(
-    readRepo('src/ui/views/SceneChromeView.vue'),
-    '/repo/src/ui/views/SceneChromeView.vue',
+    readRepo('src/ui/views/SceneChromeBase.vue'),
+    '/repo/src/ui/views/SceneChromeBase.vue',
   );
   assert.match(
     sceneChrome,
-    /<span id="title-wordmark" translate="no">O\.L\.I\.V\. <span class="title-accent">OMNI<\/span><\/span>/,
+    /<span id="title-wordmark" translate="no"\s*>O\.L\.I\.V\. <span class="title-accent">OMNI<\/span><\/span\s*>/,
   );
   assert.ok(
     sceneChrome.includes('data-oliv-hud-crest="true"'),

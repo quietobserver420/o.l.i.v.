@@ -1785,8 +1785,25 @@ export function installCrestQuickMenu(
         // i18n-ignore: O.L.I.V. quick menu button label
         'O.L.I.V. quick navigation and vault menu',
       );
-      // i18n-ignore: O.L.I.V. quick menu caret
-      trigger.textContent = '▾';
+      const svgNs = 'http://www.w3.org/2000/svg';
+      if (typeof doc.createElementNS === 'function') {
+        const svg = doc.createElementNS(svgNs, 'svg');
+        svg.setAttribute('viewBox', '0 0 10 6');
+        svg.setAttribute('width', '9');
+        svg.setAttribute('height', '6');
+        svg.setAttribute('aria-hidden', 'true');
+        const path = doc.createElementNS(svgNs, 'path');
+        path.setAttribute('d', 'M1 1.25L5 4.75L9 1.25');
+        path.setAttribute('fill', 'none');
+        path.setAttribute('stroke', 'currentColor');
+        path.setAttribute('stroke-width', '1.6');
+        path.setAttribute('stroke-linecap', 'round');
+        path.setAttribute('stroke-linejoin', 'round');
+        svg.appendChild(path);
+        trigger.appendChild(svg);
+      } else {
+        trigger.textContent = 'v';
+      }
       trigger.addEventListener('click', (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
