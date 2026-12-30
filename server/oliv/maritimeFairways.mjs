@@ -31,11 +31,16 @@ export const MARITIME_FAIRWAYS_PATH = path.join(
 
 const EARTH_RADIUS_M = 6_378_137.0;
 const METERS_PER_DEG_LAT = 111_319.49079327358;
-export const LAND_CROSSING_MIN_GAP_SEC = 0; // Stage 3.0.7: run on every segment > 300 m regardless of dt
-export const LAND_CROSSING_MIN_DIST_M = 300; // 300 m every-segment coastal land guard
+export const LAND_CROSSING_MIN_GAP_SEC = 0; // Stage 3.0.7: run on every sparse gap regardless of dt
+export const LAND_CROSSING_MIN_DIST_M = 300; // Legacy lower bound for explicit checks
+export const OBSERVED_HARBOUR_CONTINUITY_MAX_DIST_M = 6_000; // Stage 3.1 Gate 1B: never drop/split/land-clip consecutive observed AIS fixes <= 6 km
 export const MARITIME_DASHED_BLACKOUT_MIN_SEC = 25 * 60; // 25 min -> dashed ESTIMATED_CHANNEL
 export const MARITIME_DASHED_BLACKOUT_MIN_DIST_M = 10_000; // 10 km -> dashed ESTIMATED_CHANNEL
 export const MARITIME_CURVE_MIN_TURN_DEG = 4;
+export const MARITIME_CORNER_SMOOTH_MIN_TURN_DEG = 15;
+export const MARITIME_CORNER_SMOOTH_MAX_TURN_DEG = 115;
+export const MARITIME_CORNER_SMOOTH_MIN_LEG_M = 250;
+export const MARITIME_GEODESIC_MAX_CHORD_M = 2_000; // Stage 3.1 Gate 1B: subdivide all wake chords at <= 2 km geodesic steps
 export const MARITIME_CURVE_MIN_SUBVERTICES = 6;
 export const MARITIME_CURVE_MAX_SUBVERTICES = 8;
 export const MARITIME_JITTER_MIN_POINTS = 5;
@@ -658,17 +663,115 @@ export function denoiseVesselTrackJitter(
 }
 
 /**
- * Stage 3.0.7 — Water-Verified Centripetal Catmull-Rom Maritime Turn Smoothing:
- * Smooths maritime wake turns (`>= 4°`, `6–8` sub-vertices in local East-North
- * meters) and verifies EVERY curved sub-segment against the coastal land-mask,
- * falling back cleanly to the straight water-fairway chord if ANY curve point
- * or sub-segment touches land.
+ * Stage 3.1 Gate 1B — Geodesic Ocean Wake Chord Subdivision (`MSC KATYA R.`):
+ * Subdivides every maritime wake chord longer than `maxStepM` (`2,000 m`) using
+ * unit-sphere SLERP so zoomed-out ocean wakes stay locked to Earth's curved
+ * waterline height `h_vessel_scene` without sagging below the depth buffer.
+ */
+export function densifyGeodesicWakeChords(
+  points = [],
+  { maxStepM = MARITIME_GEODESIC_MAX_CHORD_M, maxTotalPoints = 1_536 } = {},
+) {
+  if (!Array.isArray(points) || points.length < 2) {
+    return Array.isArray(points) ? [...points] : [];
+  }
+  const stepLimitM = Math.max(
+    250,
+    Number(maxStepM) || MARITIME_GEODESIC_MAX_CHORD_M,
+  );
+  const toRad = Math.PI / 180;
+  const toDeg = 180 / Math.PI;
+  const out = [points[0]];
+  for (let i = 1; i < points.length; i += 1) {
+    const a = points[i - 1];
+    const b = points[i];
+    if (
+      !a ||
+      !b ||
+      !Number.isFinite(a.lat) ||
+      !Number.isFinite(a.lon) ||
+      !Number.isFinite(b.lat) ||
+      !Number.isFinite(b.lon)
+    ) {
+      continue;
+    }
+    const distM = haversineMeters(a.lat, a.lon, b.lat, b.lon);
+    if (distM > stepLimitM && out.length < maxTotalPoints) {
+      const remainingBudget = Math.max(
+        1,
+        maxTotalPoints - out.length - (points.length - i),
+      );
+      const segmentsNeeded = Math.min(
+        Math.ceil(distM / stepLimitM),
+        Math.max(1, remainingBudget + 1),
+      );
+      if (segmentsNeeded >= 2) {
+        const lat1 = a.lat * toRad;
+        const lon1 = a.lon * toRad;
+        const lat2 = b.lat * toRad;
+        const lon2 = b.lon * toRad;
+        const x1 = Math.cos(lat1) * Math.cos(lon1);
+        const y1 = Math.cos(lat1) * Math.sin(lon1);
+        const z1 = Math.sin(lat1);
+        const x2 = Math.cos(lat2) * Math.cos(lon2);
+        const y2 = Math.cos(lat2) * Math.sin(lon2);
+        const z2 = Math.sin(lat2);
+        const dot = Math.max(-1, Math.min(1, x1 * x2 + y1 * y2 + z1 * z2));
+        const omega = Math.acos(dot);
+        const sinOmega = Math.sin(omega);
+        const t1 = Number.isFinite(a.t) ? a.t : 0;
+        const t2 = Number.isFinite(b.t) ? b.t : t1;
+        for (let k = 1; k < segmentsNeeded; k += 1) {
+          const u = k / segmentsNeeded;
+          let latDeg;
+          let lonDeg;
+          if (sinOmega < 1e-6) {
+            latDeg = a.lat + (b.lat - a.lat) * u;
+            lonDeg = wrapLon180(a.lon + shortestDeltaLon(a.lon, b.lon) * u);
+          } else {
+            const w1 = Math.sin((1 - u) * omega) / sinOmega;
+            const w2 = Math.sin(u * omega) / sinOmega;
+            const x = w1 * x1 + w2 * x2;
+            const y = w1 * y1 + w2 * y2;
+            const z = w1 * z1 + w2 * z2;
+            latDeg = Math.atan2(z, Math.hypot(x, y)) * toDeg;
+            lonDeg = wrapLon180(Math.atan2(y, x) * toDeg);
+          }
+          out.push({
+            t: Math.round((t1 + (t2 - t1) * u) * 10) / 10,
+            lat: Math.round(latDeg * 1e6) / 1e6,
+            lon: Math.round(lonDeg * 1e6) / 1e6,
+            altMeters: 0,
+            source: 'maritime_geodesic_subdiv',
+          });
+        }
+      }
+    }
+    out.push(b);
+  }
+  return out;
+}
+
+/**
+ * Stage 3.0.7 / 3.1 — Water-Verified Centripetal Catmull-Rom Maritime Turn Smoothing:
+ *  - Smooths maritime wake turns (`>= 4°`, and explicitly `15°..115°` turns on
+ *    `> 250 m` legs for angular harbour S-turns like `GRAND WINNER 2`) using
+ *    centripetal Catmull-Rom (`6–8` sub-vertices in local East-North meters).
+ *  - Respects the Stage 3.1 Observed-AIS Harbour Continuity Law: for consecutive
+ *    observed AIS legs `<= 6 km`, preserves smooth corner curves without
+ *    coarse-polygon clipping; for `> 6 km` sparse/fairway chords, verifies EVERY
+ *    curved sub-segment against the coastal land-mask, falling back cleanly to
+ *    the straight water-fairway chord if ANY curve point touches land.
  */
 export function smoothWaterSafeMaritimeSegment(
   points = [],
   {
     dataset = loadMaritimeFairwaysData(),
     minTurnDeg = MARITIME_CURVE_MIN_TURN_DEG,
+    cornerSmoothMinTurnDeg = MARITIME_CORNER_SMOOTH_MIN_TURN_DEG,
+    cornerSmoothMaxTurnDeg = MARITIME_CORNER_SMOOTH_MAX_TURN_DEG,
+    cornerSmoothMinLegM = MARITIME_CORNER_SMOOTH_MIN_LEG_M,
+    observedContinuityMaxDistM = OBSERVED_HARBOUR_CONTINUITY_MAX_DIST_M,
     minSubvertices = MARITIME_CURVE_MIN_SUBVERTICES,
     maxSubvertices = MARITIME_CURVE_MAX_SUBVERTICES,
   } = {},
@@ -715,11 +818,18 @@ export function smoothWaterSafeMaritimeSegment(
   for (let i = 0; i < n - 1; i += 1) {
     const p1 = points[i];
     const p2 = points[i + 1];
-    const segTurn = Math.max(
-      i > 0 ? cornerDefl[i] : 0,
-      i + 1 < n - 1 ? cornerDefl[i + 1] : 0,
-    );
-    if (segTurn >= minTurnDeg && segDists[i] >= 25) {
+    const turnA = i > 0 ? cornerDefl[i] : 0;
+    const turnB = i + 1 < n - 1 ? cornerDefl[i + 1] : 0;
+    const segTurn = Math.max(turnA, turnB);
+    const isHarbourCornerSTurn =
+      segDists[i] > cornerSmoothMinLegM &&
+      segTurn >= cornerSmoothMinTurnDeg &&
+      segTurn <= cornerSmoothMaxTurnDeg;
+    const shouldSmooth =
+      (isHarbourCornerSTurn ||
+        (segTurn >= minTurnDeg && segTurn <= cornerSmoothMaxTurnDeg)) &&
+      segDists[i] >= 25;
+    if (shouldSmooth) {
       const subCount = Math.max(
         minSubvertices,
         Math.min(maxSubvertices, Math.ceil(segTurn / 8) + 4),
@@ -768,19 +878,27 @@ export function smoothWaterSafeMaritimeSegment(
         });
       }
 
-      // Verify every curved sub-segment stays strictly in open water
+      // Enforce coastal land-mask check on non-harbour segments; for observed
+      // narrow-harbour legs <= 6 km where straight chord itself was preserved by
+      // Observed-AIS Harbour Continuity, allow corner smoothing unless it crosses
+      // land when the straight chord did NOT cross land.
+      const chordCrossesLand = Boolean(findLandCrossing(p1, p2, dataset));
+      const enforceLandCheck =
+        segDists[i] > observedContinuityMaxDistM || !chordCrossesLand;
       let touchesLand = false;
-      let prevC = p1;
-      for (let k = 0; k < candidates.length; k += 1) {
-        const curC = candidates[k];
-        if (findLandCrossing(prevC, curC, dataset)) {
-          touchesLand = true;
-          break;
+      if (enforceLandCheck) {
+        let prevC = p1;
+        for (let k = 0; k < candidates.length; k += 1) {
+          const curC = candidates[k];
+          if (findLandCrossing(prevC, curC, dataset)) {
+            touchesLand = true;
+            break;
+          }
+          prevC = curC;
         }
-        prevC = curC;
-      }
-      if (!touchesLand && findLandCrossing(prevC, p2, dataset)) {
-        touchesLand = true;
+        if (!touchesLand && findLandCrossing(prevC, p2, dataset)) {
+          touchesLand = true;
+        }
       }
 
       if (!touchesLand) {
@@ -804,29 +922,39 @@ export function smoothWaterSafeMaritimeSegment(
 
 /**
  * Transform chronological AIS vessel points into water-respecting curved wakes:
- *  - Stage 3.0.7 Every-Segment Land Guard: checks EVERY vessel wake segment
- *    `> 300 m` regardless of `dt` (removing the old `dt > 15 min` bypass).
- *  - Normal AIS intervals (`dt <= 25 min` and `gapDist <= 10 km`) guided around
- *    a headland render as **continuous solid cyan** (`OBSERVED`), smoothed with
- *    water-verified Centripetal Catmull-Rom curves (`6–8` sub-vertices for
- *    turns `>= 4°`, falling back to straight water chords if any curve touches
- *    the land-mask).
- *  - Genuine long AIS blackouts (`dt > 25 min` or `gapDist > 10 km`) crossing
- *    land emit **dashed `ESTIMATED_CHANNEL`** fairway segments (or cleanly split
- *    when `dt > 12h` or no water detour exists within `3.2x` chord).
+ *  - Stage 3.1 Gate 1B Observed-AIS Harbour Continuity Law: NEVER drop, split,
+ *    or land-clip consecutive observed AIS transponder fixes spaced `<= 6 km`
+ *    apart inside narrow bays, river mouths, or channels (`GRAND WINNER 2`,
+ *    `THERESA MICRONESIA`, `ICS TENACIOUS`, `EAGLE HANOVER`, `GASCHEM ODYSSEY`).
+ *  - Strictly on `> 6 km` sparse reception gaps, invoke the coastal land-mask &
+ *    water-safe fairway router (including Curtis Island / Gladstone fairways)
+ *    and keep wakes continuously connected (solid `OBSERVED` for normal intervals,
+ *    dashed `ESTIMATED_CHANNEL` for genuine long blackouts `> 25 min` or `> 10 km`,
+ *    splitting ONLY when `dt > 12h` or no water detour exists within `3.2x` chord).
+ *  - Applies AIS GPS stair-step denoiser + Centripetal Catmull-Rom smoothing on
+ *    `15°..115°` turns (`> 250 m` legs) + `<= 2 km` geodesic chord subdivision
+ *    so zoomed-out ocean wakes never sag below Earth's curved depth buffer.
  */
 export function buildMaritimeWakeSegments(
   points = [],
   {
     dataset = loadMaritimeFairwaysData(),
-    minDistM = LAND_CROSSING_MIN_DIST_M,
+    minDistM = OBSERVED_HARBOUR_CONTINUITY_MAX_DIST_M,
+    observedContinuityMaxDistM = null,
     dashedBlackoutMinSec = MARITIME_DASHED_BLACKOUT_MIN_SEC,
     dashedBlackoutMinDistM = MARITIME_DASHED_BLACKOUT_MIN_DIST_M,
     maxGapSplitSec = MARITIME_SPLIT_MAX_GAP_SEC,
     maxDetourRatio = MARITIME_MAX_DETOUR_RATIO,
     smoothCurves = true,
+    densifyChords = true,
+    maxGeodesicChordM = MARITIME_GEODESIC_MAX_CHORD_M,
   } = {},
 ) {
+  const effectiveLandCheckMinDistM =
+    Number.isFinite(Number(observedContinuityMaxDistM)) &&
+    Number(observedContinuityMaxDistM) >= 0
+      ? Number(observedContinuityMaxDistM)
+      : Math.max(0, Number(minDistM) || 0);
   const sorted = Array.isArray(points)
     ? [...points]
         .filter((p) => p && Number.isFinite(p.lat) && Number.isFinite(p.lon))
@@ -839,10 +967,12 @@ export function buildMaritimeWakeSegments(
         sorted.length === 1 ? [{ kind: 'OBSERVED', points: sorted }] : [],
       points: sorted,
       landCrossingsSuppressed: 0,
+      harbourObservedContinuityCount: 0,
       fairwayGuidedCount: 0,
       estimatedChannelCount: 0,
       smoothedTurnCount: 0,
       landSafeFallbackCount: 0,
+      geodesicSubdividedCount: 0,
       splitCount: 0,
       crossedPolygons: [],
     };
@@ -851,6 +981,7 @@ export function buildMaritimeWakeSegments(
   const rawSegments = [];
   let currentObserved = [sorted[0]];
   let landCrossingsSuppressed = 0;
+  let harbourObservedContinuityCount = 0;
   let fairwayGuidedCount = 0;
   let estimatedChannelCount = 0;
   let splitCount = 0;
@@ -876,12 +1007,18 @@ export function buildMaritimeWakeSegments(
       continue;
     }
 
-    // Stage 3.0.7: Run coastal land-intersection guard on EVERY segment > 300 m regardless of dt
-    const shouldCheckLand = distM > minDistM;
-    const crossed = shouldCheckLand
-      ? findLandCrossing(prev, next, dataset)
-      : null;
+    // Stage 3.1 Gate 1B Observed-AIS Harbour Continuity Law:
+    // NEVER drop, split, or land-clip consecutive observed AIS transponder fixes
+    // spaced <= 6 km apart inside narrow bays, river mouths, or channels.
+    if (distM <= effectiveLandCheckMinDistM) {
+      harbourObservedContinuityCount += 1;
+      currentObserved.push(next);
+      continue;
+    }
 
+    // Strictly on > 6 km sparse reception gaps, test coastal land-mask & route
+    // through water-safe fairways as ONE continuous connected wake.
+    const crossed = findLandCrossing(prev, next, dataset);
     if (!crossed) {
       currentObserved.push(next);
       continue;
@@ -901,8 +1038,8 @@ export function buildMaritimeWakeSegments(
       dtSec > dashedBlackoutMinSec || distM > dashedBlackoutMinDistM;
 
     if (routed && routed.waypoints.length > 0 && !isLongBlackout) {
-      // Normal AIS interval (dt <= 25 min AND dist <= 10 km): guide continuously
-      // around headland inside solid cyan OBSERVED segment (water-verified curved wake)
+      // Normal sparse interval (6 km < dist <= 10 km, dt <= 25 min): guide
+      // continuously around headland inside ONE connected solid OBSERVED wake
       const totalSteps = routed.waypoints.length + 1;
       for (let w = 0; w < routed.waypoints.length; w += 1) {
         const wp = routed.waypoints[w];
@@ -926,7 +1063,7 @@ export function buildMaritimeWakeSegments(
     flushObserved();
 
     if (routed && routed.waypoints.length > 0) {
-      // Genuine long AIS blackout (dt > 25 min OR dist > 10 km) -> dashed ESTIMATED_CHANNEL
+      // Genuine long AIS blackout (dt > 25 min OR dist > 10 km) -> connected dashed ESTIMATED_CHANNEL
       const estPoints = [prev];
       const totalSteps = routed.waypoints.length + 1;
       for (let w = 0; w < routed.waypoints.length; w += 1) {
@@ -962,13 +1099,14 @@ export function buildMaritimeWakeSegments(
   flushObserved();
 
   // Stage 3.0.9 AIS GPS stair-step denoiser (`>= 5` points, turn < 18°, XTE < 180 m,
-  // water-verified) ahead of water-verified Centripetal Catmull-Rom curve smoothing.
+  // water-verified) -> Stage 3.1 Catmull-Rom corner smoothing -> <= 2 km geodesic chords.
   let denoisedJitterCount = 0;
   let denoiseLandSafeSkippedCount = 0;
   let smoothedTurnCount = 0;
   let landSafeFallbackCount = 0;
+  let geodesicSubdividedCount = 0;
   const segments = rawSegments.map((seg) => {
-    if (!Array.isArray(seg.points) || seg.points.length < 3) {
+    if (!Array.isArray(seg.points) || seg.points.length < 2) {
       return seg;
     }
     let workPoints = seg.points;
@@ -981,16 +1119,25 @@ export function buildMaritimeWakeSegments(
       denoisedJitterCount += dn.denoisedCount;
       denoiseLandSafeSkippedCount += dn.landSafeSkippedCount;
     }
-    if (!smoothCurves) {
-      return workPoints === seg.points ? seg : { ...seg, points: workPoints };
+    if (smoothCurves && workPoints.length >= 3) {
+      const sm = smoothWaterSafeMaritimeSegment(workPoints, {
+        dataset,
+        observedContinuityMaxDistM: effectiveLandCheckMinDistM,
+      });
+      smoothedTurnCount += sm.smoothedTurnCount;
+      landSafeFallbackCount += sm.landSafeFallbackCount;
+      workPoints = sm.points;
     }
-    const sm = smoothWaterSafeMaritimeSegment(workPoints, { dataset });
-    smoothedTurnCount += sm.smoothedTurnCount;
-    landSafeFallbackCount += sm.landSafeFallbackCount;
-    return {
-      ...seg,
-      points: sm.points,
-    };
+    if (densifyChords && workPoints.length >= 2) {
+      const beforeLen = workPoints.length;
+      workPoints = densifyGeodesicWakeChords(workPoints, {
+        maxStepM: maxGeodesicChordM,
+      });
+      if (workPoints.length > beforeLen) {
+        geodesicSubdividedCount += workPoints.length - beforeLen;
+      }
+    }
+    return workPoints === seg.points ? seg : { ...seg, points: workPoints };
   });
 
   // Flatten segments while keeping unique vertex sequence for backward-compatible callers
@@ -1014,12 +1161,14 @@ export function buildMaritimeWakeSegments(
     segments,
     points: flattened.length >= 2 ? flattened : sorted,
     landCrossingsSuppressed,
+    harbourObservedContinuityCount,
     fairwayGuidedCount,
     estimatedChannelCount,
     denoisedJitterCount,
     denoiseLandSafeSkippedCount,
     smoothedTurnCount,
     landSafeFallbackCount,
+    geodesicSubdividedCount,
     splitCount,
     crossedPolygons,
   };

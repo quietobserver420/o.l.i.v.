@@ -793,7 +793,10 @@ test('Stage 3.0.6 Gate 5: W TRADER 180° U-turn bow trim, YANGZE 51 short-wake s
     { t: 2900, lat: -32.94, lon: 151.843, speed: 12.0 },
     { t: 3200, lat: -32.965, lon: 151.857, speed: 12.0 }, // current hull P_hull
   ];
-  const trimmedWTrader = trimMaritimeRacetrackWake(wTraderRaw, { headingDeg: 155 });
+  const trimmedWTrader = trimMaritimeRacetrackWake(wTraderRaw, {
+    headingDeg: 155,
+    fullRacetrackScan: true,
+  });
   assert.equal(trimmedWTrader.hasReversal, true, 'W TRADER 180° waiting loop must trigger reversal detection');
   assert.ok(trimmedWTrader.clippedBowVertexCount >= 2, 'Pre-turn vertices ahead of southbound bow must be clipped');
   const brightSeg = trimmedWTrader.segments.find((s) => s.kind === 'OBSERVED');
@@ -1318,7 +1321,7 @@ test('Stage 3.0.6 Gate 6: Zero upstream diffs, 4 Chronos seeds < 600 KB, STAGE 3
   });
 
   assert.equal(mobileAudit.studioClosedOnBoot, true);
-  assert.match(mobileAudit.studioBadgeText, /^STAGE 3\.0\.(?:[6-9]|\d{2,}) · 8 ENGINES$/);
+  assert.match(mobileAudit.studioBadgeText, /^STAGE 3\.(?:0\.(?:[6-9]|\d{2,})|[1-9]\d*(?:\.\d+)?) · 8 ENGINES$/);
   assert.equal(mobileAudit.osDiagFound, true, 'Diagnostics modal must render OpenSky OAuth2 Tracks (/tracks/all) row');
   assert.equal(mobileAudit.osDiagLabel, 'OpenSky OAuth2 Tracks (/tracks/all)');
   assert.equal(mobileAudit.overflowX, false);
@@ -1348,6 +1351,6 @@ test('Stage 3.0.6 Gate 6: Zero upstream diffs, 4 Chronos seeds < 600 KB, STAGE 3
       overflowX: document.documentElement.scrollWidth > window.innerWidth,
     };
   });
-  assert.match(desktopAudit.badge, /^STAGE 3\.0\.(?:[6-9]|\d{2,}) · 8 ENGINES$/);
+  assert.match(desktopAudit.badge, /^STAGE 3\.(?:0\.(?:[6-9]|\d{2,})|[1-9]\d*(?:\.\d+)?) · 8 ENGINES$/);
   assert.equal(desktopAudit.overflowX, false);
 });

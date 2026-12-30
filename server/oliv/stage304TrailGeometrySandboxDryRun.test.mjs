@@ -239,7 +239,7 @@ test('Stage 3.0.4 Gate 1: Zero tracked upstream diffs, 4 Chronos seeds < 600 KB,
   );
   assert.match(
     studioSrc,
-    /'STAGE 3\.0\.(?:[4-9]|\d{2,}) · 8 ENGINES'/,
+    /'STAGE 3\.(?:0\.(?:[4-9]|\d{2,})|[1-9]\d*(?:\.\d+)?) · 8 ENGINES'/,
     'chronosStudio.js header badge must read STAGE 3.0.4+ · 8 ENGINES',
   );
   const planDoc = readFileSync(
@@ -1317,7 +1317,7 @@ test('Stage 3.0.4 Gate 5: Mornington/Point Nepean fairway router, AMSA ATON (>25
   assert.equal(mobileAudit.studioClosedOnBoot, true, 'Studio must boot closed on 390x844');
   assert.match(
     mobileAudit.studioBadgeText,
-    /^STAGE 3\.0\.(?:[4-9]|\d{2,}) · 8 ENGINES$/,
+    /^STAGE 3\.(?:0\.(?:[4-9]|\d{2,})|[1-9]\d*(?:\.\d+)?) · 8 ENGINES$/,
     'Studio header badge must read STAGE 3.0.4+ · 8 ENGINES',
   );
   assert.ok(mobileAudit.traceRelayRows.length >= 2);
@@ -1389,5 +1389,5 @@ test('Stage 3.0.4 Gate 5: Mornington/Point Nepean fairway router, AMSA ATON (>25
     return { closedOnBoot, badge };
   });
   assert.equal(desktopAudit.closedOnBoot, true, 'Studio must boot closed on 1440x900 desktop');
-  assert.match(desktopAudit.badge, /^STAGE 3\.0\.(?:[4-9]|\d{2,}) · 8 ENGINES$/);
+  assert.match(desktopAudit.badge, /^STAGE 3\.(?:0\.(?:[4-9]|\d{2,})|[1-9]\d*(?:\.\d+)?) · 8 ENGINES$/);
 });

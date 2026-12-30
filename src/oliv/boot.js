@@ -31,13 +31,18 @@ import {
   installHibernateGuard,
   showOlivHudToast,
 } from './hibernateGuard.mjs';
+import { installKinematicsBridge } from './kinematicsBridge.mjs';
 import { installOlivMobileUx, registerOlivServiceWorker } from './mobileUx.js';
+import { installMultiHitSelector } from './multiHitSelector.mjs';
 import {
   geodeticToCartesian3,
   haversineDistanceKm,
   installMyLocationBeacon,
 } from './myLocation.mjs';
+import { installOmniProbe } from './omniProbe.mjs';
 import { installOverlayStabilizer } from './overlayStabilizer.mjs';
+import { installPlacePinAnywhere } from './placePinAnywhere.mjs';
+import { installSseDeltaClient } from './sseDeltaClient.mjs';
 import { installSovereignVault } from './storageVault.mjs';
 
 export {
@@ -46,10 +51,15 @@ export {
   installCraftTrails,
   installDiagnosticsModal,
   installHibernateGuard,
+  installKinematicsBridge,
+  installMultiHitSelector,
   installMyLocationBeacon,
   installOlivBrandMotion,
+  installOmniProbe,
   installOverlayStabilizer,
+  installPlacePinAnywhere,
   installSovereignVault,
+  installSseDeltaClient,
   isFeedRefreshUrl,
   OLIV_BRAND_COLORS,
   OLIV_HUD_STATES,
@@ -1588,6 +1598,36 @@ export function installCrestQuickMenu(
       'oliv-menu-manage-pins-label',
     );
 
+    const placePinBadge = doc.createElement('span');
+    placePinBadge.className = 'oliv-menu-badge';
+    placePinBadge.setAttribute('data-active', 'true');
+    placePinBadge.textContent = '3-WAY'; // i18n-ignore: O.L.I.V. Place Pin badge
+    // i18n-ignore: O.L.I.V. Place Pin on Map menu launcher
+    addItem(
+      'oliv-menu-place-pin',
+      '+ Place Pin on Map',
+      () => {
+        close();
+        targetWindow.olivPlacePin?.enterReticleMode?.();
+      },
+      placePinBadge,
+    );
+
+    const probeBadge = doc.createElement('span');
+    probeBadge.className = 'oliv-menu-badge';
+    probeBadge.setAttribute('data-active', 'true');
+    probeBadge.textContent = 'H3'; // i18n-ignore: O.L.I.V. Omni-Probe badge
+    // i18n-ignore: O.L.I.V. Universal Omni-Probe menu launcher
+    addItem(
+      'oliv-menu-omni-probe',
+      'Omni-Probe · Column Slice',
+      async () => {
+        close();
+        await targetWindow.olivOmniProbe?.inspectCameraCenter?.();
+      },
+      probeBadge,
+    );
+
     const pinsVisBadge = doc.createElement('span');
     pinsVisBadge.id = 'oliv-menu-pins-vis-badge';
     pinsVisBadge.className = 'oliv-menu-badge';
@@ -1899,6 +1939,11 @@ export function bootOliv(targetWindow = globalThis) {
     hibernateGuard,
   });
   const craftTrails = installCraftTrails(targetWindow);
+  const kinematicsBridge = installKinematicsBridge(targetWindow);
+  const placePinAnywhere = installPlacePinAnywhere(targetWindow, { vault });
+  const multiHitSelector = installMultiHitSelector(targetWindow);
+  const omniProbe = installOmniProbe(targetWindow);
+  const sseDeltaClient = installSseDeltaClient(targetWindow);
   const diagnosticsModal = installDiagnosticsModal(targetWindow);
   const chronosStudio = installChronosStudio(targetWindow, { vault });
   const crestQuickMenu = installCrestQuickMenu(targetWindow, {
@@ -1953,6 +1998,11 @@ export function bootOliv(targetWindow = globalThis) {
     overlayStabilizer,
     myLocation,
     craftTrails,
+    kinematicsBridge,
+    placePinAnywhere,
+    multiHitSelector,
+    omniProbe,
+    sseDeltaClient,
     diagnosticsModal,
     chronosStudio,
     crestQuickMenu,
@@ -1961,6 +2011,11 @@ export function bootOliv(targetWindow = globalThis) {
       crestQuickMenu?.disconnect();
       chronosStudio?.disconnect();
       diagnosticsModal?.disconnect();
+      sseDeltaClient?.disconnect();
+      omniProbe?.disconnect();
+      multiHitSelector?.disconnect();
+      placePinAnywhere?.disconnect();
+      kinematicsBridge?.disconnect();
       craftTrails?.disconnect();
       myLocation?.disconnect();
       overlayStabilizer?.disconnect();

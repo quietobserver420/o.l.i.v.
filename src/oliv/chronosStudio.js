@@ -1248,7 +1248,7 @@ export function installChronosStudio(
     const statusBadge = el(doc, 'span', {
       id: 'oliv-chronos-status-badge',
       className: 'ocs-badge ocs-badge-cyan',
-      textContent: 'STAGE 3.0.10 · 8 ENGINES',
+      textContent: 'STAGE 3.1 · 8 ENGINES',
     });
 
     const header = el(doc, 'header', { className: 'ocs-header' }, [
@@ -3784,8 +3784,32 @@ export function installChronosStudio(
   };
   targetWindow.addEventListener?.('keydown', onKeyDown);
 
+  let lastPinnedCoordinates = null;
+  const openWithCoordinates = async ({ lat, lon, label = '' } = {}) => {
+    if (Number.isFinite(lat) && Number.isFinite(lon)) {
+      lastPinnedCoordinates = {
+        lat: Math.round(lat * 1e6) / 1e6,
+        lon: Math.round(lon * 1e6) / 1e6,
+        label: String(label || '').trim(),
+        receivedAt: new Date().toISOString(),
+      };
+    }
+    await open('radar');
+    if (lastPinnedCoordinates) {
+      showOlivHudToast(
+        doc,
+        `CHRONOS TARGET: ${lastPinnedCoordinates.label || `${lastPinnedCoordinates.lat.toFixed(4)}, ${lastPinnedCoordinates.lon.toFixed(4)}`}`,
+        { durationMs: 2600, tone: 'gold' },
+      );
+    }
+    return lastPinnedCoordinates;
+  };
+
   const controller = {
     open,
+    openWithCoordinates,
+    getLastPinnedCoordinates: () =>
+      lastPinnedCoordinates ? { ...lastPinnedCoordinates } : null,
     close,
     toggle,
     switchTab,

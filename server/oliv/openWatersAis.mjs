@@ -95,12 +95,15 @@ function cleanText(value, maxLen = 96) {
 }
 
 /**
- * Stage 3.0.8 — AIS 6-Bit Vessel Name Sanitizer (`SUSANI???0` -> `SUSANI`):
- * Strips trailing `@` padding and corrupt `???` transponder decode tails.
+ * Stage 3.0.8 / 3.1 — AIS 6-Bit Vessel Name & Destination Sanitizer
+ * (`SUSANI???0` -> `SUSANI`, `MEL\uFFFDGEX` -> `MEL GEX`):
+ * Strips/replaces `\uFFFD` replacement diamonds, C0/C1 control artifacts,
+ * trailing `@` padding, and corrupt `???` transponder decode tails.
  */
 export function sanitizeAisVesselName(rawName) {
   if (rawName === null || rawName === undefined) return '';
   return String(rawName)
+    .replace(/[\uFFFD\x00-\x1F\x7F-\x9F]+/g, ' ')
     .replace(/[\r\n\t]+/g, ' ')
     .replace(/@+$/g, '')
     .replace(/\s*\?{2,}[0-9@?]*$/g, '')
@@ -108,6 +111,8 @@ export function sanitizeAisVesselName(rawName) {
     .replace(/\s{2,}/g, ' ')
     .trim();
 }
+
+export const sanitizeAisText = sanitizeAisVesselName;
 
 function parseEpochSeconds(value, fallbackMs = null) {
   if (typeof value === 'number' && Number.isFinite(value)) {
@@ -2335,6 +2340,13 @@ export function createOpenWatersVesselsMiddleware({
   };
   middleware.seedWarmStore = (rows, tsMs = now()) =>
     hydrateWarmStore(rows, tsMs, { persist: false });
+  middleware.getWarmVesselsSnapshot = () => {
+    const out = [];
+    for (const entry of warmVesselStore.values()) {
+      if (entry?.row) out.push(entry.row);
+    }
+    return out;
+  };
   middleware.getWarmStoreStats = () => ({
     size: warmVesselStore.size,
     maxSize: warmStoreMax,

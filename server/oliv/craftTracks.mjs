@@ -46,6 +46,12 @@ import {
   isCloudRunEnvironment,
 } from './cloudAuthGate.mjs';
 import {
+  OCEANIA_BOUNDS,
+  expandCallsignRouteAliases as expandFlightRouteAliases,
+  expandFr24CallsignCandidates,
+  isWithinOceaniaBounds,
+} from './flightRoutes.mjs';
+import {
   buildMaritimeWakeSegments,
   evaluateVesselDepBanner,
 } from './maritimeFairways.mjs';
@@ -68,6 +74,8 @@ import {
   sanitizeEnvSecret,
 } from './upstashCache.mjs';
 
+export { OCEANIA_BOUNDS, expandFr24CallsignCandidates, isWithinOceaniaBounds };
+
 export const TRACK_UPSTREAM_TIMEOUT_MS = 4_500;
 export const TRACE_SHARD_TIMEOUT_MS = 4_500;
 export const FLIGHT_WATERFALL_INTERACTIVE_CAP_MS = 2_600;
@@ -75,6 +83,12 @@ export const FLIGHT_WATERFALL_BACKGROUND_CAP_MS = 6_000;
 export const EDGE_RELAY_TIMEOUT_MS = 2_400;
 export const TAR1090_CASCADE_TIMEOUT_MS = 2_200;
 export const FR24_TIMEOUT_MS = 2_200;
+export const FR24_SOFT_429_COOLDOWN_MS = 45_000;
+export const FR24_HARD_403_COOLDOWN_MS = 6 * 3_600_000;
+export const FR24_MIN_SPACING_MS = 800;
+export const ORIGIN_STITCH_MAX_GAP_KM = 35;
+export const ORIGIN_STITCH_MIN_SPAN_SEC = 25 * 60;
+export const ORIGIN_STITCH_CRUISE_ALT_FT = 18_000;
 export const OPENSKY_TCP_CONNECT_TIMEOUT_MS = 1_800;
 export const CLOUD_IP_FIREWALLED_COOLDOWN_MS = 6 * 3_600_000;
 export const WATERFALL_HOST_COOLDOWN_MS = 6 * 3_600_000;
@@ -105,6 +119,9 @@ export const TRACK_CACHE_TTL_MS = 15 * 60_000;
 export const VESSEL_TRACK_CACHE_TTL_MS = OPENWATERS_TRACK_CACHE_TTL_MS; // 120s
 export const CURRENT_LEG_MAX_GAP_SEC = 25 * 60; // 25 minutes
 export const TAKEOFF_GROUND_ALT_FEET = 2_500;
+export const TAKEOFF_MAX_FIRST_ALT_FEET = 400;
+export const TAKEOFF_AIRFIELD_RADIUS_KM = 8;
+export const TAKEOFF_MIN_AIRBORNE_ALT_FT = 100;
 export const ORIGIN_ARC_MIN_DISTANCE_KM = 15;
 export const ROTORCRAFT_LOW_SPEED_KT = 25;
 export const ROTORCRAFT_HOVER_DEDUPE_M = 45;
@@ -312,6 +329,49 @@ export function resolveAirportByCode(rawCode) {
   const idx = buildAirportIndex();
   const hit = idx.get(code);
   return hit ? { ...hit } : null;
+}
+
+/**
+ * Find the nearest known airport/helipad within `maxRadiusKm` (`8 km` default)
+ * for airborne-only `TAKEOFF` origin validation.
+ */
+export function findNearestAirport(
+  lat,
+  lon,
+  maxRadiusKm = TAKEOFF_AIRFIELD_RADIUS_KM,
+) {
+  const latNum = finiteNum(lat);
+  const lonNum = finiteNum(lon);
+  if (latNum === null || lonNum === null) return null;
+  const radiusKm = Math.max(
+    0.5,
+    Number(maxRadiusKm) || TAKEOFF_AIRFIELD_RADIUS_KM,
+  );
+  const latPadDeg = radiusKm / 110 + 0.05;
+  const lonPadDeg =
+    radiusKm / Math.max(15, 111 * Math.cos((latNum * Math.PI) / 180)) + 0.05;
+  const idx = buildAirportIndex();
+  const seen = new Set();
+  let best = null;
+  let bestDistKm = Infinity;
+  for (const rec of idx.values()) {
+    if (!rec || seen.has(rec)) continue;
+    seen.add(rec);
+    if (
+      Math.abs(rec.lat - latNum) > latPadDeg ||
+      Math.abs(rec.lon - lonNum) > lonPadDeg
+    ) {
+      continue;
+    }
+    const dKm = haversineMeters(latNum, lonNum, rec.lat, rec.lon) / 1000;
+    if (dKm <= radiusKm && dKm < bestDistKm) {
+      bestDistKm = dKm;
+      best = rec;
+    }
+  }
+  return best
+    ? { ...best, distanceKm: Math.round(bestDistKm * 100) / 100 }
+    : null;
 }
 
 function normalizeRouteAirportObject(raw, fallbackCode = '') {
@@ -1394,7 +1454,10 @@ export async function resolveCallsignRoute(
       finalSelected.rejectedAll ||
       (!finalSelected.originAirport && !finalSelected.destinationAirport));
   if (needsAliasFallback) {
-    const aliases = expandCallsignRouteAliases(callsign);
+    const aliases = expandCallsignRouteAliases(callsign, {
+      lat: effLat,
+      lon: effLon,
+    });
     for (const aliasCallsign of aliases) {
       const aliasRes = await resolveCallsignRoute(aliasCallsign, {
         lat,
@@ -1453,35 +1516,15 @@ export function sanitizeAircraftCallsign(rawCallsign) {
 }
 
 /**
- * Stage 3.0.7 / 3.0.9 — Expand airline callsign route-lookup aliases:
- *  - Leading-zero flight number stripping: `^([A-Z]{3})0+(\d+[A-Z]?)$` -> `$1$2`
- *    (e.g., `VOZ092 -> VOZ92`, `AMX090 -> AMX90`, `JST044 -> JST44`)
- *  - Australian regional QantasLink aliases: `QLKxxxx -> QFAxxxx`, `NWKxxxx -> QFAxxxx`
+ * Stage 3.0.7 / 3.0.9 / 3.1 Gate 1A — Expand bidirectional airline subsidiary,
+ * leading-zero, and Oceania `VH-` GA registration aliases (`server/oliv/flightRoutes.mjs`):
+ *  - `QLK#### <-> QFA####`, `VOZ <-> VARA`, `JTE`, `NWK`, `RXA <-> ZL`
+ *  - Leading-zero flight number stripping: `VOZ092 -> VOZ92`
+ *  - 3-letter AU `VH-` suffixes within Oceania (`lon 105..180, lat -50..-8`, e.g. `UZY -> VH-UZY`)
  * All aliases remain validated strictly through the 3-invariant kinematic corridor gate.
  */
-export function expandCallsignRouteAliases(rawCallsign) {
-  const clean = sanitizeAircraftCallsign(rawCallsign).replace(/[^A-Z0-9]/g, '');
-  if (!clean) return [];
-  const aliases = [];
-  const pushAlias = (candidate) => {
-    if (candidate && candidate !== clean && !aliases.includes(candidate)) {
-      aliases.push(candidate);
-    }
-  };
-  const leadingZeroMatch = clean.match(/^([A-Z]{3})0+(\d+[A-Z]?)$/);
-  if (leadingZeroMatch) {
-    pushAlias(`${leadingZeroMatch[1]}${leadingZeroMatch[2]}`);
-  }
-  const qLinkMatch = clean.match(/^(?:QLK|NWK)(\d{1,4}[A-Z]?)$/);
-  if (qLinkMatch) {
-    const qfaFull = `QFA${qLinkMatch[1]}`;
-    pushAlias(qfaFull);
-    const qfaNoZero = qfaFull.match(/^([A-Z]{3})0+(\d+[A-Z]?)$/);
-    if (qfaNoZero) {
-      pushAlias(`${qfaNoZero[1]}${qfaNoZero[2]}`);
-    }
-  }
-  return aliases;
+export function expandCallsignRouteAliases(rawCallsign, options = {}) {
+  return expandFlightRouteAliases(rawCallsign, options);
 }
 
 function finiteNum(val) {
@@ -1529,6 +1572,8 @@ export function normalizeTrackPoint(
   let lat = null;
   let lon = null;
   let altMeters = null;
+  let baroAltM = null;
+  let baroAltFt = null;
   let heading = null;
   let speed = null;
   let onGround = false;
@@ -1543,18 +1588,44 @@ export function normalizeTrackPoint(
       lat = finiteNum(raw[1]);
       lon = finiteNum(raw[2]);
       if (defaultSource === 'opensky') {
-        altMeters = finiteNum(raw[3]);
-        heading = finiteNum(raw[4]);
+        const osAlt = finiteNum(raw[3]);
         onGround = Boolean(raw[5]);
+        if (onGround || (osAlt !== null && osAlt <= 0)) {
+          altMeters = 0;
+          baroAltM = 0;
+          baroAltFt = 0;
+        } else if (osAlt !== null) {
+          altMeters = Math.max(0, Math.round(osAlt));
+          baroAltM = Math.max(0, Math.round(osAlt * 10) / 10);
+          baroAltFt = Math.round(osAlt * FEET_PER_METER);
+        }
+        heading = finiteNum(raw[4]);
       } else {
         const rawAlt = raw[3];
-        if (rawAlt === 'ground') {
+        if (
+          rawAlt === 'ground' ||
+          (typeof rawAlt === 'string' &&
+            rawAlt.trim().toLowerCase() === 'ground')
+        ) {
           altMeters = 0;
+          baroAltM = 0;
+          baroAltFt = 0;
           onGround = true;
         } else {
           const altNum = finiteNum(rawAlt);
           // readsb/tar1090 trace altitudes are barometric feet
-          altMeters = altNum !== null ? Math.round(altNum * 0.3048) : null;
+          if (altNum !== null) {
+            if (altNum <= 0) {
+              altMeters = 0;
+              baroAltM = 0;
+              baroAltFt = 0;
+              onGround = true;
+            } else {
+              baroAltFt = Math.round(altNum);
+              baroAltM = Math.round(altNum * 0.3048 * 10) / 10;
+              altMeters = Math.round(altNum * 0.3048);
+            }
+          }
         }
         speed = finiteNum(raw[4]);
         heading = finiteNum(raw[5]);
@@ -1589,21 +1660,52 @@ export function normalizeTrackPoint(
       baseSec,
     );
     const rawBaro = props.alt_baro ?? props.alt_geom;
-    if (rawBaro === 'ground') {
+    const rawBaroStr =
+      typeof rawBaro === 'string' ? rawBaro.trim().toLowerCase() : '';
+    const rawAltStr =
+      typeof props.alt === 'string' ? props.alt.trim().toLowerCase() : '';
+    if (
+      rawBaroStr === 'ground' ||
+      rawAltStr === 'ground' ||
+      props.onGround === true ||
+      props.on_ground === true
+    ) {
       altMeters = 0;
+      baroAltM = 0;
+      baroAltFt = 0;
       onGround = true;
     } else {
+      const explicitBaroM = finiteNum(props.baroAltM ?? props.baro_altitude);
+      const explicitBaroFt = finiteNum(
+        props.baroAltFt ?? props.altFt ?? rawBaro,
+      );
       const rawAltM = finiteNum(
         props.altMeters ??
           props.baro_altitude ??
           props.geo_altitude ??
           props.alt,
       );
+      if (explicitBaroM !== null) {
+        baroAltM = explicitBaroM <= 0 ? 0 : Math.round(explicitBaroM * 10) / 10;
+        baroAltFt = Math.round(baroAltM * FEET_PER_METER);
+      } else if (explicitBaroFt !== null) {
+        if (explicitBaroFt <= 0) {
+          baroAltM = 0;
+          baroAltFt = 0;
+          onGround = true;
+        } else {
+          baroAltFt = Math.round(explicitBaroFt);
+          baroAltM = Math.round(explicitBaroFt * 0.3048 * 10) / 10;
+        }
+      }
       if (rawAltM !== null) {
-        altMeters = rawAltM;
-      } else {
-        const altFt = finiteNum(rawBaro);
-        if (altFt !== null) altMeters = Math.round(altFt * 0.3048);
+        altMeters = rawAltM <= 0 ? 0 : Math.round(rawAltM);
+        if (baroAltM === null) {
+          baroAltM = rawAltM <= 0 ? 0 : Math.round(rawAltM * 10) / 10;
+          baroAltFt = Math.round(baroAltM * FEET_PER_METER);
+        }
+      } else if (baroAltM !== null) {
+        altMeters = Math.round(baroAltM);
       }
     }
     heading = finiteNum(
@@ -1617,6 +1719,11 @@ export function normalizeTrackPoint(
     onGround = Boolean(
       onGround || (props.onGround ?? props.on_ground ?? false),
     );
+    if (onGround) {
+      altMeters = 0;
+      baroAltM = 0;
+      baroAltFt = 0;
+    }
     legBreak = Boolean(props.legBreak);
     if (props.source) source = String(props.source);
   }
@@ -1630,19 +1737,223 @@ export function normalizeTrackPoint(
   ) {
     return null;
   }
+  const safeAltM =
+    altMeters !== null ? Math.max(0, Math.round(altMeters)) : null;
+  const safeBaroM =
+    baroAltM !== null
+      ? Math.max(0, Math.round(baroAltM * 10) / 10)
+      : safeAltM !== null
+        ? safeAltM
+        : null;
   return {
     t: t ?? Math.floor(Date.now() / 1000),
     lat: Math.round(lat * 1e5) / 1e5,
     lon: Math.round(lon * 1e5) / 1e5,
-    ...(altMeters !== null
-      ? { altMeters: Math.max(0, Math.round(altMeters)) }
-      : {}),
+    ...(safeAltM !== null ? { altMeters: safeAltM } : {}),
+    ...(safeBaroM !== null ? { baroAltM: safeBaroM } : {}),
+    ...(baroAltFt !== null ? { baroAltFt: Math.max(0, baroAltFt) } : {}),
     ...(heading !== null ? { heading: Math.round(heading * 10) / 10 } : {}),
     ...(speed !== null ? { speed: Math.round(speed * 10) / 10 } : {}),
     ...(onGround ? { onGround: true } : {}),
     ...(legBreak ? { legBreak: true } : {}),
     source,
   };
+}
+
+/**
+ * Stage 3.1 Gate 1A — Historical Per-Point `baroAltM` Normalizer (`QFA7398`, `JST577`):
+ * Normalizes every `tar1090` / FR24 / passive waypoint altitude (`"ground"` /
+ * `<= 0` -> `0`, feet -> meters `baroAltM`) and interpolates isolated interior
+ * missing barometric fixes strictly from adjacent historical neighbors so
+ * early climb segments NEVER default to current cruise `FL370`.
+ */
+export function normalizeHistoricalBaroAltitudes(points = []) {
+  if (!Array.isArray(points) || points.length === 0) return [];
+  const out = points.map((pt) => {
+    if (!pt || typeof pt !== 'object') return pt;
+    const rawStr = String(pt.alt_baro ?? pt.alt ?? '')
+      .trim()
+      .toLowerCase();
+    const isGnd = pt.onGround === true || rawStr === 'ground';
+    let baroM = null;
+    if (isGnd) {
+      baroM = 0;
+    } else if (finiteNum(pt.baroAltM) !== null) {
+      baroM = Math.max(0, Math.round(finiteNum(pt.baroAltM) * 10) / 10);
+    } else if (finiteNum(pt.baroAltFt ?? pt.altFt ?? pt.alt_baro) !== null) {
+      const ft = finiteNum(pt.baroAltFt ?? pt.altFt ?? pt.alt_baro);
+      baroM = ft <= 0 ? 0 : Math.round(ft * 0.3048 * 10) / 10;
+    } else if (finiteNum(pt.altMeters) !== null) {
+      const am = finiteNum(pt.altMeters);
+      baroM = am <= 0 ? 0 : Math.round(am * 10) / 10;
+    }
+    if (baroM === null) {
+      return { ...pt };
+    }
+    const baroFt = Math.round(baroM * FEET_PER_METER);
+    return {
+      ...pt,
+      altMeters: Math.max(0, Math.round(baroM)),
+      baroAltM: baroM,
+      baroAltFt: baroFt,
+      ...(isGnd || baroM === 0
+        ? { onGround: pt.onGround === true || rawStr === 'ground' }
+        : {}),
+    };
+  });
+
+  // Fill isolated missing interior historical points by linear interpolation
+  // between nearest preceding and following known historical points (never
+  // pulling cruise FL370 backward over unmeasured initial takeoff fixes).
+  for (let i = 0; i < out.length; i += 1) {
+    const cur = out[i];
+    if (!cur || finiteNum(cur.baroAltM) !== null) continue;
+    let prevIdx = -1;
+    for (let p = i - 1; p >= 0; p -= 1) {
+      if (out[p] && finiteNum(out[p].baroAltM) !== null) {
+        prevIdx = p;
+        break;
+      }
+    }
+    let nextIdx = -1;
+    for (let q = i + 1; q < out.length; q += 1) {
+      if (out[q] && finiteNum(out[q].baroAltM) !== null) {
+        nextIdx = q;
+        break;
+      }
+    }
+    if (prevIdx >= 0 && nextIdx >= 0) {
+      const a = out[prevIdx];
+      const b = out[nextIdx];
+      const spanT = (b.t || nextIdx) - (a.t || prevIdx);
+      const frac =
+        spanT > 0
+          ? Math.max(0, Math.min(1, ((cur.t || i) - (a.t || prevIdx)) / spanT))
+          : (i - prevIdx) / (nextIdx - prevIdx);
+      const interpM =
+        Math.round((a.baroAltM + (b.baroAltM - a.baroAltM) * frac) * 10) / 10;
+      cur.baroAltM = Math.max(0, interpM);
+      cur.altMeters = Math.max(0, Math.round(interpM));
+      cur.baroAltFt = Math.round(cur.baroAltM * FEET_PER_METER);
+    } else if (prevIdx >= 0) {
+      cur.baroAltM = out[prevIdx].baroAltM;
+      cur.altMeters = Math.round(out[prevIdx].baroAltM);
+      cur.baroAltFt = Math.round(cur.baroAltM * FEET_PER_METER);
+    }
+  }
+  return out;
+}
+
+/**
+ * Stage 3.1 Gate 1A — Determine whether a partial `tar1090` / warm-passive
+ * track requires falling through to FR24 `clickhandler` to stitch missing
+ * departure climb history (`QFA884` `PER->ADL`, `RXA4487` `CPD->ADL`):
+ *  - Returns `true` if `< 2` points, OR earliest fix is still `> 35 km` from
+ *    the resolved origin airport, OR track spans `< 25 min` on a mid-cruise
+ *    flight above `FL180` (`>= 18,000 ft`).
+ */
+export function needsOriginHistoryStitch(
+  points = [],
+  { originAirport = null, liveAltFt = null } = {},
+) {
+  if (!Array.isArray(points) || points.length < 2) return true;
+  const first = points[0];
+  const last = points[points.length - 1];
+  const spanSec = Math.max(0, (last?.t || 0) - (first?.t || 0));
+  const firstAltFt =
+    first?.onGround === true
+      ? 0
+      : finiteNum(first?.baroAltFt) !== null
+        ? finiteNum(first.baroAltFt)
+        : finiteNum(first?.baroAltM ?? first?.altMeters) !== null
+          ? finiteNum(first.baroAltM ?? first.altMeters) * FEET_PER_METER
+          : null;
+  const currentAltFt =
+    finiteNum(liveAltFt) ??
+    finiteNum(last?.baroAltFt) ??
+    (finiteNum(last?.baroAltM ?? last?.altMeters) !== null
+      ? finiteNum(last.baroAltM ?? last.altMeters) * FEET_PER_METER
+      : null);
+
+  if (
+    originAirport &&
+    Number.isFinite(originAirport.lat) &&
+    Number.isFinite(originAirport.lon) &&
+    Number.isFinite(first?.lat) &&
+    Number.isFinite(first?.lon)
+  ) {
+    const gapKm = haversineKm(originAirport, first);
+    if (Number.isFinite(gapKm) && gapKm > ORIGIN_STITCH_MAX_GAP_KM) {
+      return true;
+    }
+  }
+
+  if (
+    spanSec < ORIGIN_STITCH_MIN_SPAN_SEC &&
+    currentAltFt !== null &&
+    currentAltFt >= ORIGIN_STITCH_CRUISE_ALT_FT &&
+    (firstAltFt === null || firstAltFt > TAKEOFF_MAX_FIRST_ALT_FEET)
+  ) {
+    return true;
+  }
+
+  return false;
+}
+
+/**
+ * Stage 3.1 Gate 1A — Stitch earlier FR24 departure climb history cleanly ahead
+ * of recent `tar1090`/live fixes, deduplicating timestamp overlaps (`<= 2s`,
+ * preferring recent high-rate ADS-B fixes) and enforcing strict monotonic order.
+ */
+export function stitchDepartureHistoryPoints(
+  earlierPoints = [],
+  recentPoints = [],
+) {
+  const normEarlier = normalizeHistoricalBaroAltitudes(
+    Array.isArray(earlierPoints) ? earlierPoints : [],
+  );
+  const normRecent = normalizeHistoricalBaroAltitudes(
+    Array.isArray(recentPoints) ? recentPoints : [],
+  );
+  if (normRecent.length === 0) return sliceCurrentFlightLeg(normEarlier);
+  if (normEarlier.length === 0) return sliceCurrentFlightLeg(normRecent);
+
+  const sortedRecent = [...normRecent].sort((a, b) => (a.t || 0) - (b.t || 0));
+  const recentStartT = sortedRecent[0].t || 0;
+  const stitched = [];
+  for (const pt of normEarlier) {
+    if (!pt || !Number.isFinite(pt.lat) || !Number.isFinite(pt.lon)) continue;
+    if ((pt.t || 0) < recentStartT - 2) {
+      stitched.push(pt);
+    }
+  }
+  for (const pt of sortedRecent) {
+    if (!pt || !Number.isFinite(pt.lat) || !Number.isFinite(pt.lon)) continue;
+    stitched.push(pt);
+  }
+  stitched.sort((a, b) => (a.t || 0) - (b.t || 0));
+
+  const deduped = [];
+  for (const pt of stitched) {
+    const prev = deduped[deduped.length - 1];
+    if (prev && Math.abs((pt.t || 0) - (prev.t || 0)) <= 2) {
+      // Keep higher-rate recent ADS-B point over earlier FR24 point on boundary overlap
+      if (
+        prev.source === 'fr24_clickhandler' &&
+        pt.source !== 'fr24_clickhandler'
+      ) {
+        deduped[deduped.length - 1] = pt;
+      }
+      continue;
+    }
+    deduped.push(pt);
+  }
+  // Single-flight FR24 + tar1090 stitches may span sparse Nullarbor/oceanic
+  // reception dead zones (> 25 min) while still splitting on any ground
+  // turnaround or explicit `legBreak`.
+  return sliceCurrentFlightLeg(normalizeHistoricalBaroAltitudes(deduped), {
+    maxGapSec: 4 * 3600,
+  });
 }
 
 /**
@@ -2778,34 +3089,116 @@ function parseOpenWatersVesselDetail(
 }
 
 /**
- * Compute honest `TAKEOFF` vs `TRACK START` classification and optional
- * departure-airport geodesic origin arc metadata.
+ * Compute honest Stage 3.1 Gate 1C `TAKEOFF` vs `<ORIGIN> DEP` vs `TRACK START`
+ * classification and optional departure-airport geodesic origin arc metadata:
+ *  - Render `<CALLSIGN> TAKEOFF` ONLY when currently airborne (`!onGround && altFt > 100`,
+ *    blocking parked/landed airframes like `MMF19`) AND earliest observed fix
+ *    began `<= 400 ft` within `8 km` of an airport/helipad.
+ *  - Prefer `<ORIGIN> DEP` whenever an origin airport is resolved (`JST577`).
  */
 export function buildAircraftOriginMetadata(
   points = [],
-  { originAirport = null, callsign = '' } = {},
+  {
+    originAirport = null,
+    callsign = '',
+    liveOnGround = null,
+    liveAltFt = null,
+  } = {},
 ) {
-  const first = Array.isArray(points) && points.length > 0 ? points[0] : null;
+  const list = Array.isArray(points) ? points : [];
+  const first = list.length > 0 ? list[0] : null;
+  const last = list.length > 0 ? list[list.length - 1] : null;
   if (!first) {
     return {
       startsOnGround: false,
+      isCurrentlyAirborne: false,
+      nearAirfield: false,
       firstAltFeet: null,
       labelKind: 'TRACK_START',
       originLabel: callsign ? `${callsign} TRACK START` : 'TRACK START',
       originArc: null,
     };
   }
+  const firstBaroM = finiteNum(first.baroAltM) ?? finiteNum(first.altMeters);
   const firstAltFeet =
-    first.altMeters !== undefined && first.altMeters !== null
-      ? Math.round(first.altMeters * FEET_PER_METER)
+    first.onGround === true
+      ? 0
+      : finiteNum(first.baroAltFt) !== null
+        ? Math.round(finiteNum(first.baroAltFt))
+        : firstBaroM !== null
+          ? Math.round(firstBaroM * FEET_PER_METER)
+          : null;
+
+  const lastBaroM = last
+    ? (finiteNum(last.baroAltM) ?? finiteNum(last.altMeters))
+    : null;
+  const effCurrentAltFt =
+    finiteNum(liveAltFt) ??
+    (last?.onGround === true
+      ? 0
+      : finiteNum(last?.baroAltFt) !== null
+        ? Math.round(finiteNum(last.baroAltFt))
+        : lastBaroM !== null
+          ? Math.round(lastBaroM * FEET_PER_METER)
+          : null);
+  const effCurrentOnGround =
+    liveOnGround === true ||
+    (liveOnGround !== false &&
+      (last?.onGround === true ||
+        (effCurrentAltFt !== null &&
+          effCurrentAltFt <= TAKEOFF_MIN_AIRBORNE_ALT_FT)));
+  const isCurrentlyAirborne = Boolean(
+    !effCurrentOnGround &&
+    (effCurrentAltFt === null || effCurrentAltFt > TAKEOFF_MIN_AIRBORNE_ALT_FT),
+  );
+
+  const originDistKm =
+    originAirport &&
+    Number.isFinite(originAirport.lat) &&
+    Number.isFinite(originAirport.lon)
+      ? haversineMeters(
+          originAirport.lat,
+          originAirport.lon,
+          first.lat,
+          first.lon,
+        ) / 1000
       : null;
-  const startsOnGround = Boolean(
+  const nearestAirfield =
+    originDistKm !== null && originDistKm <= TAKEOFF_AIRFIELD_RADIUS_KM
+      ? { ...originAirport, distanceKm: Math.round(originDistKm * 100) / 100 }
+      : findNearestAirport(first.lat, first.lon, TAKEOFF_AIRFIELD_RADIUS_KM);
+  const nearAirfield = Boolean(nearestAirfield);
+
+  const firstLowTakeoff = Boolean(
     first.onGround === true ||
-    (firstAltFeet !== null && firstAltFeet <= TAKEOFF_GROUND_ALT_FEET),
+    (firstAltFeet !== null && firstAltFeet <= TAKEOFF_MAX_FIRST_ALT_FEET),
+  );
+  const startsOnGround = Boolean(
+    isCurrentlyAirborne && firstLowTakeoff && nearAirfield,
   );
   const prefix = callsign ? `${callsign} ` : '';
-  let originLabel = `${prefix}TAKEOFF`;
-  if (!startsOnGround) {
+  const depCode = originAirport
+    ? originAirport.iata || originAirport.icao || originAirport.code || ''
+    : '';
+
+  let labelKind = 'TRACK_START';
+  let originLabel = '';
+  let suppressTakeoffPill = false;
+
+  if (!isCurrentlyAirborne) {
+    labelKind = 'GROUNDED';
+    originLabel = '';
+    suppressTakeoffPill = true;
+  } else if (startsOnGround) {
+    if (depCode) {
+      labelKind = 'ORIGIN_DEP';
+      originLabel = `${depCode} DEP`;
+    } else {
+      labelKind = 'TAKEOFF';
+      originLabel = `${prefix}TAKEOFF`;
+    }
+  } else {
+    labelKind = 'TRACK_START';
     if (firstAltFeet !== null && firstAltFeet >= 10_000) {
       const fl = String(Math.round(firstAltFeet / 100)).padStart(3, '0');
       originLabel = `${prefix}TRACK START · FL${fl}`;
@@ -2817,17 +3210,17 @@ export function buildAircraftOriginMetadata(
   }
 
   let originArc = null;
-  if (originAirport && !startsOnGround) {
+  if (originAirport && isCurrentlyAirborne && !startsOnGround) {
     const distKm =
-      haversineMeters(
-        originAirport.lat,
-        originAirport.lon,
-        first.lat,
-        first.lon,
-      ) / 1000;
+      originDistKm !== null
+        ? originDistKm
+        : haversineMeters(
+            originAirport.lat,
+            originAirport.lon,
+            first.lat,
+            first.lon,
+          ) / 1000;
     if (distKm > ORIGIN_ARC_MIN_DISTANCE_KM) {
-      const depCode =
-        originAirport.iata || originAirport.icao || originAirport.code;
       originArc = {
         fromCode: depCode,
         fromName: originAirport.name,
@@ -2844,8 +3237,13 @@ export function buildAircraftOriginMetadata(
 
   return {
     startsOnGround,
+    isCurrentlyAirborne,
+    nearAirfield,
+    nearestAirfieldCode: nearestAirfield?.code || null,
+    suppressTakeoffPill,
+    preferOriginDep: Boolean(startsOnGround && depCode),
     firstAltFeet,
-    labelKind: startsOnGround ? 'TAKEOFF' : 'TRACK_START',
+    labelKind,
     originLabel,
     originArc,
   };
@@ -3179,20 +3577,29 @@ export function parseFr24ClickhandlerResponse(payload) {
     ) {
       continue;
     }
-    const altFt = finiteNum(row.alt);
-    const altMeters =
-      altFt !== null ? Math.max(0, Math.round(altFt * 0.3048)) : null;
+    const rawAltStr =
+      typeof row.alt === 'string' ? row.alt.trim().toLowerCase() : '';
+    const isGroundStr = rawAltStr === 'ground';
+    const altFt = isGroundStr ? 0 : finiteNum(row.alt);
+    const clampedAltFt = altFt !== null ? Math.max(0, Math.round(altFt)) : null;
+    const baroAltM =
+      clampedAltFt !== null
+        ? Math.round(clampedAltFt * 0.3048 * 10) / 10
+        : null;
+    const altMeters = baroAltM !== null ? Math.round(baroAltM) : null;
     const speed = finiteNum(row.spd ?? row.speed);
     const heading = finiteNum(row.hd ?? row.heading ?? row.track);
+    const isOnGround = Boolean(isGroundStr || (altFt !== null && altFt <= 50));
     points.push({
       t: ts,
       lat: Math.round(lat * 1e5) / 1e5,
       lon: Math.round(lon * 1e5) / 1e5,
       ...(altMeters !== null ? { altMeters } : {}),
-      ...(altFt !== null ? { baroAltFt: Math.round(altFt) } : {}),
+      ...(baroAltM !== null ? { baroAltM } : {}),
+      ...(clampedAltFt !== null ? { baroAltFt: clampedAltFt } : {}),
       ...(speed !== null ? { speed: Math.round(speed * 10) / 10 } : {}),
       ...(heading !== null ? { heading: Math.round(heading * 10) / 10 } : {}),
-      ...(altFt !== null && altFt <= 50 ? { onGround: true } : {}),
+      ...(isOnGround ? { onGround: true } : {}),
       source: 'fr24_clickhandler',
     });
   }
@@ -3201,29 +3608,74 @@ export function parseFr24ClickhandlerResponse(payload) {
     callsign,
     originCode,
     destCode,
-    points: sliceCurrentFlightLeg(points),
+    points: normalizeHistoricalBaroAltitudes(
+      sliceCurrentFlightLeg(points, { maxGapSec: 4 * 3600 }),
+    ),
   };
 }
 
+const defaultFr24PacerState = { lastRequestAtMs: 0 };
+
 /**
- * Magic-byte-safe Flightradar24 `feed.js` -> `clickhandler` flight history fetcher.
+ * Reset the shared FR24 `800 ms` request pacer state (primarily for tests).
+ */
+export function resetFr24PacerState() {
+  defaultFr24PacerState.lastRequestAtMs = 0;
+}
+
+function defaultSleep(ms) {
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, ms);
+    timer.unref?.();
+  });
+}
+
+async function paceFr24Request({ pacerState, minSpacingMs, now, sleepImpl }) {
+  const spacing = Math.max(0, Number(minSpacingMs) || 0);
+  if (!pacerState || spacing <= 0) return 0;
+  const tNow = now();
+  const prev = Number(pacerState.lastRequestAtMs) || 0;
+  let waitedMs = 0;
+  if (prev > 0) {
+    const elapsed = tNow - prev;
+    if (elapsed >= 0 && elapsed < spacing) {
+      waitedMs = spacing - elapsed;
+      await sleepImpl(waitedMs);
+    }
+  }
+  pacerState.lastRequestAtMs = now();
+  return waitedMs;
+}
+
+/**
+ * Stage 3.0.9 / 3.1 Gate 1A — Magic-byte-safe Flightradar24 `feed.js` ->
+ * `clickhandler` flight history fetcher with:
+ *  - `800 ms` minimum request spacing gate (`FR24_MIN_SPACING_MS`)
+ *  - `45 s` soft backoff (`FR24_SOFT_429_COOLDOWN_MS`) on HTTP `429` or
+ *    transient timeout, reserving `6 h` (`FR24_HARD_403_COOLDOWN_MS`) strictly
+ *    for hard HTTP `403` WAF blocks
+ *  - Bidirectional subsidiary (`QLK <-> QFA`, `VOZ <-> VARA`, `JTE`, `NWK`,
+ *    `RXA <-> ZL`) and Oceania `VH-` GA (`UZY -> VH-UZY`) alias matching.
  */
 export async function fetchFr24FlightTrack({
   icao24,
   callsign = '',
+  registration = '',
   lat,
   lon,
   fetchImpl = (...args) => globalThis.fetch(...args),
   timeoutMs = FR24_TIMEOUT_MS,
   traceHostBreaker = null,
   now = () => Date.now(),
+  minSpacingMs = FR24_MIN_SPACING_MS,
+  pacerState = defaultFr24PacerState,
+  sleepImpl = defaultSleep,
 } = {}) {
   const upperHex = String(icao24 || '')
     .trim()
     .toUpperCase();
-  const normCallsign = sanitizeAircraftCallsign(callsign).replace(
-    /[^A-Z0-9]/g,
-    '',
+  const callsignCandidates = new Set(
+    expandFr24CallsignCandidates(callsign, { lat, lon, registration }),
   );
   if (!upperHex || traceHostBreaker?.isOpen?.(FR24_HOST_KEY, now())) {
     return {
@@ -3244,7 +3696,14 @@ export async function fetchFr24FlightTrack({
     Origin: 'https://www.flightradar24.com',
     Referer: 'https://www.flightradar24.com/',
   };
+  let totalWaitedMs = 0;
   try {
+    totalWaitedMs += await paceFr24Request({
+      pacerState,
+      minSpacingMs,
+      now,
+      sleepImpl,
+    });
     const feedSignal = AbortSignal.timeout(timeoutMs);
     const feedResp = await fetchImpl(feedUrl, {
       method: 'GET',
@@ -3252,10 +3711,14 @@ export async function fetchFr24FlightTrack({
       signal: feedSignal,
     });
     if (feedResp.status === 403 || feedResp.status === 429) {
+      const isHard403 = feedResp.status === 403;
+      const backoffMs = isHard403
+        ? FR24_HARD_403_COOLDOWN_MS
+        : FR24_SOFT_429_COOLDOWN_MS;
       traceHostBreaker?.trip?.(
         FR24_HOST_KEY,
         feedResp.status,
-        WATERFALL_HOST_COOLDOWN_MS,
+        backoffMs,
         now(),
       );
       void feedResp.body?.cancel?.().catch?.(() => {});
@@ -3265,11 +3728,21 @@ export async function fetchFr24FlightTrack({
         destCode: '',
         points: [],
         circuitBroken: true,
+        hardBlocked: isHard403,
+        softBackoff: !isHard403,
+        backoffMs,
+        waitedMs: totalWaitedMs,
       };
     }
     if (!feedResp.ok) {
       void feedResp.body?.cancel?.().catch?.(() => {});
-      return { callsign: '', originCode: '', destCode: '', points: [] };
+      return {
+        callsign: '',
+        originCode: '',
+        destCode: '',
+        points: [],
+        waitedMs: totalWaitedMs,
+      };
     }
     const feedJson = await readResponseJsonMagicSafe(
       feedResp,
@@ -3281,29 +3754,55 @@ export async function fetchFr24FlightTrack({
       typeof feedJson !== 'object' ||
       (typeof feedJson.s === 'string' && Object.keys(feedJson).length <= 2)
     ) {
-      return { callsign: '', originCode: '', destCode: '', points: [] };
+      return {
+        callsign: '',
+        originCode: '',
+        destCode: '',
+        points: [],
+        waitedMs: totalWaitedMs,
+      };
     }
 
     let fr24Id = '';
+    const matchToken = (rawVal) => {
+      if (callsignCandidates.size === 0) return false;
+      const rawUpper = sanitizeAircraftCallsign(rawVal);
+      if (!rawUpper) return false;
+      if (callsignCandidates.has(rawUpper)) return true;
+      const compact = rawUpper.replace(/[^A-Z0-9]/g, '');
+      return Boolean(compact && callsignCandidates.has(compact));
+    };
     for (const [k, v] of Object.entries(feedJson)) {
       if (!Array.isArray(v) || v.length < 4) continue;
       const rowHex = String(v[0] || '')
         .trim()
         .toUpperCase();
-      const rowCs16 = sanitizeAircraftCallsign(v[16]).replace(/[^A-Z0-9]/g, '');
-      const rowCs13 = sanitizeAircraftCallsign(v[13]).replace(/[^A-Z0-9]/g, '');
       if (
         (rowHex && rowHex === upperHex) ||
-        (normCallsign && (rowCs16 === normCallsign || rowCs13 === normCallsign))
+        matchToken(v[16]) ||
+        matchToken(v[13]) ||
+        matchToken(v[9])
       ) {
         fr24Id = String(k).trim();
         break;
       }
     }
     if (!fr24Id) {
-      return { callsign: '', originCode: '', destCode: '', points: [] };
+      return {
+        callsign: '',
+        originCode: '',
+        destCode: '',
+        points: [],
+        waitedMs: totalWaitedMs,
+      };
     }
 
+    totalWaitedMs += await paceFr24Request({
+      pacerState,
+      minSpacingMs,
+      now,
+      sleepImpl,
+    });
     const clickUrl = `${FR24_CLICKHANDLER_URL}?version=1.5&flight=${encodeURIComponent(fr24Id)}`;
     const clickSignal = AbortSignal.timeout(timeoutMs);
     const clickResp = await fetchImpl(clickUrl, {
@@ -3312,10 +3811,14 @@ export async function fetchFr24FlightTrack({
       signal: clickSignal,
     });
     if (clickResp.status === 403 || clickResp.status === 429) {
+      const isHard403 = clickResp.status === 403;
+      const backoffMs = isHard403
+        ? FR24_HARD_403_COOLDOWN_MS
+        : FR24_SOFT_429_COOLDOWN_MS;
       traceHostBreaker?.trip?.(
         FR24_HOST_KEY,
         clickResp.status,
-        WATERFALL_HOST_COOLDOWN_MS,
+        backoffMs,
         now(),
       );
       void clickResp.body?.cancel?.().catch?.(() => {});
@@ -3325,11 +3828,21 @@ export async function fetchFr24FlightTrack({
         destCode: '',
         points: [],
         circuitBroken: true,
+        hardBlocked: isHard403,
+        softBackoff: !isHard403,
+        backoffMs,
+        waitedMs: totalWaitedMs,
       };
     }
     if (!clickResp.ok) {
       void clickResp.body?.cancel?.().catch?.(() => {});
-      return { callsign: '', originCode: '', destCode: '', points: [] };
+      return {
+        callsign: '',
+        originCode: '',
+        destCode: '',
+        points: [],
+        waitedMs: totalWaitedMs,
+      };
     }
     const clickJson = await readResponseJsonMagicSafe(
       clickResp,
@@ -3339,9 +3852,36 @@ export async function fetchFr24FlightTrack({
     return {
       ...parseFr24ClickhandlerResponse(clickJson),
       fr24Id,
+      waitedMs: totalWaitedMs,
     };
-  } catch {
-    return { callsign: '', originCode: '', destCode: '', points: [] };
+  } catch (err) {
+    if (err?.name === 'TimeoutError' || err?.name === 'AbortError') {
+      traceHostBreaker?.trip?.(
+        FR24_HOST_KEY,
+        504,
+        FR24_SOFT_429_COOLDOWN_MS,
+        now(),
+      );
+      return {
+        callsign: '',
+        originCode: '',
+        destCode: '',
+        points: [],
+        circuitBroken: true,
+        hardBlocked: false,
+        softBackoff: true,
+        timedOut: true,
+        backoffMs: FR24_SOFT_429_COOLDOWN_MS,
+        waitedMs: totalWaitedMs,
+      };
+    }
+    return {
+      callsign: '',
+      originCode: '',
+      destCode: '',
+      points: [],
+      waitedMs: totalWaitedMs,
+    };
   }
 }
 
@@ -4524,10 +5064,20 @@ export function createCraftTracksMiddleware({
    * Any stage completing within `waterfallBackgroundCapMs` (`6,000 ms`) persists
    * its recovered track into server LRU + Upstash `6h` cache (`oliv:ftrack:<icao24>`).
    */
+  const fr24PacerState = { lastRequestAtMs: 0 };
+
   function runFlightHistoryWaterfallCoalesced(
     icao24,
     currentEnv,
-    { callsign = '', liveLat = null, liveLon = null } = {},
+    {
+      callsign = '',
+      registration = '',
+      liveLat = null,
+      liveLon = null,
+      liveAltFt = null,
+      originAirport = null,
+      passivePoints = [],
+    } = {},
   ) {
     const cleanHex = String(icao24 || '')
       .trim()
@@ -4551,6 +5101,7 @@ export function createCraftTracksMiddleware({
       let foundCallsign = sanitizeAircraftCallsign(callsign);
       let foundOriginCode = '';
       let foundDestCode = '';
+      let originStitchedFromFr24 = false;
       const waterfallStages = [];
       let openSkySkippedByBreaker = false;
       let openSkyCloudIpFirewalled = Boolean(
@@ -4562,13 +5113,23 @@ export function createCraftTracksMiddleware({
         if (!foundOriginCode && oCode) foundOriginCode = oCode;
         if (!foundDestCode && dCode) foundDestCode = dCode;
         if (Array.isArray(pts) && pts.length > 0) {
+          const normPts = normalizeHistoricalBaroAltitudes(pts);
           waterfallStages.push(src);
-          if (pts.length > bestPoints.length) {
-            bestPoints = pts;
+          if (bestPoints.length === 0) {
+            bestPoints = normPts;
             bestSource = src;
-          } else if (bestPoints.length > 0) {
+          } else if (src === 'fr24_clickhandler') {
+            bestPoints = stitchDepartureHistoryPoints(normPts, bestPoints);
+            originStitchedFromFr24 = true;
+            if (!bestSource) bestSource = src;
+          } else if (normPts.length > bestPoints.length) {
+            bestPoints = stitchDepartureHistoryPoints(bestPoints, normPts);
+            bestSource = src;
+          } else {
             bestPoints = sliceCurrentFlightLeg(
-              mergeChronologicalTrackPoints([bestPoints, pts]),
+              normalizeHistoricalBaroAltitudes(
+                mergeChronologicalTrackPoints([bestPoints, normPts]),
+              ),
             );
           }
           persistRecovered(bestPoints, foundCallsign);
@@ -4593,13 +5154,24 @@ export function createCraftTracksMiddleware({
             edgeRes.originCode,
             edgeRes.destCode,
           );
-          if (bestPoints.length >= 2) {
+          if (
+            bestPoints.length >= 2 &&
+            !needsOriginHistoryStitch(bestPoints, {
+              originAirport:
+                originAirport ||
+                (foundOriginCode
+                  ? resolveAirportByCode(foundOriginCode)
+                  : null),
+              liveAltFt,
+            })
+          ) {
             return {
               points: bestPoints,
               source: bestSource,
               callsign: foundCallsign,
               originCode: foundOriginCode,
               destCode: foundDestCode,
+              originStitchedFromFr24,
               stages: waterfallStages,
               openSkySkippedByBreaker,
               openSkyCloudIpFirewalled,
@@ -4612,8 +5184,7 @@ export function createCraftTracksMiddleware({
 
       // Stage 2: tar1090 Dual-File (`trace_full` + `trace_recent`) cascade
       // (`globe.adsb.fi` -> `globe.theairtraffic.com` -> `globe.airplanes.live`),
-      // with guarded legacy `globe.adsb.lol` fallback (skipping retired `trace_full`
-      // when `OLIV_EDGE_TRACE_RELAY_URL` is unset).
+      // with guarded legacy `globe.adsb.lol` fallback.
       for (const host of TAR1090_CASCADE_HOSTS) {
         if (budgetLeft() < 250) break;
         if (effectiveTraceBreaker?.isOpen?.(host.hostKey, now())) continue;
@@ -4659,9 +5230,29 @@ export function createCraftTracksMiddleware({
         }
       }
 
-      // Stage 3: Magic-byte-safe Flightradar24 `feed.js` + `clickhandler`
+      // Stage 3: Stage 3.1 Gate 1A Non-Terminal Partial tar1090/Passive -> FR24 Origin Stitch
+      // Do NOT short-circuit when tar1090/passive returns a partial mid-cruise track
+      // (> 35 km from origin airport OR < 25 min above FL180); fall through to FR24
+      // clickhandler within budget and stitch earlier departure climb history ahead.
+      const combinedBeforeFr24 =
+        bestPoints.length > 0 && passivePoints.length > 0
+          ? sliceCurrentFlightLeg(
+              mergeChronologicalTrackPoints([passivePoints, bestPoints]),
+            )
+          : bestPoints.length > 0
+            ? bestPoints
+            : passivePoints;
+      const stitchOriginAirport =
+        originAirport ||
+        (foundOriginCode ? resolveAirportByCode(foundOriginCode) : null);
+      const wantsFr24OriginStitch =
+        bestPoints.length < 2 ||
+        needsOriginHistoryStitch(combinedBeforeFr24, {
+          originAirport: stitchOriginAirport,
+          liveAltFt,
+        });
       if (
-        bestPoints.length < 2 &&
+        wantsFr24OriginStitch &&
         liveLat !== null &&
         liveLon !== null &&
         budgetLeft() >= 250 &&
@@ -4671,20 +5262,37 @@ export function createCraftTracksMiddleware({
           const fr24Res = await fetchFr24FlightTrack({
             icao24: cleanHex,
             callsign: foundCallsign,
+            registration,
             lat: liveLat,
             lon: liveLon,
             fetchImpl: activeFetch,
             timeoutMs: Math.min(fr24TimeoutMs, budgetLeft()),
             traceHostBreaker: effectiveTraceBreaker,
+            pacerState: fr24PacerState,
             now,
           });
-          adopt(
-            fr24Res.points,
-            'fr24_clickhandler',
-            fr24Res.callsign,
-            fr24Res.originCode,
-            fr24Res.destCode,
-          );
+          if (Array.isArray(fr24Res.points) && fr24Res.points.length > 0) {
+            if (bestPoints.length === 0 && passivePoints.length > 0) {
+              bestPoints = normalizeHistoricalBaroAltitudes(passivePoints);
+            }
+            adopt(
+              fr24Res.points,
+              'fr24_clickhandler',
+              fr24Res.callsign,
+              fr24Res.originCode,
+              fr24Res.destCode,
+            );
+          } else {
+            if (!foundCallsign && fr24Res.callsign) {
+              foundCallsign = sanitizeAircraftCallsign(fr24Res.callsign);
+            }
+            if (!foundOriginCode && fr24Res.originCode) {
+              foundOriginCode = fr24Res.originCode;
+            }
+            if (!foundDestCode && fr24Res.destCode) {
+              foundDestCode = fr24Res.destCode;
+            }
+          }
         } catch {
           /* continue to fast-fail OpenSky */
         }
@@ -4713,6 +5321,7 @@ export function createCraftTracksMiddleware({
         callsign: foundCallsign,
         originCode: foundOriginCode,
         destCode: foundDestCode,
+        originStitchedFromFr24,
         stages: waterfallStages,
         openSkySkippedByBreaker,
         openSkyCloudIpFirewalled,
@@ -4866,15 +5475,27 @@ export function createCraftTracksMiddleware({
       tiersUsed.push('server_rolling_cache');
     }
 
-    const passiveMerged = sliceCurrentFlightLeg(
-      mergeChronologicalTrackPoints([passivePoints]),
+    const passiveMerged = normalizeHistoricalBaroAltitudes(
+      sliceCurrentFlightLeg(mergeChronologicalTrackPoints([passivePoints])),
     );
+    let originStitchedFromFr24 = false;
+    const earlyOriginAirport =
+      resolveAirportByCode(originCode) ||
+      (callsign
+        ? routeCache.get(callsign)?.candidates?.[0]?.originAirport || null
+        : null);
 
-    // Step 2: Whenever passive history spans `< 25 min` or does not reach `< 3,500 ft`
-    // near origin, execute Stage 3.0.9 Cloud-Safe Multi-Source Flight History Waterfall
-    // under a strict `<= 2,600 ms` interactive cap (background stages up to `6.0s`
-    // continue populating LRU + Upstash `6h` cache for the next poll).
-    if (!isHistorySufficient(passiveMerged)) {
+    // Step 2: Whenever passive history spans `< 25 min`, does not reach `< 3,500 ft`
+    // near origin, or needs origin stitch (`> 35 km` from origin or `< 25 min` above FL180),
+    // execute Stage 3.1 Multi-Source Flight History Waterfall under a strict
+    // `<= 2,600 ms` interactive cap.
+    if (
+      !isHistorySufficient(passiveMerged) ||
+      needsOriginHistoryStitch(passiveMerged, {
+        originAirport: earlyOriginAirport,
+        liveAltFt,
+      })
+    ) {
       const hasOpenSkyCreds = Boolean(
         sanitizeEnvSecret(currentEnv?.OPENSKY_CLIENT_ID) &&
         sanitizeEnvSecret(currentEnv?.OPENSKY_CLIENT_SECRET),
@@ -4907,12 +5528,16 @@ export function createCraftTracksMiddleware({
         callsign,
         liveLat,
         liveLon,
+        liveAltFt,
+        originAirport: earlyOriginAirport,
+        passivePoints: passiveMerged,
       }).catch(() => ({
         points: [],
         source: '',
         callsign: '',
         originCode: '',
         destCode: '',
+        originStitchedFromFr24: false,
         stages: [],
         openSkySkippedByBreaker: Boolean(
           effectiveOpenSkyBreaker?.isOpen?.(now()),
@@ -4948,6 +5573,7 @@ export function createCraftTracksMiddleware({
         }
         waterfallOriginCode = wfRace.originCode || '';
         waterfallDestCode = wfRace.destCode || '';
+        originStitchedFromFr24 = Boolean(wfRace.originStitchedFromFr24);
         openSkySkippedByBreaker = Boolean(wfRace.openSkySkippedByBreaker);
         openSkyCloudIpFirewalled = Boolean(
           wfRace.openSkyCloudIpFirewalled ||
@@ -5061,11 +5687,14 @@ export function createCraftTracksMiddleware({
       waterfallPoints,
       passivePoints,
     ]);
-    const slicedLeg = sliceCurrentFlightLeg(mergedRaw);
+    const slicedLeg = sliceCurrentFlightLeg(
+      mergedRaw,
+      originStitchedFromFr24 ? { maxGapSec: 4 * 3600 } : undefined,
+    );
     const smoothed = smoothLowSpeedAircraftTrack(slicedLeg, {
       speedKt: liveSpeedKt,
     });
-    const merged = smoothed.points;
+    const merged = normalizeHistoricalBaroAltitudes(smoothed.points);
 
     // Build authoritative kinematic context (P_0, P_now, liveTrackDeg)
     const queryPos =
@@ -5149,7 +5778,7 @@ export function createCraftTracksMiddleware({
     }
 
     // Callsign Route Race (`vrs-standing-data` + `hexdb` + `adsbdb` -> `adsb.lol/v2/routeset`
-    // with leading-zero `VOZ092 -> VOZ92` and `QLK/NWK -> QFA` aliases under kinematic gate)
+    // with leading-zero, bidirectional subsidiary, and Oceania `VH-` GA aliases under kinematic gate)
     if ((!originAirport || !destinationAirport || inboundOnly) && callsign) {
       const lookedRoute = await resolveRouteWithCache(callsign, kinematicCtx);
       if (lookedRoute) {
@@ -5189,6 +5818,7 @@ export function createCraftTracksMiddleware({
     const originStatus = buildAircraftOriginMetadata(merged, {
       originAirport: inboundOnly ? null : originAirport,
       callsign,
+      liveAltFt,
     });
     const routeLabel = inboundOnly
       ? destinationAirport?.code
@@ -5212,6 +5842,7 @@ export function createCraftTracksMiddleware({
       inboundOnly,
       routeRejected,
       routeTurnaroundInvalidated,
+      originStitchedFromFr24,
       kinematicVerdict,
       route: routeLabel
         ? {

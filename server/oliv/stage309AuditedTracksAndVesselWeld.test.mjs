@@ -786,12 +786,15 @@ test('Stage 3.0.9 [3]: 14°-crabbed straight ocean flights (ANA107 / AMX090) ren
   assert.equal(s1, 1);
   assert.equal(s2, 0, 'Server recorder must skip < 45m stagnant transponder fixes');
 
-  // 3D. < 2,500 ft TAKEOFF vs >= 2,500 ft mid-air TRACK START classification
+  // 3D. Airborne-only <= 400 ft TAKEOFF vs high mid-air TRACK START classification
   const lowTakeoff = classifyAircraftOrigin(
-    [{ t: t0, lat: -34.94, lon: 138.53, altMeters: 500, baroAltM: 500 }],
-    { callsign: 'VOZ723' },
+    [
+      { t: t0, lat: -34.945, lon: 138.531, altMeters: 60, baroAltM: 60 },
+      { t: t0 + 90, lat: -34.96, lon: 138.49, altMeters: 1200, baroAltM: 1200 },
+    ],
+    { callsign: 'VOZ723', onGround: false, currentAltFt: 3937, airfieldNearby: true },
   );
-  assert.equal(lowTakeoff.startsOnGround, true, '1,640 ft (< 2,500 ft) must classify as TAKEOFF');
+  assert.equal(lowTakeoff.startsOnGround, true, 'Airborne takeoff from <= 400 ft must classify as TAKEOFF');
   assert.equal(lowTakeoff.originLabel, 'VOZ723 TAKEOFF');
 
   const highPickup = classifyAircraftOrigin(
@@ -863,11 +866,11 @@ test('Stage 3.0.9 [4]: adsb.fi 400-safe parameter guard (no 400/404 cooldown), V
   assert.equal(res502.status, 502);
   assert.equal(ser.isCoolingDown(serClock), true, 'HTTP 502 MUST trigger SERIALIZER_COOLDOWN');
 
-  // 4B. Leading-zero airline callsign alias (`VOZ092 -> VOZ92`, `AMX090 -> AMX90`, `JST044 -> JST44`)
-  assert.deepEqual(expandCallsignRouteAliases('VOZ092'), ['VOZ92']);
+  // 4B. Leading-zero airline callsign alias (`VOZ092 -> VOZ92`, `AMX090 -> AMX90`, `JST044 -> JST44`; Stage 3.1 adds VOZ<->VARA)
+  assert.equal(expandCallsignRouteAliases('VOZ092')[0], 'VOZ92');
   assert.deepEqual(expandCallsignRouteAliases('AMX090'), ['AMX90']);
   assert.deepEqual(expandCallsignRouteAliases('JST044'), ['JST44']);
-  assert.deepEqual(expandClientCallsignAliases('VOZ092'), ['VOZ92']);
+  assert.equal(expandClientCallsignAliases('VOZ092')[0], 'VOZ92');
   assert.deepEqual(expandClientCallsignAliases('AMX090'), ['AMX90']);
   assert.deepEqual(expandClientCallsignAliases('JST044'), ['JST44']);
 
@@ -1277,7 +1280,7 @@ test('Stage 3.0.9 [5]: Production Cloud Run + Chrome (390x844 & 1440x900) — LS
   });
 
   assert.equal(mobileAudit.studioClosedOnBoot, true, 'Studio must boot closed');
-  assert.match(mobileAudit.studioBadgeText, /^STAGE 3\.0\.(?:9|\d{2,}) · 8 ENGINES$/);
+  assert.match(mobileAudit.studioBadgeText, /^STAGE 3\.(?:0\.(?:9|\d{2,})|[1-9]\d*(?:\.\d+)?) · 8 ENGINES$/);
   assert.equal(mobileAudit.overflowX, false, 'Mobile 390x844 must have 0 horizontal overflow');
 
   if (mobileAudit.bridgeAudit) {
@@ -1561,6 +1564,6 @@ test('Stage 3.0.9 [5]: Production Cloud Run + Chrome (390x844 & 1440x900) — LS
       overflowX: document.documentElement.scrollWidth > window.innerWidth,
     };
   });
-  assert.match(desktopAudit.badge, /^STAGE 3\.0\.(?:9|\d{2,}) · 8 ENGINES$/);
+  assert.match(desktopAudit.badge, /^STAGE 3\.(?:0\.(?:9|\d{2,})|[1-9]\d*(?:\.\d+)?) · 8 ENGINES$/);
   assert.equal(desktopAudit.overflowX, false, 'Desktop 1440x900 must have 0 horizontal overflow');
 });

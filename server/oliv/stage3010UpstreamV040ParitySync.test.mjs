@@ -1261,9 +1261,10 @@ test('Stage 3.0.10 [3]: Global Open Waters AIS precedence, bundledJson disk load
   assert.ok(totalSeedBytes < 600_000);
 
   const studioSrc = readFileSync(path.join(REPO_ROOT, 'src/oliv/chronosStudio.js'), 'utf8');
-  assert.ok(
-    studioSrc.includes("textContent: 'STAGE 3.0.10 · 8 ENGINES'"),
-    'chronosStudio.js must display STAGE 3.0.10 · 8 ENGINES badge',
+  assert.match(
+    studioSrc,
+    /textContent:\s*'STAGE 3\.(?:0\.(?:10|[1-9]\d+)|[1-9]\d*(?:\.\d+)?) · 8 ENGINES'/,
+    'chronosStudio.js must display STAGE 3.0.10+ · 8 ENGINES badge',
   );
 });
 
@@ -1493,7 +1494,10 @@ test(
     assert.equal(mobile.studioClosedOnBoot, true, 'Studio must boot closed on mobile 390x844');
     assert.equal(mobile.closedBootOverflowX, false, 'Mobile 390x844 closed boot must have 0 horizontal overflow');
     assert.equal(mobile.creditsCollideTitle, false, 'Cesium credits must not collide with title bar on 390x844');
-    assert.equal(mobile.badgeText, 'STAGE 3.0.10 · 8 ENGINES');
+    assert.match(
+      mobile.badgeText,
+      /^STAGE 3\.(?:0\.(?:10|[1-9]\d+)|[1-9]\d*(?:\.\d+)?) · 8 ENGINES$/,
+    );
     for (const tab of mobile.tabResults) {
       assert.equal(tab.visible, true, `Mobile Studio tab ${tab.tabId} must open cleanly`);
       assert.equal(tab.overflowX, false, `Mobile Studio tab ${tab.tabId} must have 0 horizontal overflow`);
@@ -1504,7 +1508,10 @@ test(
     assert.equal(desktop.studioClosedOnBoot, true, 'Studio must boot closed on desktop 1440x900');
     assert.equal(desktop.closedBootOverflowX, false, 'Desktop 1440x900 closed boot must have 0 horizontal overflow');
     assert.equal(desktop.creditsCollideTitle, false, 'Cesium credits must not collide with title bar on 1440x900');
-    assert.equal(desktop.badgeText, 'STAGE 3.0.10 · 8 ENGINES');
+    assert.match(
+      desktop.badgeText,
+      /^STAGE 3\.(?:0\.(?:10|[1-9]\d+)|[1-9]\d*(?:\.\d+)?) · 8 ENGINES$/,
+    );
     for (const tab of desktop.tabResults) {
       assert.equal(tab.visible, true, `Desktop Studio tab ${tab.tabId} must open cleanly`);
       assert.equal(tab.overflowX, false, `Desktop Studio tab ${tab.tabId} must have 0 horizontal overflow`);

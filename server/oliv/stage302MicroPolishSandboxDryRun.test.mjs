@@ -261,7 +261,7 @@ test('Stage 3.0.2 Gate 2: tar1090 current-leg splitting, honest TAKEOFF vs TRACK
     return { status: res.statusCode, json: JSON.parse(body) };
   };
 
-  // 1. Verify tar1090 adsb.lol current-leg slice drops leg 1 & labels TAKEOFF (globe.adsb.fi permanently disabled in Stage 3.0.5)
+  // 1. Verify tar1090 adsb.lol current-leg slice drops leg 1 & prioritizes <ORIGIN> DEP (Stage 3.1 Gate 1C) when origin is resolved, or TAKEOFF without origin
   const ac1 = await invoke('/aircraft?icao24=7c1234&origin=ADL&dest=MEL');
   assert.equal(ac1.status, 200);
   assert.equal(ac1.json.source, 'adsb_lol_trace');
@@ -269,9 +269,15 @@ test('Stage 3.0.2 Gate 2: tar1090 current-leg splitting, honest TAKEOFF vs TRACK
   assert.equal(ac1.json.points.length, 4, 'Prior leg must be sliced off at turnaround/gap');
   assert.equal(ac1.json.points[0].onGround, true);
   assert.equal(ac1.json.originStatus.startsOnGround, true);
-  assert.equal(ac1.json.originStatus.labelKind, 'TAKEOFF');
-  assert.equal(ac1.json.originStatus.originLabel, 'QFA682 TAKEOFF');
+  assert.equal(ac1.json.originStatus.labelKind, 'ORIGIN_DEP');
+  assert.equal(ac1.json.originStatus.originLabel, 'ADL DEP');
   assert.equal(ac1.json.originStatus.originArc, null);
+
+  const ac1NoOrigin = await invoke('/aircraft?icao24=7c1234');
+  assert.equal(ac1NoOrigin.status, 200);
+  assert.equal(ac1NoOrigin.json.originStatus.startsOnGround, true);
+  assert.equal(ac1NoOrigin.json.originStatus.labelKind, 'TAKEOFF');
+  assert.equal(ac1NoOrigin.json.originStatus.originLabel, 'QFA682 TAKEOFF');
 
   // 2. Verify adsb.lol fallback airborne start -> TRACK START · FL240 + dashed MEL DEP originArc
   const ac2 = await invoke('/aircraft?icao24=7c5678&origin=MEL&dest=ADL');

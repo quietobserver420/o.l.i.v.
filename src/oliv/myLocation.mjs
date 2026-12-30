@@ -1342,7 +1342,59 @@ export function installMyLocationBeacon(
       if (activePopoverWaypoint) void deletePin(activePopoverWaypoint.id);
     });
 
-    actions.append(renameBtn, copyBtn, toggleAllBtn, deleteBtn);
+    const probeBtn = createOlivNode(doc, 'button');
+    probeBtn.id = 'oliv-wp-pop-probe';
+    probeBtn.type = 'button';
+    probeBtn.className = 'oliv-wp-btn oliv-wp-btn-gold';
+    // i18n-ignore: O.L.I.V. inspect omni-probe action
+    probeBtn.textContent = 'Inspect Omni-Probe';
+    probeBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (!activePopoverWaypoint) return;
+      const wp = activePopoverWaypoint;
+      closePopover();
+      void targetWindow.olivOmniProbe?.inspect?.(wp.lat, wp.lon, {
+        // i18n-ignore: O.L.I.V. Field Pin default label
+        label: wp.label || 'Field Pin',
+      });
+    });
+
+    const chronosBtn = createOlivNode(doc, 'button');
+    chronosBtn.id = 'oliv-wp-pop-chronos';
+    chronosBtn.type = 'button';
+    chronosBtn.className = 'oliv-wp-btn';
+    // i18n-ignore: O.L.I.V. send to chronos studio action
+    chronosBtn.textContent = 'Chronos Studio';
+    chronosBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      if (!activePopoverWaypoint) return;
+      const wp = activePopoverWaypoint;
+      closePopover();
+      if (
+        typeof targetWindow.olivChronosStudio?.openWithCoordinates ===
+        'function'
+      ) {
+        void targetWindow.olivChronosStudio.openWithCoordinates({
+          lat: wp.lat,
+          lon: wp.lon,
+          // i18n-ignore: O.L.I.V. Field Pin default label
+          label: wp.label || 'Field Pin',
+        });
+      } else {
+        void targetWindow.olivChronosStudio?.open?.();
+      }
+    });
+
+    actions.append(
+      renameBtn,
+      copyBtn,
+      probeBtn,
+      chronosBtn,
+      toggleAllBtn,
+      deleteBtn,
+    );
     pop.append(head, meta, catRow, renameRow, actions);
     doc.body.appendChild(pop);
     return pop;
@@ -1467,7 +1519,35 @@ export function installMyLocationBeacon(
     visHint.textContent = pinsVisible
       ? 'Pins visible · auto-clusters at altitude' // i18n-ignore: O.L.I.V. Field Pins visibility hint
       : 'All Field Pins hidden on globe'; // i18n-ignore: O.L.I.V. Field Pins visibility hint
-    toolbarRow.append(toggleVisBtn, visHint);
+    const placePinMapBtn = createOlivNode(doc, 'button');
+    placePinMapBtn.id = 'oliv-pins-place-on-map';
+    placePinMapBtn.type = 'button';
+    placePinMapBtn.className = 'oliv-wp-btn';
+    placePinMapBtn.style.flex = '0 0 auto';
+    // i18n-ignore: O.L.I.V. Place Pin on Map button
+    placePinMapBtn.textContent = '+ Place Pin on Map';
+    placePinMapBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closePinsDrawer();
+      targetWindow.olivPlacePin?.enterReticleMode?.();
+    });
+
+    const coordModalBtn = createOlivNode(doc, 'button');
+    coordModalBtn.id = 'oliv-pins-open-coord-modal';
+    coordModalBtn.type = 'button';
+    coordModalBtn.className = 'oliv-wp-btn';
+    coordModalBtn.style.flex = '0 0 auto';
+    // i18n-ignore: O.L.I.V. Lat Lon DMS coordinate modal button
+    coordModalBtn.textContent = 'Lat, Lon / DMS';
+    coordModalBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      closePinsDrawer();
+      targetWindow.olivPlacePin?.openCoordModal?.();
+    });
+
+    toolbarRow.append(toggleVisBtn, placePinMapBtn, coordModalBtn, visHint);
 
     const catChips = doc.createElement('div');
     catChips.id = 'oliv-pins-category-chips';
@@ -1731,7 +1811,53 @@ export function installMyLocationBeacon(
         void copyWaypointCoords(wp);
       });
 
-      actions.append(catSelect, flyBtn, renameBtn, copyBtn);
+      const probeRowBtn = createOlivNode(doc, 'button');
+      probeRowBtn.type = 'button';
+      probeRowBtn.className = 'oliv-wp-btn oliv-wp-btn-gold';
+      probeRowBtn.setAttribute('data-action', 'omni-probe');
+      probeRowBtn.textContent = 'Omni-Probe'; // i18n-ignore: O.L.I.V. omni-probe row action
+      probeRowBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closePinsDrawer();
+        void targetWindow.olivOmniProbe?.inspect?.(wp.lat, wp.lon, {
+          // i18n-ignore: O.L.I.V. Field Pin default label
+          label: wp.label || 'Field Pin',
+        });
+      });
+
+      const chronosRowBtn = createOlivNode(doc, 'button');
+      chronosRowBtn.type = 'button';
+      chronosRowBtn.className = 'oliv-wp-btn';
+      chronosRowBtn.setAttribute('data-action', 'chronos');
+      chronosRowBtn.textContent = 'Chronos'; // i18n-ignore: O.L.I.V. chronos row action
+      chronosRowBtn.addEventListener('click', (ev) => {
+        ev.preventDefault();
+        ev.stopPropagation();
+        closePinsDrawer();
+        if (
+          typeof targetWindow.olivChronosStudio?.openWithCoordinates ===
+          'function'
+        ) {
+          void targetWindow.olivChronosStudio.openWithCoordinates({
+            lat: wp.lat,
+            lon: wp.lon,
+            // i18n-ignore: O.L.I.V. Field Pin default label
+            label: wp.label || 'Field Pin',
+          });
+        } else {
+          void targetWindow.olivChronosStudio?.open?.();
+        }
+      });
+
+      actions.append(
+        catSelect,
+        flyBtn,
+        probeRowBtn,
+        chronosRowBtn,
+        renameBtn,
+        copyBtn,
+      );
       row.append(top, renameWrap, actions);
       listEl.appendChild(row);
     }

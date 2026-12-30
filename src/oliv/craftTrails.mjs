@@ -93,6 +93,15 @@ export const PICKUP_DOT_HIDE_METERS = 2_500;
 export const ANCHOR_VHOOK_MAX_ANGLE_DEG = 40;
 export const WGS84_SEMI_MAJOR_M = 6_378_137.0;
 export const WGS84_SEMI_MINOR_M = 6_356_752.314245179;
+export const WGS84_SILHOUETTE_SCALE = 0.9995;
+export const SILHOUETTE_CLIP_MIN_ALT_M = 1_200;
+export const MARITIME_GEODESIC_MAX_CHORD_M = 2_000;
+export const OCEANIA_BOUNDS = Object.freeze({
+  minLon: 105,
+  maxLon: 180,
+  minLat: -50,
+  maxLat: -8,
+});
 
 export const FIXED_WING_MIN_SPEED_KT = 110;
 export const LIGHT_AIRCRAFT_MIN_SPACING_M = 120;
@@ -108,11 +117,15 @@ export const SPIKE_REVERSAL_DEG = 130;
 export const SPIKE_CROSS_TRACK_M = 350;
 export const WAKE_UTURN_MIN_DEG = 110;
 export const WAKE_UTURN_MIN_SEGMENTS = 2;
+export const WAKE_TERMINAL_APPROACH_MAX_FIXES = 2;
 export const WAKE_BOW_CLIP_AHEAD_M = -150;
 export const WAKE_BOW_CLIP_XTRACK_M = 3_500;
 export const WAKE_SHORT_HIDE_DOT_KM = 1.5;
 
 export const TAKEOFF_GROUND_ALT_FEET = 2_500;
+export const TAKEOFF_MAX_FIRST_ALT_FEET = 400;
+export const TAKEOFF_AIRFIELD_RADIUS_KM = 8;
+export const TAKEOFF_MIN_AIRBORNE_ALT_FT = 100;
 export const AIRCRAFT_STAGNANT_MIN_MOVE_M = 45;
 export const PLACEHOLDER_CALLSIGN_RE = /^(0+|N\/?A|NONE|NULL|\?+)$/i;
 export const ORIGIN_ARC_MIN_DISTANCE_KM = 15;
@@ -241,9 +254,235 @@ export function computeMeshAltitudeParity({
   };
 }
 
+/**
+ * Stage 3.1 Gate 1C — Stock Visual-Altitude Scaling Curve Parity (`VPCYG`,
+ * `VUAUH`, `R215`): mirrors stock `pickRenderAltitudeM` (`onGround && surfaceM`
+ * -> `geoAltM` -> `baroAltM + geoidN`) + optional clamped mesh datum offset so
+ * historical and live aircraft vertices share identical 3D pitch & elevation.
+ */
+export function computeVisualAltitudeParityM({
+  geoAltM = null,
+  baroAltM = null,
+  onGround = false,
+  surfaceM = null,
+  geoidN = 0,
+  datumOffsetM = 0,
+} = {}) {
+  const gnd = finiteNum(surfaceM);
+  if (onGround === true) {
+    return gnd !== null ? gnd : 0;
+  }
+  const geo = finiteNum(geoAltM);
+  if (geo !== null) {
+    return Math.max(0, geo);
+  }
+  const baro = finiteNum(baroAltM);
+  if (baro !== null) {
+    const n = finiteNum(geoidN) ?? 0;
+    const off = Math.max(-350, Math.min(350, finiteNum(datumOffsetM) ?? 0));
+    return Math.max(0, baro + n + off);
+  }
+  return 0;
+}
+
+/**
+ * Stage 3.1 Gate 1C — Close-Range 3D glTF Aft Tailcone Anchor (`QFA7398`):
+ * Shifts a 3D airliner center point aft by `tailconeOffsetM` meters opposite
+ * `headingDeg` when direct model-matrix `trailAnchorNative` ECEF is unavailable.
+ */
+export function applyAftTailconeOffset(
+  point,
+  { headingDeg = null, tailconeOffsetM = 0 } = {},
+) {
+  if (!point || !Number.isFinite(point.lat) || !Number.isFinite(point.lon)) {
+    return point;
+  }
+  const offsetM = finiteNum(tailconeOffsetM);
+  const hdg = finiteNum(headingDeg);
+  if (offsetM === null || offsetM <= 0 || hdg === null) {
+    return { ...point };
+  }
+  const aftRad = (((hdg + 180) % 360) * Math.PI) / 180;
+  const latRad = (point.lat * Math.PI) / 180;
+  const cosLat = Math.max(1e-4, Math.cos(latRad));
+  const dLatDeg = (Math.cos(aftRad) * offsetM) / METERS_PER_DEG_LAT;
+  const dLonDeg = (Math.sin(aftRad) * offsetM) / (METERS_PER_DEG_LAT * cosLat);
+  return {
+    ...point,
+    lat: Math.max(-89.999, Math.min(89.999, point.lat + dLatDeg)),
+    lon: wrapLongitude180(point.lon + dLonDeg),
+    tailconeOffsetAppliedM: Math.round(offsetM * 10) / 10,
+  };
+}
+
+/**
+ * Stage 3.1 Gate 1A — Client Historical Per-Point `baroAltM` Normalizer:
+ * Maps `"ground"` / `<= 0` -> `0`, converts feet -> meters `baroAltM`, and
+ * interpolates isolated missing interior points strictly between adjacent
+ * historical waypoints (never pulling cruise FL370 onto climb vertices).
+ */
+export function normalizeHistoricalBaroAltitudes(points = []) {
+  if (!Array.isArray(points) || points.length === 0) return [];
+  const out = points.map((pt) => {
+    if (!pt || typeof pt !== 'object') return pt;
+    const rawStr = String(pt.alt_baro ?? pt.alt ?? '')
+      .trim()
+      .toLowerCase();
+    const isGnd = pt.onGround === true || rawStr === 'ground';
+    let baroM = null;
+    if (isGnd) {
+      baroM = 0;
+    } else if (finiteNum(pt.baroAltM) !== null) {
+      baroM = Math.max(0, Math.round(finiteNum(pt.baroAltM) * 10) / 10);
+    } else if (finiteNum(pt.baroAltFt ?? pt.altFt ?? pt.alt_baro) !== null) {
+      const ft = finiteNum(pt.baroAltFt ?? pt.altFt ?? pt.alt_baro);
+      baroM = ft <= 0 ? 0 : Math.round(ft * 0.3048 * 10) / 10;
+    } else if (finiteNum(pt.altMeters) !== null) {
+      const am = finiteNum(pt.altMeters);
+      baroM = am <= 0 ? 0 : Math.round(am * 10) / 10;
+    }
+    if (baroM === null) return { ...pt };
+    return {
+      ...pt,
+      altMeters: Math.max(0, Math.round(baroM)),
+      baroAltM: baroM,
+      baroAltFt: Math.round(baroM * FEET_PER_METER),
+      ...(isGnd ? { onGround: true } : {}),
+    };
+  });
+  for (let i = 0; i < out.length; i += 1) {
+    const cur = out[i];
+    if (!cur || finiteNum(cur.baroAltM) !== null) continue;
+    let prevIdx = -1;
+    for (let p = i - 1; p >= 0; p -= 1) {
+      if (out[p] && finiteNum(out[p].baroAltM) !== null) {
+        prevIdx = p;
+        break;
+      }
+    }
+    let nextIdx = -1;
+    for (let q = i + 1; q < out.length; q += 1) {
+      if (out[q] && finiteNum(out[q].baroAltM) !== null) {
+        nextIdx = q;
+        break;
+      }
+    }
+    if (prevIdx >= 0 && nextIdx >= 0) {
+      const a = out[prevIdx];
+      const b = out[nextIdx];
+      const spanT = (b.t || nextIdx) - (a.t || prevIdx);
+      const frac =
+        spanT > 0
+          ? Math.max(0, Math.min(1, ((cur.t || i) - (a.t || prevIdx)) / spanT))
+          : (i - prevIdx) / (nextIdx - prevIdx);
+      const interpM =
+        Math.round((a.baroAltM + (b.baroAltM - a.baroAltM) * frac) * 10) / 10;
+      cur.baroAltM = Math.max(0, interpM);
+      cur.altMeters = Math.max(0, Math.round(interpM));
+      cur.baroAltFt = Math.round(cur.baroAltM * FEET_PER_METER);
+    } else if (prevIdx >= 0) {
+      cur.baroAltM = out[prevIdx].baroAltM;
+      cur.altMeters = Math.round(out[prevIdx].baroAltM);
+      cur.baroAltFt = Math.round(cur.baroAltM * FEET_PER_METER);
+    }
+  }
+  return out;
+}
+
+/**
+ * Stage 3.1 Gate 1B — Client Geodesic Wake Chord Subdivision (`<= 2 km`) so
+ * zoomed-out ocean wakes never sag below Earth's curved depth buffer.
+ */
+export function densifyClientGeodesicWakeChords(
+  points = [],
+  { maxStepM = MARITIME_GEODESIC_MAX_CHORD_M, maxTotalPoints = 1_536 } = {},
+) {
+  if (!Array.isArray(points) || points.length < 2) {
+    return Array.isArray(points) ? [...points] : [];
+  }
+  const limitM = Math.max(
+    250,
+    Number(maxStepM) || MARITIME_GEODESIC_MAX_CHORD_M,
+  );
+  const toRad = Math.PI / 180;
+  const toDeg = 180 / Math.PI;
+  const out = [points[0]];
+  for (let i = 1; i < points.length; i += 1) {
+    const a = points[i - 1];
+    const b = points[i];
+    if (
+      !a ||
+      !b ||
+      !Number.isFinite(a.lat) ||
+      !Number.isFinite(a.lon) ||
+      !Number.isFinite(b.lat) ||
+      !Number.isFinite(b.lon)
+    ) {
+      continue;
+    }
+    const distM = haversineMeters(a.lat, a.lon, b.lat, b.lon);
+    if (distM > limitM && out.length < maxTotalPoints) {
+      const rem = Math.max(
+        1,
+        maxTotalPoints - out.length - (points.length - i),
+      );
+      const steps = Math.min(Math.ceil(distM / limitM), Math.max(1, rem + 1));
+      if (steps >= 2) {
+        const lat1 = a.lat * toRad;
+        const lon1 = a.lon * toRad;
+        const lat2 = b.lat * toRad;
+        const lon2 = b.lon * toRad;
+        const x1 = Math.cos(lat1) * Math.cos(lon1);
+        const y1 = Math.cos(lat1) * Math.sin(lon1);
+        const z1 = Math.sin(lat1);
+        const x2 = Math.cos(lat2) * Math.cos(lon2);
+        const y2 = Math.cos(lat2) * Math.sin(lon2);
+        const z2 = Math.sin(lat2);
+        const dot = Math.max(-1, Math.min(1, x1 * x2 + y1 * y2 + z1 * z2));
+        const omega = Math.acos(dot);
+        const sinOmega = Math.sin(omega);
+        const t1 = Number.isFinite(a.t) ? a.t : 0;
+        const t2 = Number.isFinite(b.t) ? b.t : t1;
+        for (let k = 1; k < steps; k += 1) {
+          const u = k / steps;
+          let latDeg;
+          let lonDeg;
+          if (sinOmega < 1e-6) {
+            latDeg = a.lat + (b.lat - a.lat) * u;
+            lonDeg = wrapLongitude180(
+              a.lon + shortestDeltaLon(a.lon, b.lon) * u,
+            );
+          } else {
+            const w1 = Math.sin((1 - u) * omega) / sinOmega;
+            const w2 = Math.sin(u * omega) / sinOmega;
+            const x = w1 * x1 + w2 * x2;
+            const y = w1 * y1 + w2 * y2;
+            const z = w1 * z1 + w2 * z2;
+            latDeg = Math.atan2(z, Math.hypot(x, y)) * toDeg;
+            lonDeg = wrapLongitude180(Math.atan2(y, x) * toDeg);
+          }
+          out.push({
+            t: Math.round((t1 + (t2 - t1) * u) * 10) / 10,
+            lat: Math.round(latDeg * 1e6) / 1e6,
+            lon: Math.round(lonDeg * 1e6) / 1e6,
+            altMeters: 0,
+            source: 'maritime_geodesic_subdiv',
+          });
+        }
+      }
+    }
+    out.push(b);
+  }
+  return out;
+}
+
 const METERS_PER_DEG_LAT = (EARTH_RADIUS_M * Math.PI) / 180;
 const INV_WGS84_A = 1 / WGS84_SEMI_MAJOR_M;
 const INV_WGS84_B = 1 / WGS84_SEMI_MINOR_M;
+const INV_WGS84_SILHOUETTE_A =
+  1 / (WGS84_SILHOUETTE_SCALE * WGS84_SEMI_MAJOR_M);
+const INV_WGS84_SILHOUETTE_B =
+  1 / (WGS84_SILHOUETTE_SCALE * WGS84_SEMI_MINOR_M);
 
 /**
  * Wrap any longitude in degrees cleanly into `[-180, 180]`.
@@ -1570,6 +1809,163 @@ export function isWgs84EllipsoidOccluded(cameraEcef, targetEcef) {
 }
 
 /**
+ * Stage 3.1 Gate 1C — Closed-Form WGS84 Globe-Silhouette Ray Clipping (`QFA941`,
+ * `CSN3052`, `RCH1802`):
+ * Maps camera ECEF `C` and elevated vertex ECEF `P` into `0.9995`-scaled WGS84
+ * unit-sphere coordinates (`x~ = x / (0.9995*a)`, `y~ = y / (0.9995*a)`,
+ * `z~ = z / (0.9995*b)`) and evaluates ray `R~(t) = C~ + t * (P~ - C~)`:
+ *   `A = D~ . D~`, `B = 2 * (C~ . D~)`, `C0 = C~ . C~ - 1`, `Delta = B^2 - 4 A C0`.
+ * A vertex is visible ONLY when `Delta >= 0 && B < 0 && (-B - sqrt(Delta)) / (2 A) >= 1.0`,
+ * guaranteeing vertices neither bleed through Earth's far side nor float in black
+ * starry sky above the horizon limb. Performs 0 heap allocations.
+ */
+export function isVertexVisibleOnWgs84Silhouette(
+  cameraEcef,
+  vertexEcef,
+  { scale = WGS84_SILHOUETTE_SCALE } = {},
+) {
+  if (!cameraEcef || !vertexEcef) return true;
+  const invA =
+    scale === WGS84_SILHOUETTE_SCALE
+      ? INV_WGS84_SILHOUETTE_A
+      : 1 / (scale * WGS84_SEMI_MAJOR_M);
+  const invB =
+    scale === WGS84_SILHOUETTE_SCALE
+      ? INV_WGS84_SILHOUETTE_B
+      : 1 / (scale * WGS84_SEMI_MINOR_M);
+  const cx = cameraEcef.x * invA;
+  const cy = cameraEcef.y * invA;
+  const cz = cameraEcef.z * invB;
+  const px = vertexEcef.x * invA;
+  const py = vertexEcef.y * invA;
+  const pz = vertexEcef.z * invB;
+  if (
+    !Number.isFinite(cx) ||
+    !Number.isFinite(cy) ||
+    !Number.isFinite(cz) ||
+    !Number.isFinite(px) ||
+    !Number.isFinite(py) ||
+    !Number.isFinite(pz)
+  ) {
+    return true;
+  }
+  const dx = px - cx;
+  const dy = py - cy;
+  const dz = pz - cz;
+  const A = dx * dx + dy * dy + dz * dz;
+  if (A <= 1e-18) return true;
+  const B = 2 * (cx * dx + cy * dy + cz * dz);
+  const C0 = cx * cx + cy * cy + cz * cz - 1;
+  const delta = B * B - 4 * A * C0;
+  if (delta < 0 || B >= 0) return false;
+  const t1 = (-B - Math.sqrt(delta)) / (2 * A);
+  return t1 >= 1.0;
+}
+
+/**
+ * Filter/clip elevated (`> 1,200 m`) vertices against the closed-form WGS84
+ * globe-silhouette ray test so distant high-altitude trail and origin-arc
+ * vertices never float in starry sky above the horizon limb or bleed through Earth.
+ */
+export function clipElevatedVerticesToWgs84Silhouette(
+  vertices = [],
+  cameraEcef = null,
+  { minAltM = SILHOUETTE_CLIP_MIN_ALT_M, scale = WGS84_SILHOUETTE_SCALE } = {},
+) {
+  if (!Array.isArray(vertices) || vertices.length === 0) {
+    return { visibleVertices: [], clippedCount: 0, limbClipped: false };
+  }
+  if (!cameraEcef) {
+    return {
+      visibleVertices: vertices.slice(),
+      clippedCount: 0,
+      limbClipped: false,
+    };
+  }
+  const visibleVertices = [];
+  let clippedCount = 0;
+  for (let i = 0; i < vertices.length; i += 1) {
+    const v = vertices[i];
+    if (!v || !Number.isFinite(v.lat) || !Number.isFinite(v.lon)) continue;
+    const altM = resolveVertexRenderAltM(v);
+    const ecef = geodeticToWgs84Ecef(v.lat, v.lon, altM);
+    const ok =
+      altM > minAltM
+        ? isVertexVisibleOnWgs84Silhouette(cameraEcef, ecef, { scale })
+        : !isWgs84EllipsoidOccluded(cameraEcef, ecef);
+    if (ok) {
+      visibleVertices.push(v);
+    } else {
+      clippedCount += 1;
+    }
+  }
+  return {
+    visibleVertices,
+    clippedCount,
+    limbClipped: clippedCount > 0,
+  };
+}
+
+/**
+ * Stage 3.1 Gate 1C — Viewport Horizontal & Top-Left Toast Clamps (`VGA DEP`, `DUKE50`):
+ *  - Clamps `DEP` / `TAKEOFF` pill screen X horizontally within
+ *    `[Math.ceil(pillHalfW + 12), viewportWidth - Math.ceil(pillHalfW + 12)]`.
+ *  - Hides the pill cleanly when `screenY < 104 px` OR when overlapping active
+ *    top-left status/toast banners (`screenY < 235 px && screenX < 320 px`).
+ */
+export function computeClampedTrailPillScreenPos({
+  screenX,
+  screenY,
+  pillWidthPx = 76,
+  viewportWidth = 1440,
+  minTopY = 104,
+  toastMaxY = 235,
+  toastMaxX = 320,
+  edgeMarginPx = 12,
+  activeTopLeftToast = true,
+} = {}) {
+  if (!Number.isFinite(screenX) || !Number.isFinite(screenY)) {
+    return {
+      visible: false,
+      hiddenByTopHud: false,
+      hiddenByToast: false,
+      clampedX: NaN,
+      clampedY: NaN,
+      pixelOffsetAdjustX: 0,
+    };
+  }
+  const hiddenByTopHud = screenY < minTopY;
+  const hiddenByToast = Boolean(
+    activeTopLeftToast && screenY < toastMaxY && screenX < toastMaxX,
+  );
+  if (hiddenByTopHud || hiddenByToast) {
+    return {
+      visible: false,
+      hiddenByTopHud,
+      hiddenByToast,
+      clampedX: screenX,
+      clampedY: screenY,
+      pixelOffsetAdjustX: 0,
+    };
+  }
+  const pillHalfW = Math.max(8, (Number(pillWidthPx) || 76) * 0.5);
+  const pad = Math.ceil(pillHalfW + edgeMarginPx);
+  const vpW = Math.max(pad * 2, Number(viewportWidth) || 1440);
+  const minX = pad;
+  const maxX = Math.max(minX, vpW - pad);
+  const clampedX = Math.max(minX, Math.min(maxX, screenX));
+  return {
+    visible: true,
+    hiddenByTopHud: false,
+    hiddenByToast: false,
+    clampedX,
+    clampedY: screenY,
+    pixelOffsetAdjustX: Math.round((clampedX - screenX) * 10) / 10,
+    horizontallyClamped: Math.abs(clampedX - screenX) > 0.5,
+  };
+}
+
+/**
  * Stage 3.0.8 — Surface-Subpoint `EllipsoidalOccluder` Geodesic-Shell Origin Arc
  * (`JST185` `PER -> CHC` FL350 horizon sky-hook fix):
  *  - Samples `<ORIGIN> DEP` great-circle arcs at `<= 20 km` geodesic steps (up to
@@ -1690,11 +2086,24 @@ export function buildSurfaceClippedOriginArc({
     };
   }
 
-  const isSurfaceOccluded = (pt) =>
-    isWgs84EllipsoidOccluded(
-      cameraEcef,
-      geodeticToWgs84Ecef(pt.lat, pt.lon, 0),
-    );
+  const isSurfaceOccluded = (pt) => {
+    if (
+      isWgs84EllipsoidOccluded(
+        cameraEcef,
+        geodeticToWgs84Ecef(pt.lat, pt.lon, 0),
+      )
+    ) {
+      return true;
+    }
+    const altM = resolveVertexRenderAltM(pt);
+    if (altM > SILHOUETTE_CLIP_MIN_ALT_M) {
+      return !isVertexVisibleOnWgs84Silhouette(
+        cameraEcef,
+        geodeticToWgs84Ecef(pt.lat, pt.lon, altM),
+      );
+    }
+    return false;
+  };
 
   // Walk backward from visible aircraft end (`steps`) toward origin (`0`) so
   // any far-side origin behind Earth's sea-level limb clips cleanly at the limb.
@@ -1922,18 +2331,23 @@ export function shouldHidePickupDot(distMeters = NaN, screenDistPx = NaN) {
 }
 
 /**
- * Stage 3.0.8 — AIS 6-bit vessel name sanitizer (`SUSANI???0` -> `SUSANI`):
- * Strips trailing `@` padding and corrupt `???` transponder decode tails.
+ * Stage 3.0.8 / 3.1 Gate 1B — AIS 6-bit vessel name & destination sanitizer
+ * (`SUSANI???0` -> `SUSANI`, `MEL\uFFFDGEX` -> `MEL GEX`):
+ * Strips/replaces `\uFFFD` replacement diamonds, C0/C1 control artifacts,
+ * trailing `@` padding, and corrupt `???` transponder decode tails.
  */
 export function sanitizeClientVesselName(rawName) {
   if (rawName === null || rawName === undefined) return '';
   return String(rawName)
+    .replace(/[\uFFFD\x00-\x1F\x7F-\x9F]+/g, ' ')
     .replace(/@+$/g, '')
     .replace(/\s*\?{2,}[0-9@?]*$/g, '')
     .replace(/\?{2,}/g, ' ')
     .replace(/\s{2,}/g, ' ')
     .trim();
 }
+
+export const sanitizeClientAisText = sanitizeClientVesselName;
 
 /**
  * Stage 3.0.8 — Unclipped Top-Right Vessel Card Header Status Formatter:
@@ -2009,36 +2423,92 @@ export function sanitizeAircraftDisplayCallsign(
   return cleanHex || '';
 }
 
+const CLIENT_CARRIER_ALIAS_MAP = Object.freeze({
+  QLK: Object.freeze(['QFA', 'NWK']),
+  QFA: Object.freeze(['QLK', 'NWK', 'JTE']),
+  NWK: Object.freeze(['QFA', 'QLK']),
+  JTE: Object.freeze(['QFA', 'QLK']),
+  VOZ: Object.freeze(['VARA']),
+  VARA: Object.freeze(['VOZ']),
+  RXA: Object.freeze(['ZL']),
+  ZL: Object.freeze(['RXA']),
+});
+
 /**
- * Expand airline callsign route aliases for route lookup fallback (strictly
- * gated through the 3-invariant kinematic corridor validator):
- *  - Australian regional (`QLKxxxx -> QFAxxxx`, `NWKxxxx -> QFAxxxx`)
- *  - Leading-zero flight numbers (`VOZ092 -> VOZ92`, `AMX090 -> AMX90`, `JST044 -> JST44`)
+ * Stage 3.0.7 / 3.1 Gate 1A — Expand bidirectional regional subsidiary,
+ * leading-zero, and Oceania `VH-` GA registration aliases for browser route
+ * lookup fallback (strictly gated through the 3-invariant kinematic validator):
+ *  - `QLK#### <-> QFA####`, `VOZ <-> VARA`, `JTE`, `NWK`, `RXA <-> ZL`
+ *  - Leading-zero flight numbers (`VOZ092 -> VOZ92`, `QLK0154 -> QFA154`)
+ *  - 3-letter AU `VH-` GA suffixes inside Oceania (`lon 105..180, lat -50..-8`, e.g. `UZY -> VH-UZY`)
  */
-export function expandClientCallsignAliases(rawCallsign) {
-  const clean = String(rawCallsign || '')
+export function expandClientCallsignAliases(
+  rawCallsign,
+  { lat = null, lon = null, registration = '' } = {},
+) {
+  const rawUpper = String(rawCallsign || '')
     .trim()
-    .toUpperCase()
-    .replace(/[^A-Z0-9]/g, '');
+    .toUpperCase();
+  const clean = rawUpper.replace(/[^A-Z0-9]/g, '');
   if (!clean || PLACEHOLDER_CALLSIGN_RE.test(clean)) return [];
   const aliases = [];
   const addAlias = (cand) => {
-    if (cand && cand !== clean && !aliases.includes(cand)) {
-      aliases.push(cand);
+    const token = String(cand || '')
+      .trim()
+      .toUpperCase();
+    if (
+      token &&
+      token !== clean &&
+      token !== rawUpper &&
+      !aliases.includes(token)
+    ) {
+      aliases.push(token);
     }
   };
-  const leadZeroMatch = clean.match(/^([A-Z]{3})0+(\d+[A-Z]?)$/);
+  const leadZeroMatch = clean.match(/^([A-Z]{2,4})0+(\d+[A-Z]?)$/);
   if (leadZeroMatch) {
     addAlias(`${leadZeroMatch[1]}${leadZeroMatch[2]}`);
   }
-  const qLinkMatch = clean.match(/^(?:QLK|NWK)(\d{1,4}[A-Z]?)$/);
-  if (qLinkMatch) {
-    const qfaAlias = `QFA${qLinkMatch[1]}`;
-    addAlias(qfaAlias);
-    const qfaLeadZero = qfaAlias.match(/^([A-Z]{3})0+(\d+[A-Z]?)$/);
-    if (qfaLeadZero) {
-      addAlias(`${qfaLeadZero[1]}${qfaLeadZero[2]}`);
+  const carrierMatch = clean.match(
+    /^(QLK|QFA|NWK|JTE|VOZ|VARA|RXA|ZL)(\d{1,4}[A-Z]?)$/,
+  );
+  if (carrierMatch) {
+    const prefix = carrierMatch[1];
+    const flightNum = carrierMatch[2];
+    const strippedNum = flightNum.replace(/^0+(?=\d)/, '');
+    const targets = CLIENT_CARRIER_ALIAS_MAP[prefix] || [];
+    for (let i = 0; i < targets.length; i += 1) {
+      addAlias(`${targets[i]}${flightNum}`);
+      if (strippedNum && strippedNum !== flightNum) {
+        addAlias(`${targets[i]}${strippedNum}`);
+      }
     }
+  }
+  const latNum = finiteNum(lat);
+  const lonNum = finiteNum(lon);
+  const inOceania =
+    latNum !== null &&
+    lonNum !== null &&
+    lonNum >= OCEANIA_BOUNDS.minLon &&
+    lonNum <= OCEANIA_BOUNDS.maxLon &&
+    latNum >= OCEANIA_BOUNDS.minLat &&
+    latNum <= OCEANIA_BOUNDS.maxLat;
+  const vhMatch =
+    rawUpper.match(/^VH-?([A-Z]{3})$/) || clean.match(/^VH([A-Z]{3})$/);
+  if (vhMatch) {
+    addAlias(`VH-${vhMatch[1]}`);
+    addAlias(`VH${vhMatch[1]}`);
+    addAlias(vhMatch[1]);
+  } else if (inOceania && /^[A-Z]{3}$/.test(clean)) {
+    addAlias(`VH-${clean}`);
+    addAlias(`VH${clean}`);
+  }
+  const cleanReg = String(registration || '')
+    .trim()
+    .toUpperCase();
+  if (cleanReg && !PLACEHOLDER_CALLSIGN_RE.test(cleanReg)) {
+    addAlias(cleanReg);
+    addAlias(cleanReg.replace(/[^A-Z0-9]/g, ''));
   }
   return aliases;
 }
@@ -2326,16 +2796,16 @@ export function computeWakeLengthKm(points = []) {
 }
 
 /**
- * Stage 3.0.6 — Maritime Racetrack U-Turn Bow Trim (`W TRADER` Newcastle fix)
- * & Short-Wake Start-Dot Suppression (`YANGZE 51` `< 1.5 km` fix):
- *  - Scans wake history backward from the hull for any major course reversal
- *    (`turn angle > 110°` sustained across `>= 2` segments).
- *  - Renders ONLY the active post-reversal leg in bright cyan (`OBSERVED`, alpha `1.0`).
- *  - Clips/suppresses older pre-reversal vertices lying in the forward bow
- *    half-plane corridor (`dot(P_i - P_hull, u_heading) > -150 m` within
- *    `3.5 km` cross-track of the forward bow ray).
- *  - Emits any remaining non-overlapping pre-reversal tail as `PRE_REVERSAL_DIM`
- *    (dim slate `alpha 0.22`) so bright cyan wakes NEVER project ahead of a ship's bow.
+ * Stage 3.0.6 / 3.1 Gate 1B — Terminal Hull-Approach U-Turn Trim (`PV WARNA`
+ * harbour pilot-boat wake retention) & Short-Wake Start-Dot Suppression
+ * (`YANGZE 51` `< 1.5 km`):
+ *  - Restricts `> 110°` U-turn trimming strictly to the final 1–2 hull-approach
+ *    fixes (`terminalApproachMaxFixes = 2`) so multi-trip harbour pilot boats
+ *    (`PV WARNA`) and coastal ferries keep their full observed wakes intact.
+ *  - When an immediate terminal hull-approach reversal is detected within the
+ *    final `<= 2` fixes (or explicit `fullRacetrackScan: true`), clips any
+ *    pre-reversal vertices protruding into the forward bow half-plane corridor
+ *    and emits non-overlapping prior segments as `PRE_REVERSAL_DIM`.
  *  - Sets `hideStartDot: true` whenever rendered wake length `< 1.5 km`.
  */
 export function trimMaritimeRacetrackWake(
@@ -2344,6 +2814,8 @@ export function trimMaritimeRacetrackWake(
     headingDeg = null,
     uturnDeg = WAKE_UTURN_MIN_DEG,
     minReversalSegments = WAKE_UTURN_MIN_SEGMENTS,
+    terminalApproachMaxFixes = WAKE_TERMINAL_APPROACH_MAX_FIXES,
+    fullRacetrackScan = false,
     bowAheadMinM = WAKE_BOW_CLIP_AHEAD_M,
     bowCrossTrackMaxM = WAKE_BOW_CLIP_XTRACK_M,
     shortWakeHideDotKm = WAKE_SHORT_HIDE_DOT_KM,
@@ -2388,9 +2860,57 @@ export function trimMaritimeRacetrackWake(
   }
   if (effHeading !== null) effHeading = ((effHeading % 360) + 360) % 360;
 
-  // Scan backward from hull to locate sustained (> 110 deg across >= 2 segments) reversal
+  // Stage 3.1 Gate 1B: Restrict > 110 deg U-turn trimming strictly to the final
+  // 1-2 hull-approach fixes so multi-trip harbour pilot boats (PV WARNA) retain
+  // their complete multi-leg wakes.
   let reversalIndex = -1;
-  if (effHeading !== null && segList.length >= minReversalSegments + 1) {
+  const maxApproachFixes = fullRacetrackScan
+    ? Infinity
+    : Math.max(
+        1,
+        Number(terminalApproachMaxFixes) || WAKE_TERMINAL_APPROACH_MAX_FIXES,
+      );
+  if (!fullRacetrackScan && effHeading !== null && segList.length >= 2) {
+    // Check ONLY the final 1-2 hull-approach fixes for a > 110 deg terminal hook
+    const minSegIdx = Math.max(0, segList.length - maxApproachFixes);
+    let terminalTrimStartIdx = -1;
+    for (let s = segList.length - 1; s >= minSegIdx; s -= 1) {
+      const diff = angleDiffDeg(segList[s].bearing, effHeading);
+      if (diff > uturnDeg) {
+        terminalTrimStartIdx = segList[s].startIdx;
+      } else {
+        break;
+      }
+    }
+    if (
+      terminalTrimStartIdx > 0 &&
+      valid.length - 1 - terminalTrimStartIdx <= maxApproachFixes
+    ) {
+      // Trim strictly the final 1-2 reversed hull-approach fixes while keeping
+      // the rest of the observed wake cleanly connected to the hull!
+      const trimmedObserved = [...valid.slice(0, terminalTrimStartIdx), hull];
+      const totalWakeLengthKm = computeWakeLengthKm(trimmedObserved);
+      return {
+        hasReversal: true,
+        terminalApproachTrimmed: true,
+        trimmedTerminalFixCount: valid.length - trimmedObserved.length,
+        reversalIndex: terminalTrimStartIdx,
+        activePoints: trimmedObserved,
+        clippedBowVertexCount: valid.length - trimmedObserved.length,
+        dimSegments: [],
+        segments:
+          trimmedObserved.length >= 2
+            ? [{ kind: 'OBSERVED', points: trimmedObserved }]
+            : [],
+        totalWakeLengthKm,
+        hideStartDot: totalWakeLengthKm < shortWakeHideDotKm,
+      };
+    }
+  } else if (
+    fullRacetrackScan &&
+    effHeading !== null &&
+    segList.length >= minReversalSegments + 1
+  ) {
     let reversedRun = 0;
     let firstReversedSegPos = -1;
     for (let s = segList.length - 1; s >= 0; s -= 1) {
@@ -2399,7 +2919,6 @@ export function trimMaritimeRacetrackWake(
         if (reversedRun === 0) firstReversedSegPos = s;
         reversedRun += 1;
         if (reversedRun >= minReversalSegments) {
-          // Apex where post-reversal active leg begins
           const nextSeg = segList[firstReversedSegPos + 1];
           reversalIndex = nextSeg
             ? nextSeg.startIdx
@@ -2417,6 +2936,8 @@ export function trimMaritimeRacetrackWake(
     const totalWakeLengthKm = computeWakeLengthKm(valid);
     return {
       hasReversal: false,
+      terminalApproachTrimmed: false,
+      trimmedTerminalFixCount: 0,
       reversalIndex: -1,
       activePoints: valid,
       clippedBowVertexCount: 0,
@@ -2471,6 +2992,8 @@ export function trimMaritimeRacetrackWake(
 
   return {
     hasReversal: true,
+    terminalApproachTrimmed: false,
+    trimmedTerminalFixCount: 0,
     reversalIndex,
     activePoints,
     clippedBowVertexCount,
@@ -3452,9 +3975,14 @@ export function lockTrailToRenderedIcon(
 }
 
 /**
- * Honest `TAKEOFF` vs `TRACK START · FLxxx / xxxx ft` label classification and
- * departure-airport dashed geodesic origin arc builder (including Stage 3.0.5
- * 1-point direct `ORIGIN DEP -> P_icon` continuity).
+ * Stage 3.0.5 / 3.1 Gate 1C — Honest Airborne-Only `TAKEOFF` vs `<ORIGIN> DEP`
+ * vs `TRACK START · FLxxx / xxxx ft` classification and departure-airport
+ * dashed geodesic origin arc builder:
+ *  - Renders `<CALLSIGN> TAKEOFF` ONLY when the aircraft is currently airborne
+ *    (`!onGround && altFt > 100`, blocking parked/landed airframes like `MMF19`)
+ *    AND its earliest observed fix began `<= 400 ft` within `8 km` of an
+ *    airport/helipad.
+ *  - Prefers `<ORIGIN> DEP` whenever an origin airport is resolved (`JST577`).
  */
 export function classifyAircraftOrigin(
   points = [],
@@ -3465,26 +3993,42 @@ export function classifyAircraftOrigin(
     arcColor = '#F59E0B',
     directOriginArcToIcon = false,
     iconPoint = null,
+    currentOnGround = null,
+    currentAltFt = null,
+    isCurrentlyAirborne = null,
+    nearestAirfieldDistKm = null,
   } = {},
 ) {
+  const list = Array.isArray(points) ? points : [];
   const first =
     directOriginArcToIcon &&
     iconPoint &&
     Number.isFinite(iconPoint.lat) &&
     Number.isFinite(iconPoint.lon)
       ? iconPoint
-      : Array.isArray(points) && points.length > 0
-        ? points[0]
+      : list.length > 0
+        ? list[0]
         : iconPoint &&
             Number.isFinite(iconPoint.lat) &&
             Number.isFinite(iconPoint.lon)
           ? iconPoint
           : null;
+  const latest =
+    iconPoint &&
+    Number.isFinite(iconPoint.lat) &&
+    Number.isFinite(iconPoint.lon)
+      ? iconPoint
+      : list.length > 0
+        ? list[list.length - 1]
+        : first;
   const cleanCall = sanitizeAircraftDisplayCallsign(callsign);
   const prefix = cleanCall ? `${cleanCall} ` : '';
   if (!first) {
     return {
       startsOnGround: false,
+      isCurrentlyAirborne: false,
+      suppressTakeoffPill: false,
+      preferOriginDep: false,
       firstAltFeet: null,
       labelKind: 'TRACK_START',
       originLabel: `${prefix}TRACK START`,
@@ -3495,15 +4039,95 @@ export function classifyAircraftOrigin(
     finiteNum(first.baroAltM) ??
     (finiteNum(first.altMeters) !== null ? finiteNum(first.altMeters) : null);
   const firstAltFeet =
-    firstBaroM !== null ? Math.round(firstBaroM * FEET_PER_METER) : null;
+    first.onGround === true
+      ? 0
+      : finiteNum(first.baroAltFt) !== null
+        ? Math.round(finiteNum(first.baroAltFt))
+        : firstBaroM !== null
+          ? Math.round(firstBaroM * FEET_PER_METER)
+          : null;
+
+  const latestBaroM = latest
+    ? (finiteNum(latest.baroAltM) ??
+      (finiteNum(latest.altMeters) !== null
+        ? finiteNum(latest.altMeters)
+        : null))
+    : null;
+  const effCurrentAltFt =
+    finiteNum(currentAltFt) ??
+    (latest?.onGround === true
+      ? 0
+      : finiteNum(latest?.baroAltFt) !== null
+        ? Math.round(finiteNum(latest.baroAltFt))
+        : latestBaroM !== null
+          ? Math.round(latestBaroM * FEET_PER_METER)
+          : null);
+  const effOnGround =
+    currentOnGround === true ||
+    (currentOnGround !== false &&
+      (latest?.onGround === true ||
+        (effCurrentAltFt !== null &&
+          effCurrentAltFt <= TAKEOFF_MIN_AIRBORNE_ALT_FT)));
+  const effAirborne =
+    typeof isCurrentlyAirborne === 'boolean'
+      ? isCurrentlyAirborne && !effOnGround
+      : !effOnGround &&
+        (effCurrentAltFt === null ||
+          effCurrentAltFt > TAKEOFF_MIN_AIRBORNE_ALT_FT);
+
+  const originDistKm =
+    originAirport &&
+    Number.isFinite(originAirport.lat) &&
+    Number.isFinite(originAirport.lon)
+      ? haversineMeters(
+          originAirport.lat,
+          originAirport.lon,
+          first.lat,
+          first.lon,
+        ) / 1000
+      : null;
+  const withinAirfieldRadius = Number.isFinite(nearestAirfieldDistKm)
+    ? nearestAirfieldDistKm <= TAKEOFF_AIRFIELD_RADIUS_KM
+    : originDistKm !== null
+      ? originDistKm <= TAKEOFF_AIRFIELD_RADIUS_KM
+      : typeof serverOriginStatus?.nearAirfield === 'boolean'
+        ? serverOriginStatus.nearAirfield
+        : true;
+
+  const firstWithinTakeoffThreshold = Boolean(
+    first.onGround === true ||
+    (firstAltFeet !== null && firstAltFeet <= TAKEOFF_MAX_FIRST_ALT_FEET),
+  );
   const startsOnGround = Boolean(
     !directOriginArcToIcon &&
-    (first.onGround === true ||
-      (firstAltFeet !== null && firstAltFeet < TAKEOFF_GROUND_ALT_FEET)),
+    effAirborne &&
+    firstWithinTakeoffThreshold &&
+    withinAirfieldRadius,
   );
 
+  const depCode =
+    originAirport &&
+    Number.isFinite(originAirport.lat) &&
+    Number.isFinite(originAirport.lon)
+      ? originAirport.iata || originAirport.icao || originAirport.code || ''
+      : '';
+  const preferOriginDep = Boolean(startsOnGround && depCode);
+
+  let labelKind = 'TRACK_START';
   let originLabel = `${prefix}TAKEOFF`;
-  if (!startsOnGround) {
+  let suppressTakeoffPill = false;
+  if (!effAirborne) {
+    labelKind = 'GROUNDED';
+    originLabel = '';
+    suppressTakeoffPill = true;
+  } else if (preferOriginDep) {
+    labelKind = 'ORIGIN_DEP';
+    originLabel = `${depCode} DEP`; // i18n-ignore: aviation departure code
+  } else if (startsOnGround) {
+    labelKind = 'TAKEOFF';
+    originLabel = `${prefix}TAKEOFF`;
+  } else {
+    labelKind = 'TRACK_START';
     if (firstAltFeet !== null && firstAltFeet >= 10_000) {
       const fl = String(Math.round(firstAltFeet / 100)).padStart(3, '0');
       originLabel = `${prefix}TRACK START · FL${fl}`;
@@ -3515,35 +4139,33 @@ export function classifyAircraftOrigin(
   }
 
   let originArc = null;
-  if (!startsOnGround) {
+  if (effAirborne && !startsOnGround) {
     if (
       originAirport &&
       Number.isFinite(originAirport.lat) &&
       Number.isFinite(originAirport.lon)
     ) {
       const distKm =
-        haversineMeters(
-          originAirport.lat,
-          originAirport.lon,
-          first.lat,
-          first.lon,
-        ) / 1000;
+        originDistKm !== null
+          ? originDistKm
+          : haversineMeters(
+              originAirport.lat,
+              originAirport.lon,
+              first.lat,
+              first.lon,
+            ) / 1000;
       if (distKm > ORIGIN_ARC_MIN_DISTANCE_KM) {
-        const depCode =
-          originAirport.iata ||
-          originAirport.icao ||
-          originAirport.code ||
-          'DEP';
+        const effDep = depCode || 'DEP';
         originArc = {
-          fromCode: depCode,
-          fromName: originAirport.name || depCode,
+          fromCode: effDep,
+          fromName: originAirport.name || effDep,
           fromLat: originAirport.lat,
           fromLon: originAirport.lon,
           toLat: first.lat,
           toLon: first.lon,
           toAltMeters: resolveVertexRenderAltM(first),
           distanceKm: Math.round(distKm * 10) / 10,
-          label: `${depCode} DEP`, // i18n-ignore: aviation departure code
+          label: `${effDep} DEP`, // i18n-ignore: aviation departure code
           color: arcColor,
           directToIcon: Boolean(directOriginArcToIcon),
         };
@@ -3577,8 +4199,20 @@ export function classifyAircraftOrigin(
 
   return {
     startsOnGround,
+    isCurrentlyAirborne: effAirborne,
+    suppressTakeoffPill,
+    preferOriginDep,
+    originDepMarker:
+      preferOriginDep && originAirport
+        ? {
+            code: depCode,
+            label: `${depCode} DEP`, // i18n-ignore: aviation departure code
+            lat: originAirport.lat,
+            lon: originAirport.lon,
+          }
+        : null,
     firstAltFeet,
-    labelKind: startsOnGround ? 'TAKEOFF' : 'TRACK_START',
+    labelKind,
     originLabel,
     originArc,
   };
@@ -4439,7 +5073,11 @@ export function installCraftTrails(
     return null;
   };
 
-  const fetchClientCallsignRoute = async (rawCallsign, signal) => {
+  const fetchClientCallsignRoute = async (
+    rawCallsign,
+    signal,
+    { lat = null, lon = null } = {},
+  ) => {
     const clean = String(rawCallsign || '')
       .trim()
       .toUpperCase()
@@ -4449,7 +5087,10 @@ export function installCraftTrails(
     if (cached && Date.now() - cached.at < CLIENT_ROUTE_CACHE_TTL_MS) {
       return cached.value;
     }
-    const candidates = [clean, ...expandClientCallsignAliases(clean)];
+    const candidates = [
+      clean,
+      ...expandClientCallsignAliases(clean, { lat, lon }),
+    ];
     for (let i = 0; i < candidates.length; i += 1) {
       const candidate = candidates[i];
       try {
@@ -5114,9 +5755,10 @@ export function installCraftTrails(
 
       if (kind === 'aircraft') {
         const effSpeedKt = finiteNum(speedKt ?? meshState?.speedKt);
+        // Stage 3.1 Gate 1A: Normalize per-point historical baroAltM before spike/band splitting
+        const baroNormalizedRaw = normalizeHistoricalBaroAltitudes(mergedRaw);
         // Stage 3.0.6: Transponder-time dedup (<= 1.5s) + 1-pass kinematic spike filter
-        // (drops fixed-wing >100° reversals / >350m cross-track spikes; enforces >=120m spacing <110kt)
-        const spikeCleaned = filterAircraftKinematicSpikes(mergedRaw, {
+        const spikeCleaned = filterAircraftKinematicSpikes(baroNormalizedRaw, {
           speedKt: effSpeedKt,
         });
         const smoothed = smoothLowSpeedClientAircraftTrack(
@@ -5126,8 +5768,8 @@ export function installCraftTrails(
           },
         );
 
-        // Stage 3.0.5 / 3.0.6: Lock deterministically to live rendered 3D mesh P_mesh
-        // with exact 1:1 altitude-scale parity (no vertical float on low-alt light craft like 8TO).
+        // Stage 3.0.5 / 3.0.6 / 3.1: Lock deterministically to live rendered 3D mesh P_mesh
+        // with exact 1:1 visual-altitude parity and close-up glTF aft tailcone lock.
         const latestMesh =
           targetWindow.__OLIV_GET_SELECTED_AIRCRAFT_STATE__?.() ||
           meshState ||
@@ -5200,7 +5842,7 @@ export function installCraftTrails(
         // Apply Timestamp + Circuit-Loop-Safe Tail Trim + Exact Tail Termination + 1-Point Direct Origin-Arc Continuity
         const locked = lockTrailToRenderedIcon(smoothed.points, iconState);
         const merged = locked.points;
-        const finalPosition = locked.iconPoint
+        const finalPositionRaw = locked.iconPoint
           ? {
               lat: locked.iconPoint.lat,
               lon: locked.iconPoint.lon,
@@ -5217,13 +5859,30 @@ export function installCraftTrails(
           Number.isFinite(latestMesh.meshCartesian.z)
             ? latestMesh.meshCartesian
             : null;
+        const finalPosition =
+          finalPositionRaw &&
+          !finalCartesian &&
+          meshMatches &&
+          Number.isFinite(Number(latestMesh?.tailconeOffsetM)) &&
+          Number(latestMesh.tailconeOffsetM) > 0
+            ? applyAftTailconeOffset(finalPositionRaw, {
+                headingDeg: effHeading,
+                tailconeOffsetM: Number(latestMesh.tailconeOffsetM),
+              })
+            : finalPositionRaw;
 
         // Browser-side CORS route fallback (`vrs-standing-data.adsb.lol` + `adsbdb.com`) —
         // strictly gated through the 3-Invariant Kinematic Gate (+ 65 km TMA SID exemption)!
         if (!serverOriginAirport && !serverInboundOnly && resolvedCallsign) {
+          const refPos =
+            finalPosition || merged[merged.length - 1] || livePoint || null;
           const clientRoute = await fetchClientCallsignRoute(
             resolvedCallsign,
             ac?.signal,
+            {
+              lat: refPos?.lat ?? null,
+              lon: refPos?.lon ?? null,
+            },
           );
           if (isStaleGeneration(kind, gen, id) || ac?.signal?.aborted) {
             return null;
@@ -5286,6 +5945,12 @@ export function installCraftTrails(
           return null;
         }
 
+        const currentBaroM =
+          finalPosition?.baroAltM ?? sameFixBaroAltM ?? renderAltM ?? null;
+        const currentAltFt =
+          currentBaroM !== null
+            ? Math.round(currentBaroM * FEET_PER_METER)
+            : null;
         const originMeta = classifyAircraftOrigin(merged, {
           callsign: resolvedCallsign,
           originAirport: serverInboundOnly ? null : serverOriginAirport,
@@ -5293,6 +5958,8 @@ export function installCraftTrails(
           arcColor: '#F59E0B',
           directOriginArcToIcon: locked.directOriginArcToIcon,
           iconPoint: locked.iconPoint,
+          currentOnGround: Boolean(iconState?.onGround === true),
+          currentAltFt,
         });
 
         // Stage 3.0.8 TMA SID 4-Band 3D Runway Climb Ramp (`TGW59` `MEL -> SIN` fix):
@@ -5302,13 +5969,15 @@ export function installCraftTrails(
         const runwayRamp =
           !serverInboundOnly &&
           serverOriginAirport &&
+          originMeta.isCurrentlyAirborne &&
           !originMeta.startsOnGround &&
           merged.length >= 1
             ? buildRunwayClimbRamp(serverOriginAirport, merged[0], {
                 nextFix: merged[1] || null,
               })
             : null;
-        const runwayOriginMarker = runwayRamp ? runwayRamp.originMarker : null;
+        const runwayOriginMarker =
+          runwayRamp?.originMarker || originMeta.originDepMarker || null;
         const effectiveOriginArc =
           serverInboundOnly || runwayRamp ? null : originMeta.originArc;
         const directOriginArcActive = Boolean(
@@ -5335,9 +6004,6 @@ export function installCraftTrails(
                 : destCode
                   ? `→ ${destCode}`
                   : '');
-        // Stage 3.0.7 / 3.0.8: Antimeridian-safe local-meter ENU Centripetal Catmull-Rom +
-        // Heading-Tangent Hairpin Curves + Monotone PCHIP baro/render altitude +
-        // Circuit-Loop-Safe tail-anchor clearance (poll/select time ONLY, never per-frame)
         const splineInput = runwayRamp
           ? [...runwayRamp.points.slice(0, -1), ...merged]
           : merged;
@@ -5411,12 +6077,16 @@ export function installCraftTrails(
             directOriginArcToIcon: directOriginArcActive,
             tailGapMeters: locked.tailGapMeters,
           },
-          omitTrackStartBanner: !originMeta.startsOnGround && !runwayRamp,
+          omitTrackStartBanner:
+            originMeta.suppressTakeoffPill ||
+            originMeta.preferOriginDep ||
+            (!originMeta.startsOnGround && !runwayRamp),
         });
       }
 
-      // Vessel AMSA ATON & Stage 3.0.8 Hard `2.2 kt` Physical Guard + Unclipped Header Pills
+      // Vessel AMSA ATON & Stage 3.0.8 / 3.1 Hard `2.2 kt` Physical Guard + AIS Text Sanitizer
       resolvedVesselName = sanitizeClientVesselName(resolvedVesselName);
+      resolvedDestination = sanitizeClientVesselName(resolvedDestination);
       const nowSec = Math.floor(Date.now() / 1000);
       const vesselSpeedVal = finiteNum(speedKt);
       const physicallyUnderway =
@@ -5549,16 +6219,20 @@ export function installCraftTrails(
       const finalVesselPoints =
         vesselLocked.priorCount >= 1 ? vesselLocked.points : jitter.points;
 
-      // Stage 3.0.6: Maritime Racetrack U-Turn Bow Trim (`W TRADER`) & Short-Wake
-      // Start-Dot Suppression (`YANGZE 51` < 1.5 km)
+      // Stage 3.1 Gate 1B: Terminal 1-2 fix hull-approach U-turn trim (`PV WARNA`
+      // wake retention) + <= 2 km geodesic ocean chord subdivision (`MSC KATYA R.`)
       const racetrack = trimMaritimeRacetrackWake(finalVesselPoints, {
         headingDeg: vesselIconState?.headingDeg ?? null,
       });
-      const resolvedVesselSegments = racetrack.hasReversal
+      const rawResolvedVesselSegments = racetrack.hasReversal
         ? racetrack.segments
         : serverSegments && serverSegments.length > 0
           ? serverSegments
           : racetrack.segments;
+      const resolvedVesselSegments = rawResolvedVesselSegments.map((seg) => ({
+        ...seg,
+        points: densifyClientGeodesicWakeChords(seg.points || []),
+      }));
       const totalWakeLengthKm = racetrack.totalWakeLengthKm;
 
       const depLabel = resolvedVesselName
@@ -6043,9 +6717,11 @@ export function installCraftTrails(
       delete targetWindow.__OLIV_TAP_FLIGHT_SNAPSHOT__;
       delete targetWindow.__OLIV_TAP_VESSEL_SNAPSHOT__;
       delete targetWindow.__OLIV_BROWSER_TRACE_CAPABLE__;
+      delete targetWindow.__OLIV_CRAFT_TRAILS_ACTIVE__;
       if (globalThis !== targetWindow) {
         delete globalThis.__OLIV_TAP_FLIGHT_SNAPSHOT__;
         delete globalThis.__OLIV_TAP_VESSEL_SNAPSHOT__;
+        delete globalThis.__OLIV_CRAFT_TRAILS_ACTIVE__;
       }
       delete targetWindow[CONTROLLER_SYMBOL];
       if (targetWindow.olivCraftTrails === controller) {
@@ -6054,6 +6730,10 @@ export function installCraftTrails(
     },
   };
 
+  targetWindow.__OLIV_CRAFT_TRAILS_ACTIVE__ = true;
+  if (globalThis !== targetWindow) {
+    globalThis.__OLIV_CRAFT_TRAILS_ACTIVE__ = true;
+  }
   targetWindow[CONTROLLER_SYMBOL] = controller;
   targetWindow.olivCraftTrails = controller;
   return controller;

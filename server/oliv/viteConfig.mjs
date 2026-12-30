@@ -55,6 +55,7 @@ import {
   createOpenAiHudSummaryFallbackMiddleware,
 } from './geminiHudSummary.mjs';
 import { createOpenAqBridgeMiddleware } from './openAqBridge.mjs';
+import { createOmniProbeMiddleware } from './omniProbeRoutes.mjs';
 import {
   createHostCooldownBreaker,
   createServerTrackRecorder,
@@ -75,6 +76,7 @@ import {
   injectRuntimeClientMeta,
 } from './runtimeKeyBridge.mjs';
 import { createOlivServiceWorkerMiddleware } from './serviceWorker.mjs';
+import { createSseDeltaStreamMiddleware } from './sseDeltaStream.mjs';
 import { createUpstashTrackStore } from './upstashCache.mjs';
 
 const OLIV_MANIFEST_JSON = `${JSON.stringify(OLIV_MANIFEST, null, 2)}\n`;
@@ -92,7 +94,8 @@ const OLIV_MANIFEST_JSON = `${JSON.stringify(OLIV_MANIFEST, null, 2)}\n`;
  * zero unsolicited background sweeper timers), non-blocking `12s` OpenSky OAuth2
  * token manager + Upstash token cache + stock `/api/opensky-track` &
  * `/api/adsblol/trace` coalesced backfill shield, coalesced `/api/gnss-integrity`
- * shield + smart-layer transient 502/503/504/429 stale-cache shield, built-in
+ * shield + smart-layer transient 502/503/504/429 stale-cache shield, Stage 3.1
+ * Omni-Probe vertical column slice & scale-to-zero SSE delta pipe, built-in
  * diagnostics ping, service worker, runtime config, and capability endpoints
  * ahead of upstream provider defaults (while still running AFTER
  * `api-response-headers` and `host-check`).
@@ -127,24 +130,67 @@ export function olivServerPlugin(options = {}) {
     maxBytes: 4 * 1024 * 1024,
     ttlMs: 90 * 60_000,
   });
+  const warmFlightsByIcao = new Map();
+  let sseDeltaStream = null;
+
+  const getWarmFlightsSnapshot = () => {
+    const cutoff = Date.now() - 10 * 60_000;
+    const out = [];
+    for (const [key, item] of warmFlightsByIcao.entries()) {
+      if (item.updatedAtMs < cutoff) {
+        warmFlightsByIcao.delete(key);
+        continue;
+      }
+      out.push(item);
+    }
+    return out;
+  };
 
   const recordFlightStatesToRolling = (states, timeSec, source) => {
     if (!Array.isArray(states)) return;
+    const nowMs = Date.now();
+    const isMil = String(source || '')
+      .toLowerCase()
+      .includes('mil');
     const limit = Math.min(states.length, 512);
+    let recorded = 0;
     for (let i = 0; i < limit; i += 1) {
       const row = states[i];
       if (!Array.isArray(row) || !row[0]) continue;
       const lon = Number(row[5]);
       const lat = Number(row[6]);
       if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
-      rollingFlightBuffer.record(row[0], {
-        t: Number(row[4] ?? row[3] ?? timeSec) || Math.floor(Date.now() / 1000),
+      const icao = String(row[0]).trim().toLowerCase();
+      const altMeters = Number(row[7]) || 0;
+      rollingFlightBuffer.record(icao, {
+        t: Number(row[4] ?? row[3] ?? timeSec) || Math.floor(nowMs / 1000),
         lat,
         lon,
-        altMeters: Number(row[7]) || 0,
+        altMeters,
         onGround: Boolean(row[8]),
         heading: Number.isFinite(Number(row[10])) ? Number(row[10]) : null,
         speed: Number.isFinite(Number(row[9])) ? Number(row[9]) : null,
+        source: source || 'adsb_rolling',
+      });
+      if (warmFlightsByIcao.size >= 1024 && !warmFlightsByIcao.has(icao)) {
+        const oldest = warmFlightsByIcao.keys().next().value;
+        if (oldest !== undefined) warmFlightsByIcao.delete(oldest);
+      }
+      warmFlightsByIcao.set(icao, {
+        icao24: icao,
+        callsign: String(row[1] || '').trim(),
+        lat,
+        lon,
+        altMeters,
+        military: isMil,
+        updatedAtMs: nowMs,
+      });
+      recorded += 1;
+    }
+    if (recorded > 0) {
+      sseDeltaStream?.publishDelta?.({
+        kind: isMil ? 'military' : 'flights',
+        count: recorded,
         source: source || 'adsb_rolling',
       });
     }
@@ -208,6 +254,19 @@ export function olivServerPlugin(options = {}) {
     trackRecorder,
     env,
   });
+  const omniProbe = createOmniProbeMiddleware({
+    env,
+    ...fetchOpt,
+    getWarmFlightsSnapshot,
+    getWarmVesselsSnapshot: () => vessels.getWarmVesselsSnapshot?.() || [],
+  });
+  sseDeltaStream = createSseDeltaStreamMiddleware({
+    env,
+    getSummarySnapshot: () => ({
+      warmFlights: warmFlightsByIcao.size,
+      warmVessels: vessels.getWarmVesselsSnapshot?.()?.length || 0,
+    }),
+  });
   const diagnostics = createDiagnosticsMiddleware({
     env,
     ...fetchOpt,
@@ -222,6 +281,7 @@ export function olivServerPlugin(options = {}) {
       tap: passiveResponseTap.getStats(),
       recorder: trackRecorder.getStats(),
       vesselsWarmStore: vessels.getWarmStoreStats?.() || null,
+      sseDeltas: sseDeltaStream.getStats(),
     }),
   });
   const celestrak = createCelestrakBridgeMiddleware({
@@ -270,6 +330,9 @@ export function olivServerPlugin(options = {}) {
   let isBuildCommand = false;
 
   const install = (server, hookName) => {
+    server.httpServer?.once?.('close', () => {
+      sseDeltaStream?.closeAll?.();
+    });
     server.middlewares.use(serviceWorker);
     // In Vite dev/preview (not Cloud Run static handler), whitelist the exact
     // SHA-256 hash for `<script id="oliv-runtime-config">` on HTML responses.
@@ -296,6 +359,8 @@ export function olivServerPlugin(options = {}) {
     server.middlewares.use(staleFeedCache);
     server.middlewares.use(smartLayerErrorShield);
     server.middlewares.use(stockTrackBackfillShield);
+    server.middlewares.use('/api/oliv/omni-probe', omniProbe);
+    server.middlewares.use('/api/oliv/stream/deltas', sseDeltaStream);
     server.middlewares.use('/api/oliv/chronos', chronosRoutes);
     server.middlewares.use('/api/oliv/tracks', craftTracks);
     server.middlewares.use('/api/oliv/diagnostics', diagnostics);

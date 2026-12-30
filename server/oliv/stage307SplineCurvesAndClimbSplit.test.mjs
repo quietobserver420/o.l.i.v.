@@ -766,10 +766,10 @@ test('Stage 3.0.7 Gate 4: Non-blocking 12s OpenSky OAuth2 + Upstash token cache,
   const lolStockJson = await lolStockRes.json();
   assert.equal(Array.isArray(lolStockJson.trace), true);
 
-  // 4D. QLK1950 -> QFA1950 Australian regional airline alias through 3-invariant kinematic gate
-  assert.deepEqual(expandCallsignRouteAliases('QLK1950'), ['QFA1950']);
-  assert.deepEqual(expandCallsignRouteAliases('NWK1601'), ['QFA1601']);
-  assert.deepEqual(expandClientCallsignAliases('QLK1950'), ['QFA1950']);
+  // 4D. QLK1950 -> QFA1950 Australian regional airline alias through 3-invariant kinematic gate (Stage 3.1 adds bidirectional subsidiary aliases)
+  assert.equal(expandCallsignRouteAliases('QLK1950')[0], 'QFA1950');
+  assert.equal(expandCallsignRouteAliases('NWK1601')[0], 'QFA1601');
+  assert.equal(expandClientCallsignAliases('QLK1950')[0], 'QFA1950');
   const queriedCallsigns = [];
   const qlkRoute = await resolveCallsignRoute('QLK1950', {
     p0: { lat: -34.90, lon: 138.65, altMeters: 2_500 },
@@ -1367,7 +1367,7 @@ test('Stage 3.0.7 Gate 6: Zero upstream diffs, 4 Chronos seeds < 600 KB, MASTER_
   });
 
   assert.equal(mobileAudit.studioClosedOnBoot, true);
-  assert.match(mobileAudit.studioBadgeText, /^STAGE 3\.0\.(?:[7-9]|\d{2,}) · 8 ENGINES$/);
+  assert.match(mobileAudit.studioBadgeText, /^STAGE 3\.(?:0\.(?:[7-9]|\d{2,})|[1-9]\d*(?:\.\d+)?) · 8 ENGINES$/);
   assert.equal(mobileAudit.milDiagFound, true);
   assert.equal(mobileAudit.hasClusterOcclusionHook, true);
   assert.equal(mobileAudit.hasReticleGapHook, true);
@@ -1400,6 +1400,6 @@ test('Stage 3.0.7 Gate 6: Zero upstream diffs, 4 Chronos seeds < 600 KB, MASTER_
       overflowX: document.documentElement.scrollWidth > window.innerWidth,
     };
   });
-  assert.match(desktopAudit.badge, /^STAGE 3\.0\.(?:[7-9]|\d{2,}) · 8 ENGINES$/);
+  assert.match(desktopAudit.badge, /^STAGE 3\.(?:0\.(?:[7-9]|\d{2,})|[1-9]\d*(?:\.\d+)?) · 8 ENGINES$/);
   assert.equal(desktopAudit.overflowX, false);
 });

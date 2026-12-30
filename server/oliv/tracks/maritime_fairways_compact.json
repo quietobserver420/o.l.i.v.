@@ -1,6 +1,6 @@
 {
-  "version": "3.0.7",
-  "description": "Compact high-res peninsula coastal land-mask polygons (down to 1.5-2 km spits with +250m Sorrento-Portsea-Nepean & Queenscliff-Lonsdale seaward buffers) and water-fairway routing graph for AU & global strategic straits.",
+  "version": "3.1.0",
+  "description": "Compact high-res peninsula coastal land-mask polygons (down to 1.5-2 km spits with +250m Sorrento-Portsea-Nepean & Queenscliff-Lonsdale seaward buffers, Curtis Island / Gladstone channel) and water-fairway routing graph for AU & global strategic straits.",
   "landPolygons": [
     {
       "id": "mornington_peninsula",
@@ -251,6 +251,22 @@
       ]
     },
     {
+      "id": "curtis_island_qld",
+      "name": "Curtis Island & Facing Island (Gladstone)",
+      "ring": [
+        [-23.515, 151.145],
+        [-23.575, 151.255],
+        [-23.705, 151.315],
+        [-23.765, 151.365],
+        [-23.812, 151.372],
+        [-23.818, 151.345],
+        [-23.775, 151.298],
+        [-23.745, 151.255],
+        [-23.685, 151.19],
+        [-23.595, 151.125]
+      ]
+    },
+    {
       "id": "garden_island_wa",
       "name": "Garden Island (Fremantle)",
       "ring": [
@@ -496,6 +512,11 @@
     { "id": "bne_nw_ch", "lat": -26.97, "lon": 153.28, "name": "Moreton Bay North West Channel" },
     { "id": "bne_cape_moreton", "lat": -26.99, "lon": 153.54, "name": "Off Cape Moreton" },
     { "id": "bne_coral_sea", "lat": -27.45, "lon": 153.66, "name": "Coral Sea East of Stradbroke" },
+    { "id": "gld_inner", "lat": -23.828, "lon": 151.258, "name": "Gladstone Inner Harbour / RG Tanna" },
+    { "id": "gld_auckland_ch", "lat": -23.842, "lon": 151.308, "name": "Gladstone Auckland Channel" },
+    { "id": "gld_gatcombe_hd", "lat": -23.892, "lon": 151.385, "name": "Gladstone Gatcombe Head / South Channel" },
+    { "id": "gld_outer_ch", "lat": -23.915, "lon": 151.495, "name": "Gladstone Outer Sea Channel" },
+    { "id": "gld_offshore", "lat": -23.75, "lon": 151.62, "name": "Coral Sea Off Curtis Island" },
     { "id": "fre_inner", "lat": -32.045, "lon": 115.74, "name": "Fremantle Inner Harbor" },
     { "id": "fre_gage", "lat": -32.045, "lon": 115.69, "name": "Gage Roads" },
     { "id": "fre_north_ch", "lat": -31.94, "lon": 115.58, "name": "Rottnest North Channel" },
@@ -591,6 +612,11 @@
     ["bne_bay_mid", "bne_nw_ch"],
     ["bne_nw_ch", "bne_cape_moreton"],
     ["bne_cape_moreton", "bne_coral_sea"],
+    ["gld_inner", "gld_auckland_ch"],
+    ["gld_auckland_ch", "gld_gatcombe_hd"],
+    ["gld_gatcombe_hd", "gld_outer_ch"],
+    ["gld_outer_ch", "gld_offshore"],
+    ["gld_offshore", "bne_cape_moreton"],
     ["fre_inner", "fre_gage"],
     ["fre_gage", "fre_north_ch"],
     ["fre_gage", "fre_south_pass"],

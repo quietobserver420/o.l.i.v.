@@ -73,6 +73,7 @@ import {
   sanitizeRuntimeEnvKeys,
 } from './runtimeKeyBridge.mjs';
 import { createOlivServiceWorkerMiddleware } from './serviceWorker.mjs';
+import { closeAllSseStreams } from './sseDeltaStream.mjs';
 import { olivServerPlugin } from './viteConfig.mjs';
 
 const REPO_ROOT = fileURLToPath(new URL('../../', import.meta.url));
@@ -856,6 +857,10 @@ export function createCloudRunServer({
     apiNotFoundPlugin().configurePreviewServer?.(serverShim);
   }
 
+  httpServer.once('close', () => {
+    closeAllSseStreams();
+  });
+
   return httpServer;
 }
 
@@ -895,6 +900,7 @@ export function startCloudRunServer({
 
   const shutdown = (signal) => {
     console.log(`[O.L.I.V. OMNI] Received ${signal}; closing server...`);
+    closeAllSseStreams();
     server.close(() => process.exit(0));
     setTimeout(() => process.exit(0), 8000).unref();
   };

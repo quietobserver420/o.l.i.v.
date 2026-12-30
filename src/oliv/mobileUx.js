@@ -958,7 +958,9 @@ body[data-oliv-toast-active='true'] #global-loading-status {
   }
 
   /* ── 5. 4-Tab Drawer Isolation (Layers | Context | Tools | Visual) ── */
-  #oliv-tools-chronos-launcher {
+  #oliv-tools-chronos-launcher,
+  #oliv-tools-place-pin-launcher,
+  #oliv-tools-omni-probe-launcher {
     display: none !important;
   }
   body.mobile-shell[data-mobile-sheet='layers']:not([data-oliv-tools-tab='true']) #left-panel-stack > #data-panel {
@@ -978,7 +980,9 @@ body[data-oliv-toast-active='true'] #global-loading-status {
   body.mobile-shell[data-mobile-sheet='layers'][data-oliv-tools-tab='true'] #left-panel-stack > #data-panel {
     display: none !important;
   }
-  body.mobile-shell[data-mobile-sheet='layers'][data-oliv-tools-tab='true'] #left-panel-stack > #oliv-tools-chronos-launcher {
+  body.mobile-shell[data-mobile-sheet='layers'][data-oliv-tools-tab='true'] #left-panel-stack > #oliv-tools-chronos-launcher,
+  body.mobile-shell[data-mobile-sheet='layers'][data-oliv-tools-tab='true'] #left-panel-stack > #oliv-tools-place-pin-launcher,
+  body.mobile-shell[data-mobile-sheet='layers'][data-oliv-tools-tab='true'] #left-panel-stack > #oliv-tools-omni-probe-launcher {
     display: flex !important;
     align-items: center;
     justify-content: space-between;
@@ -1102,7 +1106,7 @@ body[data-oliv-toast-active='true'] #global-loading-status {
   body.mobile-shell[data-mobile-sheet] .oliv-sheet-snap-handle {
     position: sticky;
     top: 0;
-    z-index: 25;
+    z-index: 65;
     display: flex;
     align-items: center;
     justify-content: center;
@@ -1111,9 +1115,10 @@ body[data-oliv-toast-active='true'] #global-loading-status {
     margin: 0 0 2px;
     padding: 0;
     border: 0;
-    background: rgba(7, 13, 21, 0.96);
-    backdrop-filter: blur(18px);
-    -webkit-backdrop-filter: blur(18px);
+    background: #0b1017 !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    isolation: isolate;
     cursor: pointer;
     touch-action: none;
     flex: none;
@@ -1127,14 +1132,40 @@ body[data-oliv-toast-active='true'] #global-loading-status {
     background: rgba(148, 163, 184, 0.55);
   }
 
-  body.mobile-shell[data-mobile-sheet] [data-panel-header] {
+  body.mobile-shell[data-mobile-sheet] [data-panel-header],
+  body.mobile-shell[data-mobile-sheet='context'] #right-context-rail [data-panel-header],
+  body.mobile-shell[data-mobile-sheet='context'] #global-context-panel [data-panel-header],
+  body.mobile-shell[data-mobile-sheet='context'] #right-context-rail .panel-header,
+  body.mobile-shell[data-mobile-sheet='context'] #global-context-panel .ui-panel-header {
     position: sticky !important;
     top: 28px !important;
-    z-index: 20 !important;
-    background: rgba(7, 13, 21, 0.96) !important;
-    backdrop-filter: blur(18px) !important;
-    -webkit-backdrop-filter: blur(18px) !important;
-    border-bottom: 1px solid rgba(56, 189, 248, 0.16) !important;
+    z-index: 60 !important;
+    background: #0b1017 !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+    isolation: isolate !important;
+    border-bottom: 1px solid rgba(56, 189, 248, 0.22) !important;
+  }
+
+  body.mobile-shell[data-mobile-sheet='context'] #context-body,
+  body.mobile-shell[data-mobile-sheet='context'] #right-context-rail .cyber-panel-body {
+    position: relative !important;
+    z-index: 1 !important;
+  }
+
+  /* Stage 3.1 Gate 1C: Auto-fade/tuck top-left REFRESHING LIVE DATA / SYNCING FLOW
+     status pills while a 3D projected CCTV viewshed frustum is actively selected/focused. */
+  body[data-oliv-cctv-viewshed-active='true'] #global-loading-status,
+  body[data-oliv-cctv-viewshed-active='true'] #cctv-sync-chip,
+  body[data-oliv-cctv-viewshed-active='true'] [data-oliv-sync-toast='true'],
+  body[data-oliv-cctv-viewshed-active='true'] .loading-status,
+  body[data-oliv-cctv-viewshed-active='true'] .status-toast,
+  body[data-oliv-cctv-viewshed-active='true'] .sync-status-pill,
+  body[data-oliv-cctv-viewshed-active='true'] .live-refresh-pill,
+  body[data-oliv-cctv-viewshed-active='true'] .flow-sync-pill {
+    opacity: 0 !important;
+    pointer-events: none !important;
+    transition: opacity 160ms ease !important;
   }
 
   /* ── 7. Layers Active Only Quick Filter + Unsupported WebUSB Hide ── */
@@ -2002,10 +2033,65 @@ export function installOlivMobileUx(targetWindow = globalThis) {
       void targetWindow.olivChronosStudio?.open?.();
     });
     const utilities = doc.getElementById('utilities-panel');
-    if (utilities && utilities.parentNode === stack) {
-      stack.insertBefore(btn, utilities);
-    } else {
-      stack.prepend(btn);
+    const insertLauncher = (node) => {
+      if (utilities && utilities.parentNode === stack) {
+        stack.insertBefore(node, utilities);
+      } else {
+        stack.prepend(node);
+      }
+    };
+    insertLauncher(btn);
+
+    if (!doc.getElementById('oliv-tools-place-pin-launcher')) {
+      const pinBtn = createOlivNode(doc, 'button');
+      pinBtn.id = 'oliv-tools-place-pin-launcher';
+      pinBtn.type = 'button';
+      pinBtn.setAttribute('aria-label', 'Place Pin on Map'); // i18n-ignore: O.L.I.V. mobile UX
+      const pTitle = doc.createElement('span');
+      pTitle.textContent = '+ Place Pin on Map'; // i18n-ignore: O.L.I.V. mobile UX
+      const pBadge = doc.createElement('span');
+      pBadge.style.color = '#00e5ff';
+      pBadge.textContent = 'RETICLE'; // i18n-ignore: O.L.I.V. mobile UX
+      pinBtn.append(pTitle, pBadge);
+      pinBtn.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        setToolsTabActive(false);
+        const layersBtn = doc.querySelector(
+          '#mobile-tab-bar [data-mobile-sheet="layers"]',
+        );
+        if (doc.body?.getAttribute('data-mobile-sheet') === 'layers') {
+          layersBtn?.click?.();
+        }
+        targetWindow.olivPlacePin?.enterReticleMode?.();
+      });
+      insertLauncher(pinBtn);
+    }
+
+    if (!doc.getElementById('oliv-tools-omni-probe-launcher')) {
+      const probeBtn = createOlivNode(doc, 'button');
+      probeBtn.id = 'oliv-tools-omni-probe-launcher';
+      probeBtn.type = 'button';
+      probeBtn.setAttribute('aria-label', 'Open Universal Omni-Probe'); // i18n-ignore: O.L.I.V. mobile UX
+      const prTitle = doc.createElement('span');
+      prTitle.textContent = 'Omni-Probe · Column Slice'; // i18n-ignore: O.L.I.V. mobile UX
+      const prBadge = doc.createElement('span');
+      prBadge.style.color = '#d4af37';
+      prBadge.textContent = 'H3 · CSEP'; // i18n-ignore: O.L.I.V. mobile UX
+      probeBtn.append(prTitle, prBadge);
+      probeBtn.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        setToolsTabActive(false);
+        const layersBtn = doc.querySelector(
+          '#mobile-tab-bar [data-mobile-sheet="layers"]',
+        );
+        if (doc.body?.getAttribute('data-mobile-sheet') === 'layers') {
+          layersBtn?.click?.();
+        }
+        void targetWindow.olivOmniProbe?.inspectCameraCenter?.();
+      });
+      insertLauncher(probeBtn);
     }
   };
 
@@ -2685,14 +2771,94 @@ export function installOlivMobileUx(targetWindow = globalThis) {
   }, 15_000);
   clockTicker?.unref?.();
 
+  let cctvViewshedSelected = false;
+  const syncCctvViewshedToastTuck = () => {
+    if (!doc.body) return;
+    const slottedCctvTools = doc.querySelector?.(
+      '#cctv-tools-slot #cctv-tools',
+    );
+    const cctvTools = slottedCctvTools || doc.getElementById('cctv-tools');
+    const isParkedHome = Boolean(cctvTools?.closest?.('.cctv-tools-home'));
+    const cctvToolsVisible = Boolean(
+      cctvTools &&
+      !isParkedHome &&
+      !cctvTools.hidden &&
+      cctvTools.getAttribute?.('aria-hidden') !== 'true' &&
+      cctvTools.style?.display !== 'none',
+    );
+    const active = Boolean(
+      cctvViewshedSelected ||
+      cctvToolsVisible ||
+      doc.querySelector?.('[data-cctv-viewshed-active="true"]'),
+    );
+    if (active) {
+      doc.body.dataset.olivCctvViewshedActive = 'true';
+    } else {
+      delete doc.body.dataset.olivCctvViewshedActive;
+    }
+    // Tag any live REFRESHING LIVE DATA / SYNCING FLOW top-left status toast nodes
+    const candidates = doc.querySelectorAll?.(
+      '#global-loading-status, #cctv-sync-chip, .loading-status, .status-toast, .sync-status-pill, [role="status"]',
+    );
+    if (candidates) {
+      for (const node of candidates) {
+        const txt = String(node.textContent || '')
+          .trim()
+          .toUpperCase();
+        if (
+          txt.includes('REFRESHING LIVE DATA') ||
+          txt.includes('SYNCING FLOW') ||
+          txt.includes('LOADING LIVE')
+        ) {
+          node.setAttribute('data-oliv-sync-toast', 'true');
+        }
+      }
+    }
+  };
+  listen(targetWindow, 'gev:entity-selected', (ev) => {
+    const lid = String(
+      ev?.detail?.layerId || ev?.detail?.layer || ev?.detail?.kind || '',
+    ).toLowerCase();
+    cctvViewshedSelected = lid.includes('cctv') || lid.includes('camera');
+    syncCctvViewshedToastTuck();
+  });
+  listen(targetWindow, 'gev:cctv-selected', () => {
+    cctvViewshedSelected = true;
+    syncCctvViewshedToastTuck();
+  });
+  listen(targetWindow, 'gev:entity-selection-cleared', () => {
+    cctvViewshedSelected = false;
+    syncCctvViewshedToastTuck();
+  });
+  listen(targetWindow, 'gev:cctv-cleared', () => {
+    cctvViewshedSelected = false;
+    syncCctvViewshedToastTuck();
+  });
+
   if (doc.readyState === 'loading') {
-    listen(doc, 'DOMContentLoaded', sync, { once: true });
+    listen(
+      doc,
+      'DOMContentLoaded',
+      () => {
+        sync();
+        syncCctvViewshedToastTuck();
+      },
+      { once: true },
+    );
   } else {
     sync();
+    syncCctvViewshedToastTuck();
   }
 
   const controller = {
-    sync,
+    sync: () => {
+      sync();
+      syncCctvViewshedToastTuck();
+    },
+    setCctvViewshedActive: (active) => {
+      cctvViewshedSelected = Boolean(active);
+      syncCctvViewshedToastTuck();
+    },
     setSearchOpen,
     setTimelineExpanded,
     setSheetSnap,
@@ -2704,6 +2870,9 @@ export function installOlivMobileUx(targetWindow = globalThis) {
     disconnect() {
       if (disposed) return;
       disposed = true;
+      if (doc.body) {
+        delete doc.body.dataset.olivCctvViewshedActive;
+      }
       clearI(clockTicker);
       if (pendingPlaceTimer !== null) {
         clearTimeout(pendingPlaceTimer);
