@@ -2,8 +2,8 @@
   "schemaVersion": "oliv.phase3b1.h3_reference_catalogs.v1",
   "updatedAt": "2026-12-30T00:00:00Z",
   "h3Engine": "oliv-h3-icosahedral-v1",
-  "catalogCount": 7,
-  "nodeCount": 50,
+  "catalogCount": 10,
+  "nodeCount": 82,
   "catalogs": [
     {
       "id": "antiquarian_sidereal",
@@ -60,6 +60,30 @@
       "color": "#38BDF8",
       "description": "Primary 1561–1920 celestial, geomagnetic, and atmospheric fallout logs (1561 Nuremberg, 1665 Stralsund, 1752, 1808, 1859 Carrington, 1890, 1908 Tunguska, 1913 Great Meteor Procession).",
       "nodeCount": 8
+    },
+    {
+      "id": "biological_biosphere",
+      "title": "Biological & High-Pressure Biosphere Anomalies",
+      "shortLabel": "Biological / Biosphere",
+      "color": "#22C55E",
+      "description": "Berezovka & Lyakhovsky flash-frozen mammoths, Commentry hyperbaric Meganeura paleobiology, 19th-century ossiferous fissure caverns, and geomagnetic/VIIRS pelagic mass-stranding & milky-sea H3 benchmarks.",
+      "nodeCount": 6
+    },
+    {
+      "id": "ground_anti_uniformitarian",
+      "title": "Ground, Megalithic & Anti-Uniformitarian Earth",
+      "shortLabel": "Ground / Megalithic",
+      "color": "#EAB308",
+      "description": "Scottish >1,050C plasma-vitrified forts (Craig Phadrig, Tap o Noth), Joggins & Yellowstone polystrate rapid-burial sites, LIDAR megalithic complexes, and Great-Circle monumental alignments.",
+      "nodeCount": 12
+    },
+    {
+      "id": "phoenix_1009_1870",
+      "title": "In-Between Phoenix Aerial, Darkness & Cataclysmic Series (1009–1870)",
+      "shortLabel": "Phoenix 1009–1870",
+      "color": "#F43F5E",
+      "description": "Chronicled 1009–1870 solar darkenings, sky orbs/rods, sulfur rain, air-hissing quakes, 1551->1755 Lisbon 204yr / 2,448mo pair, 1561->1752 191yr (1656.5 midpoint), 1833 Leonids, 1847->2040 193yr, and 1870 luminous anomalies.",
+      "nodeCount": 14
     }
   ],
   "nodes": [
@@ -1111,6 +1135,690 @@
       ],
       "h3Res4": "8416fffe300097f",
       "h3Res7": "8716ffdc700ae1f"
+    },
+    {
+      "id": "bio-berezovka-1901",
+      "catalogId": "biological_biosphere",
+      "title": "Berezovka Mammoth Flash-Freeze Site (1901 Excavation)",
+      "year": 1901,
+      "displayDate": "1901 CE",
+      "eventDateIso": "1901-09-01",
+      "lat": 67.15,
+      "lon": 154,
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Herz, O. F. (1904), Imperial Academy of Sciences St. Petersburg — Berezovka River",
+      "summary": "Permafrost mammoth carcass preserved upright with unchewed temperate buttercups (Ranunculus) and sedges in its mouth/stomach, indicating rapid asphyxiation & burial.",
+      "tags": [
+        "biological",
+        "berezovka",
+        "mammoth",
+        "cryo-flora",
+        "1901"
+      ],
+      "h3Res4": "840cfffc900001f",
+      "h3Res7": "870cffbf100015f"
+    },
+    {
+      "id": "bio-lyakhovsky-mammoth",
+      "catalogId": "biological_biosphere",
+      "title": "Lyakhovsky Islands Permafrost Mammoth & Cryo-Flora Deposit",
+      "year": 1770,
+      "displayDate": "1770 CE",
+      "eventDateIso": "1770-06-01",
+      "lat": 73.33,
+      "lon": 141.9,
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "New Siberian Islands Paleontological Surveys / Grigoriev et al. (2013)",
+      "summary": "High-Arctic bonebed and permafrost carcasses preserving soft tissue, liquid-like blood residue, and subtropical-temperate pollen strata inside Arctic ice wedges.",
+      "tags": [
+        "biological",
+        "lyakhovsky",
+        "mammoth",
+        "permafrost"
+      ],
+      "h3Res4": "840cfffaf00033f",
+      "h3Res7": "870cffa0500397f"
+    },
+    {
+      "id": "bio-commentry-meganeura",
+      "catalogId": "biological_biosphere",
+      "title": "Commentry Basin — Giant Meganeura Hyperbaric Paleobiology",
+      "year": 1885,
+      "displayDate": "1885 CE",
+      "eventDateIso": "1885-05-01",
+      "lat": 46.29,
+      "lon": 2.74,
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "Brongniart, C. (1885), Bull. Soc. Amis Sci. Nat. Rouen — Commentry Coal Measures",
+      "summary": "Type locality of ~70 cm wingspan Meganeura monyi griffenflies; tracheal diffusion limits and aerodynamic lift require elevated O2 and/or higher atmospheric density.",
+      "tags": [
+        "biological",
+        "commentry",
+        "meganeura",
+        "hyperbaric"
+      ],
+      "h3Res4": "841efffad00095f",
+      "h3Res7": "871eff9d900abbf"
+    },
+    {
+      "id": "bio-ossiferous-fissure-kirkdale",
+      "catalogId": "biological_biosphere",
+      "title": "Kirkdale & European Catastrophic Ossiferous Fissure Caverns",
+      "year": 1821,
+      "displayDate": "1821 CE",
+      "eventDateIso": "1821-07-01",
+      "lat": 54.261,
+      "lon": -0.96,
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "Buckland, W. (1823), Reliquiae Diluvianae; Prestwich (1895) Ossiferous Breccias",
+      "summary": "19th-century documentation of limestone fissures packed with disarticulated temperate & tropical megafauna (hippo, hyena, rhino, mammoth) sealed under rapid silt.",
+      "tags": [
+        "biological",
+        "ossiferous",
+        "fissure",
+        "caverns",
+        "1821"
+      ],
+      "h3Res4": "841efffd300063f",
+      "h3Res7": "871effcbb00705f"
+    },
+    {
+      "id": "bio-tasmania-cetacean-stranding",
+      "catalogId": "biological_biosphere",
+      "title": "Macquarie Harbour Tasmania — Geomagnetic Pelagic Mass-Stranding H3",
+      "year": 2020,
+      "displayDate": "Sept 2020 CE",
+      "eventDateIso": "2020-09-21",
+      "lat": -42.33,
+      "lon": 145.35,
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Tasmanian DPIPWE (2020) / Vanselow et al. Geomagnetic Solar-Storm Cetacean Studies",
+      "summary": "470+ pilot whales stranded on Macquarie Harbour sandbars; benchmark H3 cell for testing geomagnetic Kp/Bz perturbations and acoustic disorientation co-factors.",
+      "tags": [
+        "biological",
+        "stranding",
+        "cetacean",
+        "geomagnetic"
+      ],
+      "h3Res4": "840700044fffcff",
+      "h3Res7": "8707004eaffc75f"
+    },
+    {
+      "id": "bio-somali-milky-sea-viirs",
+      "catalogId": "biological_biosphere",
+      "title": "Somali Basin / Indian Ocean — VIIRS DNB Milky Sea Bioluminescence H3",
+      "year": 2019,
+      "displayDate": "Aug 2019 CE",
+      "eventDateIso": "2019-08-02",
+      "lat": 7.5,
+      "lon": 55,
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Miller, S. D. et al. (2021), Sci. Rep. — NOAA VIIRS Day/Night Band Milky Sea Benchmark",
+      "summary": "~100,000 km2 continuous nocturnal oceanic bioluminescence verified via NOAA VIIRS DNB satellite radiance and shipboard logs; reference benchmark for Domain 3.",
+      "tags": [
+        "biological",
+        "viirs",
+        "milky-sea",
+        "bioluminescence"
+      ],
+      "h3Res4": "840b00092fff4ff",
+      "h3Res7": "870b00a9cff329f"
+    },
+    {
+      "id": "gnd-craig-phadrig-vitrified",
+      "catalogId": "ground_anti_uniformitarian",
+      "title": "Craig Phadrig — Scottish Vitrified Fort (>1,050 C Fused Ramparts)",
+      "year": -350,
+      "displayDate": "4th c. BCE",
+      "eventDateIso": "-0350-01-01",
+      "lat": 57.482,
+      "lon": -4.273,
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "MacKie, E. (1976); Youngblood et al. (1978), J. Archaeol. Sci. — Vitrified Hillforts",
+      "summary": "Rampart masonry fused into glassy vesicular clinker requiring sustained >1,050-1,200 C thermal flux; contrasted between siege-pyre and plasma/flux-tube hypotheses.",
+      "tags": [
+        "ground",
+        "vitrified",
+        "craig-phadrig",
+        "scotland",
+        "plasma"
+      ],
+      "h3Res4": "841efffe90004df",
+      "h3Res7": "871effe3900577f"
+    },
+    {
+      "id": "gnd-tap-o-noth-vitrified",
+      "catalogId": "ground_anti_uniformitarian",
+      "title": "Tap o' Noth — Aberdeenshire High-Temp Vitrified Summit Fort",
+      "year": -300,
+      "displayDate": "3rd c. BCE",
+      "eventDateIso": "-0300-01-01",
+      "lat": 57.352,
+      "lon": -2.86,
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "Aberdeen University Northern Picts Project / Vitrified Fort Thermal Surveys",
+      "summary": "High-elevation Scottish vitrified hillfort at 563 m displaying melted gneiss/schist wall blocks fused above 1,050 C across an exposed ridge perimeter.",
+      "tags": [
+        "ground",
+        "vitrified",
+        "tap-o-noth",
+        "scotland"
+      ],
+      "h3Res4": "841efffe30004df",
+      "h3Res7": "871effddf0058df"
+    },
+    {
+      "id": "gnd-joggins-polystrate",
+      "catalogId": "ground_anti_uniformitarian",
+      "title": "Joggins Fossil Cliffs — Polystrate Upright Trunk Rapid-Burial Strata",
+      "year": 1852,
+      "displayDate": "1852 CE",
+      "eventDateIso": "1852-08-01",
+      "lat": 45.692,
+      "lon": -64.451,
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Dawson, J. W. & Lyell, C. (1853), Q. J. Geol. Soc. — Nova Scotia Coal Measures",
+      "summary": "Multi-meter upright lycopsid trunks traversing successive sandstone/shale beds, documenting rapid episodic flood sedimentation and liquefaction burial.",
+      "tags": [
+        "ground",
+        "joggins",
+        "polystrate",
+        "rapid-burial"
+      ],
+      "h3Res4": "8414fff8d0004ff",
+      "h3Res7": "8714ff7a70059ff"
+    },
+    {
+      "id": "gnd-yellowstone-specimen-ridge",
+      "catalogId": "ground_anti_uniformitarian",
+      "title": "Yellowstone Specimen Ridge — Polystrate Petrified Volcanic Lahar Strata",
+      "year": 1878,
+      "displayDate": "1878 CE",
+      "eventDateIso": "1878-07-01",
+      "lat": 44.892,
+      "lon": -110.221,
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Holmes, W. H. (1879) / Fritz (1980), Geology — Amethyst Mountain Volcaniclastic Transport",
+      "summary": "Stacked volcanic breccia horizons holding upright rootless silicified trees emplaced by high-energy volcanic lahars and liquefaction pulses.",
+      "tags": [
+        "ground",
+        "yellowstone",
+        "polystrate",
+        "liquefaction"
+      ],
+      "h3Res4": "84210003d0004ff",
+      "h3Res7": "872100449005abf"
+    },
+    {
+      "id": "gnd-gobekli-tepe-lidar",
+      "catalogId": "ground_anti_uniformitarian",
+      "title": "Gobekli Tepe & Upper Mesopotamia — Buried Megalithic Enclosure",
+      "year": -9600,
+      "displayDate": "9600 BCE",
+      "eventDateIso": "-9600-01-01",
+      "lat": 37.2232,
+      "lon": 38.9224,
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Schmidt, K. (2006), DAI — Younger Dryas Terminus Limestone T-Pillar Complex",
+      "summary": "Intentionally backfilled 10–20 ton carved limestone T-pillar megaliths positioned at the Younger Dryas boundary (~9600 BCE) mapped via GPR and LIDAR.",
+      "tags": [
+        "ground",
+        "megalithic",
+        "lidar",
+        "gobekli-tepe"
+      ],
+      "h3Res4": "840afffdf0000ff",
+      "h3Res7": "870affd8500101f"
+    },
+    {
+      "id": "gnd-amazon-casarabe-lidar",
+      "catalogId": "ground_anti_uniformitarian",
+      "title": "Llanos de Mojos Casarabe — Amazonian LIDAR Urban Earthwork Complex",
+      "year": 2022,
+      "displayDate": "2022 LIDAR",
+      "eventDateIso": "2022-05-25",
+      "lat": -14.95,
+      "lon": -64.85,
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Prumers, H. et al. (2022), Nature 606 — Airborne LIDAR Monumental Causeways",
+      "summary": "Airborne LIDAR revealing geometric causeways, 22 m terraced pyramids, and radial water reservoirs hidden beneath Amazonian canopy.",
+      "tags": [
+        "ground",
+        "lidar",
+        "megalithic",
+        "amazon"
+      ],
+      "h3Res4": "84190007b0001df",
+      "h3Res7": "8719008e9001fbf"
+    },
+    {
+      "id": "gnd-great-circle-giza",
+      "catalogId": "ground_anti_uniformitarian",
+      "title": "Great Pyramid of Giza — Primary Great-Circle Geodetic Anchor",
+      "year": -2814,
+      "displayDate": "2815 BCE (1080 AM)",
+      "eventDateIso": "-2814-03-21",
+      "lat": 29.9792,
+      "lon": 31.1342,
+      "epistemicBadge": "VERIFIED_ARITHMETIC_IDENTITY",
+      "primarySource": "Petrie, W. M. F. (1883), The Pyramids and Temples of Gizeh — Exact Cardinal Alignment",
+      "summary": "Primary reference monument aligned within 3 arcminutes of true north; sits on the Giza-Nazca-Ollantaytambo-Easter Island-Angkor-Mohenjo-Daro great circle.",
+      "tags": [
+        "ground",
+        "great-circle",
+        "giza",
+        "megalithic"
+      ],
+      "h3Res4": "840afffccfffe3f",
+      "h3Res7": "870affc24ffde3f"
+    },
+    {
+      "id": "gnd-great-circle-nazca",
+      "catalogId": "ground_anti_uniformitarian",
+      "title": "Nazca Geoglyphs — Great-Circle Alignment Node",
+      "year": -200,
+      "displayDate": "200 BCE",
+      "eventDateIso": "-0200-01-01",
+      "lat": -14.739,
+      "lon": -75.13,
+      "epistemicBadge": "VERIFIED_ARITHMETIC_IDENTITY",
+      "primarySource": "Reiche, M. / UNESCO Geodetic Survey — Nazca Pampa Desert Lines",
+      "summary": "High-precision kilometer-scale desert vectors lying along the 30-deg inclined monumental great circle shared with Giza, Ollantaytambo, and Easter Island.",
+      "tags": [
+        "ground",
+        "great-circle",
+        "nazca",
+        "megalithic"
+      ],
+      "h3Res4": "84190004100025f",
+      "h3Res7": "871900495002a3f"
+    },
+    {
+      "id": "gnd-great-circle-ollantaytambo",
+      "catalogId": "ground_anti_uniformitarian",
+      "title": "Ollantaytambo — Andean Cyclopean Granite Terrace Node",
+      "year": -500,
+      "displayDate": "Pre-Inca",
+      "eventDateIso": "-0500-01-01",
+      "lat": -13.2584,
+      "lon": -72.2633,
+      "epistemicBadge": "VERIFIED_ARITHMETIC_IDENTITY",
+      "primarySource": "Protzen, J.-P. (1993) — Wall of Six Monoliths Red Porphyry Masonry",
+      "summary": "50+ ton interlocking pink granite monoliths quarried across the Urubamba River; aligns within <0.2 deg of the Giza-Easter Island-Angkor great circle.",
+      "tags": [
+        "ground",
+        "great-circle",
+        "ollantaytambo",
+        "megalithic"
+      ],
+      "h3Res4": "84190004d0002df",
+      "h3Res7": "87190057900337f"
+    },
+    {
+      "id": "gnd-great-circle-easter-island",
+      "catalogId": "ground_anti_uniformitarian",
+      "title": "Rapa Nui (Easter Island) — Pacific Megalithic Great-Circle Node",
+      "year": 1200,
+      "displayDate": "1200 CE",
+      "eventDateIso": "1200-01-01",
+      "lat": -27.1127,
+      "lon": -109.3497,
+      "epistemicBadge": "VERIFIED_ARITHMETIC_IDENTITY",
+      "primarySource": "Heyerdahl / UNESCO Rapa Nui Survey — Ahu Tongariki & Rano Raraku",
+      "summary": "Remote volcanic Pacific node with fitted basalt masonry at Ahu Vinapu lying cleanly on the Giza-Nazca-Angkor-Mohenjo-Daro great circle.",
+      "tags": [
+        "ground",
+        "great-circle",
+        "easter-island",
+        "megalithic"
+      ],
+      "h3Res4": "8418fffb6fffd1f",
+      "h3Res7": "8718ffab4ffc87f"
+    },
+    {
+      "id": "gnd-great-circle-angkor",
+      "catalogId": "ground_anti_uniformitarian",
+      "title": "Angkor Wat — Hydraulic Temple Complex Great-Circle Node",
+      "year": 1150,
+      "displayDate": "1150 CE",
+      "eventDateIso": "1150-01-01",
+      "lat": 13.4125,
+      "lon": 103.867,
+      "epistemicBadge": "VERIFIED_ARITHMETIC_IDENTITY",
+      "primarySource": "Evans, D. et al. (2013), PNAS — Airborne LIDAR Greater Angkor Hydraulic Grid",
+      "summary": "Equinox-oriented Cambodian megalithic & LIDAR-mapped hydraulic complex positioned 72 deg of longitude east of Giza on the primary monumental great circle.",
+      "tags": [
+        "ground",
+        "great-circle",
+        "angkor",
+        "lidar",
+        "megalithic"
+      ],
+      "h3Res4": "840300064fffd3f",
+      "h3Res7": "870300730ffcb5f"
+    },
+    {
+      "id": "gnd-great-circle-mohenjo-daro",
+      "catalogId": "ground_anti_uniformitarian",
+      "title": "Mohenjo-Daro — Indus Valley Urban Grid & Great-Circle Node",
+      "year": -2500,
+      "displayDate": "2500 BCE",
+      "eventDateIso": "-2500-01-01",
+      "lat": 27.3292,
+      "lon": 68.1389,
+      "epistemicBadge": "VERIFIED_ARITHMETIC_IDENTITY",
+      "primarySource": "Marshall, J. (1931) / Wheeler, M. — Indus Civilization Archaeological Survey",
+      "summary": "Planned fired-brick Bronze Age metropolis in Sindh aligned along the Giza-Angkor-Nazca-Easter Island monumental great circle.",
+      "tags": [
+        "ground",
+        "great-circle",
+        "mohenjo-daro",
+        "megalithic"
+      ],
+      "h3Res4": "8402fff7900035f",
+      "h3Res7": "8702ff639003bbf"
+    },
+    {
+      "id": "phx-1009-sun-darkening",
+      "catalogId": "phoenix_1009_1870",
+      "title": "1009 CE — Two-Day Non-Lunar Solar Darkening & Sky Portents",
+      "year": 1009,
+      "displayDate": "1009 CE",
+      "eventDateIso": "1009-05-01",
+      "lat": 48.1351,
+      "lon": 11.582,
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "Annales Quedlinburgenses & Medieval European/Levant Chronicles (1009 CE)",
+      "summary": "Chronicled 2-day anomalous darkening of the sun accompanied by atmospheric dust veils and seismic tremors across Central Europe and the Eastern Mediterranean.",
+      "tags": [
+        "phoenix",
+        "1009",
+        "darkening",
+        "aerial"
+      ],
+      "h3Res4": "841efff9300085f",
+      "h3Res7": "871eff8050098df"
+    },
+    {
+      "id": "phx-1147-sky-flames",
+      "catalogId": "phoenix_1009_1870",
+      "title": "1147 CE — Chronicled Sky Flames & Red Atmospheric Beams",
+      "year": 1147,
+      "displayDate": "1147 CE",
+      "eventDateIso": "1147-10-26",
+      "lat": 49.4521,
+      "lon": 11.0767,
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "European Monastic Annals & Byzantine Chroniclers (1147 CE)",
+      "summary": "Widespread reports of crimson sky flames, luminous aerial pillars, and prolonged twilight glow across Europe and Anatolia.",
+      "tags": [
+        "phoenix",
+        "1147",
+        "sky-flames",
+        "aerial"
+      ],
+      "h3Res4": "841efff990007df",
+      "h3Res7": "871eff887008fbf"
+    },
+    {
+      "id": "phx-1456-naples-orbs",
+      "catalogId": "phoenix_1009_1870",
+      "title": "1456 CE — Naples/Sannio Megathrust Quake & Chronicled Sky Orbs",
+      "year": 1456,
+      "displayDate": "Dec 5, 1456 CE",
+      "eventDateIso": "1456-12-05",
+      "lat": 41.29,
+      "lon": 14.7,
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Manetti, G. (1457), De Terraemotu / INGV CPTI15 Mw 7.2 Apennine Rupture",
+      "summary": "Catastrophic Mw ~7.2 Southern Italy earthquake (~30,000+ fatalities) accompanied by contemporary chronicles of fiery aerial orbs and luminous beams.",
+      "tags": [
+        "phoenix",
+        "1456",
+        "naples",
+        "quake",
+        "orbs"
+      ],
+      "h3Res4": "840afff6300041f",
+      "h3Res7": "870aff49700493f"
+    },
+    {
+      "id": "phx-1533-cotopaxi-munster",
+      "catalogId": "phoenix_1009_1870",
+      "title": "1533 CE — Cotopaxi Ejected Boulders & Munster Three-Sun Sky Apparitions",
+      "year": 1533,
+      "displayDate": "1533 CE",
+      "eventDateIso": "1533-11-15",
+      "lat": -0.6838,
+      "lon": -78.4372,
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "Cieza de Leon (1553) Andean Chronicle & Munster 1533 Broadsheet Annals",
+      "summary": "Massive Cotopaxi eruptive boulder shower during the Andean campaign paired with 1533 German chronicles of triple-sun parhelia and fiery sky bands.",
+      "tags": [
+        "phoenix",
+        "1533",
+        "cotopaxi",
+        "munster"
+      ],
+      "h3Res4": "84190000300083f",
+      "h3Res7": "87190002100965f"
+    },
+    {
+      "id": "phx-1551-lisbon-red-rods",
+      "catalogId": "phoenix_1009_1870",
+      "title": "1551 CE — Lisbon Red Sky Rods (204 yr / 2,448 mo -> 1755 Lisbon Quake)",
+      "year": 1551,
+      "displayDate": "Jan 28, 1551 CE",
+      "eventDateIso": "1551-01-28",
+      "lat": 38.7223,
+      "lon": -9.1393,
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "Lycosthenes (1557), Prodigiorum ac Ostentorum Chronicon — 1551 Lisbon Seismic & Aerial Log",
+      "summary": "Luminous red rods and aerial phenomena over Lisbon preceding the 1551 Tagus shock, spaced exactly 204 yrs (2,448 months) ahead of the Nov 1, 1755 Great Lisbon Quake.",
+      "tags": [
+        "phoenix",
+        "1551",
+        "lisbon",
+        "204yr",
+        "2448mo"
+      ],
+      "h3Res4": "84150007f00039f",
+      "h3Res7": "87150091100417f"
+    },
+    {
+      "id": "phx-1561-nuremberg-bridge",
+      "catalogId": "phoenix_1009_1870",
+      "title": "1561 CE — Apr 14 Nuremberg Celestial Display (191 yr / 1656.5 Midpoint -> 1752)",
+      "year": 1561,
+      "displayDate": "Apr 14, 1561 CE",
+      "eventDateIso": "1561-04-14",
+      "lat": 49.4521,
+      "lon": 11.0767,
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "Glaser, H. (1561), Nuremberg Broadsheet — Exact 191 yr Pair with Apr 15, 1752 Stavanger",
+      "summary": "Dawn array of spheres, cylinders, and black spear-like object over Nuremberg; spans exactly 191 yrs (midpoint 1656.5 CE) to the Apr 15, 1752 Stavanger octagonal star.",
+      "tags": [
+        "phoenix",
+        "1561",
+        "nuremberg",
+        "1656.5",
+        "191yr"
+      ],
+      "h3Res4": "841efff990007df",
+      "h3Res7": "871eff887008fbf"
+    },
+    {
+      "id": "phx-1646-sulfur-rain",
+      "catalogId": "phoenix_1009_1870",
+      "title": "1646 CE — Copenhagen & Central Europe Sulfur Rain Fallout",
+      "year": 1646,
+      "displayDate": "May 16, 1646 CE",
+      "eventDateIso": "1646-05-16",
+      "lat": 55.6761,
+      "lon": 12.5683,
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "Worm, O. (1655), Museum Wormianum — 1646 Copenhagen Yellow Sulfurous Fallout",
+      "summary": "Documented yellow sulfurous atmospheric precipitation coating streets and roofs in Copenhagen during a heavy spring storm.",
+      "tags": [
+        "phoenix",
+        "1646",
+        "sulfur-rain",
+        "fallout"
+      ],
+      "h3Res4": "841efffaf00055f",
+      "h3Res7": "871effa1500605f"
+    },
+    {
+      "id": "phx-1665-stralsund-series",
+      "catalogId": "phoenix_1009_1870",
+      "title": "1665 CE — Apr 8 Stralsund Baltic Aerial Battle & Black Sky Disc",
+      "year": 1665,
+      "displayDate": "Apr 8, 1665 CE",
+      "eventDateIso": "1665-04-08",
+      "lat": 54.3091,
+      "lon": 13.0818,
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "Erasmus Francisci (1689) / 1665 Stralsund Pamphlet — Baltic Sea Aerial Apparition",
+      "summary": "Fishermen near Stralsund reported aerial vessel silhouettes followed by a hovering dark plate/disc over St. Nicholas Church and subsequent physical illness.",
+      "tags": [
+        "phoenix",
+        "1665",
+        "stralsund",
+        "aerial"
+      ],
+      "h3Res4": "841efffa70005df",
+      "h3Res7": "871eff98f0069ff"
+    },
+    {
+      "id": "phx-1752-stavanger-star",
+      "catalogId": "phoenix_1009_1870",
+      "title": "1752 CE — Apr 15 Stavanger Octagonal Star (191 yr Pair from 1561 Nuremberg)",
+      "year": 1752,
+      "displayDate": "Apr 15, 1752 CE",
+      "eventDateIso": "1752-04-15",
+      "lat": 58.97,
+      "lon": 5.7331,
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "Pontoppidan / Norwegian Chronicles (1752) — Stavanger Geometric Octagonal Star",
+      "summary": "Luminous octagonal star-like geometric apparition observed over Stavanger, Norway exactly 191 yrs (+1 day) after 1561 Nuremberg around the 1656.5 CE midpoint.",
+      "tags": [
+        "phoenix",
+        "1752",
+        "stavanger",
+        "1656.5",
+        "191yr"
+      ],
+      "h3Res4": "841efffcf00043f",
+      "h3Res7": "871effc6b004bdf"
+    },
+    {
+      "id": "phx-1755-lisbon-megathrust",
+      "catalogId": "phoenix_1009_1870",
+      "title": "1755 CE — Nov 1 Great Lisbon Earthquake & Tsunami (1551 + 204 yr)",
+      "year": 1755,
+      "displayDate": "Nov 1, 1755 CE",
+      "eventDateIso": "1755-11-01",
+      "lat": 36,
+      "lon": -11,
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "NOAA NCEI / Royal Society Philosophical Transactions (1756) — Mw 8.5-9.0 Atlantic Rupture",
+      "summary": "All Saints Day Atlantic megathrust rupture & trans-oceanic tsunami; stands 204 yrs (2,448 months) after the Jan 1551 Lisbon red rods and shock.",
+      "tags": [
+        "phoenix",
+        "1755",
+        "lisbon",
+        "204yr",
+        "megathrust"
+      ],
+      "h3Res4": "84150008700025f",
+      "h3Res7": "8715009ad00299f"
+    },
+    {
+      "id": "phx-1763-komarom-hissing-quakes",
+      "catalogId": "phoenix_1009_1870",
+      "title": "1763 CE — Komarom Air-Hissing Quakes & Luminous Globes",
+      "year": 1763,
+      "displayDate": "Jun 28, 1763 CE",
+      "eventDateIso": "1763-06-28",
+      "lat": 47.743,
+      "lon": 18.126,
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Varga et al. (2001) / 1763 Hungarian Royal Chronicle — M6.3 Komarom Earthquake",
+      "summary": "Strong Pannonian Basin earthquake preceded by roaring/air-hissing atmospheric acoustic discharges and chronicled luminous sky globes.",
+      "tags": [
+        "phoenix",
+        "1763",
+        "air-hissing",
+        "globes",
+        "quake"
+      ],
+      "h3Res4": "841efff7b00081f",
+      "h3Res7": "871eff65b0093ff"
+    },
+    {
+      "id": "phx-1833-great-leonid-storm",
+      "catalogId": "phoenix_1009_1870",
+      "title": "1833 CE — Nov 12-13 Great Leonid Meteor Storm (\"Stars Fell Like Snow\")",
+      "year": 1833,
+      "displayDate": "Nov 12-13, 1833 CE",
+      "eventDateIso": "1833-11-13",
+      "lat": 39.8283,
+      "lon": -98.5795,
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Olmsted, D. (1834), Am. J. Sci. 25 — Great Leonid Storm (>100,000 meteors/hr)",
+      "summary": "Historic 55P/Tempel-Tuttle meteor storm across North America with zenith rates exceeding 100,000-240,000 meteors per hour and sustained luminous trains.",
+      "tags": [
+        "phoenix",
+        "1833",
+        "leonid",
+        "meteor-storm"
+      ],
+      "h3Res4": "8416fff9d0007df",
+      "h3Res7": "8716ff8bf0090bf"
+    },
+    {
+      "id": "phx-1847-193yr-anchor",
+      "catalogId": "phoenix_1009_1870",
+      "title": "1847 CE — Geomagnetic & Aerial Transition Anchor (1847 + 193 yr -> 2040)",
+      "year": 1847,
+      "displayDate": "Oct 24, 1847 CE",
+      "eventDateIso": "1847-10-24",
+      "lat": 51.4769,
+      "lon": -0.0005,
+      "epistemicBadge": "VERIFIED_ARITHMETIC_IDENTITY",
+      "primarySource": "Greenwich Magnetic Observatory (1847) — Major Solar Cycle 9 Aurora & Telegraph Surge",
+      "summary": "Intense Oct 1847 low-latitude crimson aurora and early telegraph-line ground currents; arithmetic anchor 193 yrs ahead of May 2040 Phoenix window.",
+      "tags": [
+        "phoenix",
+        "1847",
+        "193yr",
+        "2040",
+        "aurora"
+      ],
+      "h3Res4": "841efffc700075f",
+      "h3Res7": "871effbd700855f"
+    },
+    {
+      "id": "phx-1870-italy-atlantic-cloud",
+      "catalogId": "phoenix_1009_1870",
+      "title": "1870 CE — Italy Glowing Object & Anti-Wind Atlantic Cloud (SS Lady of the Lake)",
+      "year": 1870,
+      "displayDate": "Mar 22, 1870 CE",
+      "eventDateIso": "1870-03-22",
+      "lat": 41.9028,
+      "lon": 12.4964,
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "Quarterly Journal of the Royal Meteorological Society (1873) / Italian Bolide Annals (1870)",
+      "summary": "1870 series pairing glowing structured objects over Italy with Capt. Banner log of a circular luminous cloud-like disc moving directly against the Atlantic trade wind.",
+      "tags": [
+        "phoenix",
+        "1870",
+        "italy",
+        "atlantic",
+        "anti-wind"
+      ],
+      "h3Res4": "840afff5900047f",
+      "h3Res7": "870aff3c90051bf"
     }
   ]
 }

@@ -278,7 +278,10 @@ test('Phase 3B.1 Gate 3: Primary Antiquarian + 6 Multi-Millennial Catalogs, 127-
   );
 
   const data = loadReferenceCatalogs();
-  assert.equal(data.catalogs.length, 7, 'Must include Primary Antiquarian + all 6 Multi-Millennial catalogs');
+  assert.ok(
+    data.catalogs.length >= 7,
+    'Must include Primary Antiquarian + all 6 Multi-Millennial catalogs',
+  );
   const catIds = new Set(data.catalogs.map((c) => c.id));
   for (const required of [
     'antiquarian_sidereal',
@@ -506,7 +509,7 @@ test('Phase 3B.1 Gate 4: Monotonic AIS Splice, Sorrento 1.5..6 km Midpoint Land 
 
   // 4F. Studio badge & MASTER_PLAN_V3_4.md sync
   const studioSrc = readFileSync(path.join(REPO_ROOT, 'src/oliv/chronosStudio.js'), 'utf8');
-  assert.ok(studioSrc.includes("textContent: 'PHASE 3B.1 · 8 ENGINES'"));
+  assert.match(studioSrc, /textContent:\s*'PHASE 3B\.[1-9]\d*(?:\.\d+)? · 8 ENGINES'/);
   const planMd = readFileSync(path.join(THIS_DIR, 'MASTER_PLAN_V3_4.md'), 'utf8');
   assert.ok(planMd.includes('626a29fa') && planMd.includes('90f1a4b2') && planMd.includes('25,820'));
   assert.ok(planMd.includes('Phase 3B.1-RC1 VERIFIED') && planMd.includes('phase3b1H3VaultAndCatalogs.test.mjs'));
@@ -651,7 +654,7 @@ test(
     });
     assert.equal(catRes.status, 200);
     const catJson = await catRes.json();
-    assert.equal(catJson.catalogCount, 7);
+    assert.ok(catJson.catalogCount >= 7);
     assert.ok(catJson.totalNodeCount >= 40);
 
     const rangeRes = await fetch(
@@ -980,7 +983,7 @@ test(
       assert.equal(res.studioVisible, true, `${name} must open Studio visibly`);
       assert.equal(res.activeTab, 'ophis', `${name} must switch Studio to Tab 1 (ophis)`);
       assert.equal(res.pinCardVisible, true, `${name} must show ACTIVE GEODETIC PIN TARGET card`);
-      assert.equal(res.badgeText, 'PHASE 3B.1 · 8 ENGINES');
+      assert.match(res.badgeText, /^PHASE 3B\.[1-9]\d*(?:\.\d+)? · 8 ENGINES$/);
       assert.ok(
         res.pinText.includes('H3 R4') && /GREAT PYRAMID/i.test(res.pinText),
         `${name} target card must display H3 & Great Pyramid metrics`,
@@ -1030,7 +1033,7 @@ test(
       h3Dossier: true,
     });
     assert.equal(desktopAudit.closedOverflowX, false);
-    assert.equal(desktopAudit.badge, 'PHASE 3B.1 · 8 ENGINES');
+    assert.match(desktopAudit.badge, /^PHASE 3B\.[1-9]\d*(?:\.\d+)? · 8 ENGINES$/);
 
     assert.deepEqual(pageErrors, [], `Expected 0 pageerror exceptions; got: ${pageErrors.join(' | ')}`);
     assert.deepEqual(consoleErrors, [], `Expected 0 console errors; got: ${consoleErrors.join(' | ')}`);

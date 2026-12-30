@@ -944,11 +944,30 @@ export function createCloudAuthGateMiddleware({
     // 5. Verify HMAC-signed session cookie on every protected route.
     const cookies = parseCookieHeader(req.headers?.cookie);
     const nowSec = Math.floor(now() / 1000);
-    const valid = verifySessionToken(
+    let valid = verifySessionToken(
       cookies.get(OLIV_SESSION_COOKIE_NAME),
       accessKey,
       { nowSec },
     );
+
+    // 5b. Phase 3B.2: Stateless `$0` Cron Heartbeat endpoint also accepts
+    //     constant-time `X-Oliv-Access-Key` or `Authorization: Bearer <key>`.
+    if (
+      !valid &&
+      (pathname === '/api/oliv/cron/heartbeat' ||
+        pathname === '/api/oliv/cron/heartbeat/')
+    ) {
+      const headerKey = String(req.headers?.['x-oliv-access-key'] || '').trim();
+      const authHeader = String(req.headers?.authorization || '').trim();
+      const bearerMatch = /^Bearer\s+(.+)$/i.exec(authHeader);
+      const bearerKey = bearerMatch ? bearerMatch[1].trim() : '';
+      if (
+        (headerKey && verifyPasscodeTimingSafe(headerKey, accessKey)) ||
+        (bearerKey && verifyPasscodeTimingSafe(bearerKey, accessKey))
+      ) {
+        valid = true;
+      }
+    }
 
     if (valid) {
       markRequestCloudAuthVerified(req);

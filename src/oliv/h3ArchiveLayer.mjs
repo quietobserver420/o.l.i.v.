@@ -27,6 +27,120 @@ const STYLE_ID = 'oliv-h3-vault-style';
 const DRAWER_ID = 'oliv-h3-vault-drawer';
 const DOSSIER_ID = 'oliv-h3-dossier-card';
 
+export const H3_VAULT_ORBITAL_HIDE_HEIGHT_M = 6_500_000;
+export const H3_VAULT_EMBLEM_EXCLUSION = Object.freeze({
+  maxX: 330,
+  maxY: 125,
+});
+
+// Pre-allocated flat Float64Array pool [minX, minY, maxX, maxY] x 256 boxes (0 heap allocs)
+const _h3PlacedBoxes = new Float64Array(256 * 4);
+
+/**
+ * Phase 3B.2 (1C) — Zero-allocation screen-space bounding-box declutter pass
+ * for H3 Vault 3D billboard labels:
+ *  - Hides unselected labels at orbital zoom (`cameraHeightM > 6_500_000 m`).
+ *  - Rejects any unselected label overlapping the top-left O.L.I.V. emblem /
+ *    search exclusion zone (`x < 330 && y < 125`) OR colliding with any
+ *    already-placed higher-priority label box, while keeping all 3D H3 dots clickable.
+ *
+ * Mutates `candidate.showLabel` in place and returns `{ shown, hidden }`.
+ */
+export function declutterH3VaultScreenLabels(
+  candidates = [],
+  {
+    cameraHeightM = 0,
+    emblemMaxX = H3_VAULT_EMBLEM_EXCLUSION.maxX,
+    emblemMaxY = H3_VAULT_EMBLEM_EXCLUSION.maxY,
+    orbitalHideHeightM = H3_VAULT_ORBITAL_HIDE_HEIGHT_M,
+    padPx = 4,
+  } = {},
+) {
+  const isOrbital =
+    Number.isFinite(cameraHeightM) && cameraHeightM > orbitalHideHeightM;
+  let placedCount = 0;
+  let shown = 0;
+  let hidden = 0;
+
+  // Pass 1: Selected / hovered labels always win priority and reserve their boxes
+  for (let i = 0; i < candidates.length; i += 1) {
+    const c = candidates[i];
+    if (!c) continue;
+    if (!(c.selected || c.hovered)) continue;
+    c.showLabel = true;
+    shown += 1;
+    if (placedCount < 256 && Number.isFinite(c.x) && Number.isFinite(c.y)) {
+      const halfW = (Number(c.width) || 140) * 0.5 + padPx;
+      const h = (Number(c.height) || 20) + padPx * 2;
+      const base = placedCount * 4;
+      _h3PlacedBoxes[base] = c.x - halfW;
+      _h3PlacedBoxes[base + 1] = c.y - h - 8;
+      _h3PlacedBoxes[base + 2] = c.x + halfW;
+      _h3PlacedBoxes[base + 3] = c.y - 8;
+      placedCount += 1;
+    }
+  }
+
+  // Pass 2: Unselected labels
+  for (let i = 0; i < candidates.length; i += 1) {
+    const c = candidates[i];
+    if (!c || c.selected || c.hovered) continue;
+    if (isOrbital || !Number.isFinite(c.x) || !Number.isFinite(c.y)) {
+      c.showLabel = false;
+      hidden += 1;
+      continue;
+    }
+    const halfW = (Number(c.width) || 140) * 0.5 + padPx;
+    const h = (Number(c.height) || 20) + padPx * 2;
+    const minX = c.x - halfW;
+    const minY = c.y - h - 8;
+    const maxX = c.x + halfW;
+    const maxY = c.y - 8;
+
+    // Top-left O.L.I.V. emblem/search exclusion zone
+    const hitsEmblem =
+      (c.x < emblemMaxX && c.y < emblemMaxY) ||
+      (minX < emblemMaxX && maxX > 0 && minY < emblemMaxY && maxY > 0);
+    if (hitsEmblem) {
+      c.showLabel = false;
+      hidden += 1;
+      continue;
+    }
+
+    let collides = false;
+    for (let j = 0; j < placedCount; j += 1) {
+      const base = j * 4;
+      if (
+        minX < _h3PlacedBoxes[base + 2] &&
+        maxX > _h3PlacedBoxes[base] &&
+        minY < _h3PlacedBoxes[base + 3] &&
+        maxY > _h3PlacedBoxes[base + 1]
+      ) {
+        collides = true;
+        break;
+      }
+    }
+    if (collides) {
+      c.showLabel = false;
+      hidden += 1;
+      continue;
+    }
+
+    c.showLabel = true;
+    shown += 1;
+    if (placedCount < 256) {
+      const base = placedCount * 4;
+      _h3PlacedBoxes[base] = minX;
+      _h3PlacedBoxes[base + 1] = minY;
+      _h3PlacedBoxes[base + 2] = maxX;
+      _h3PlacedBoxes[base + 3] = maxY;
+      placedCount += 1;
+    }
+  }
+
+  return { shown, hidden };
+}
+
 const EPISTEMIC_FILTERS = Object.freeze([
   'ALL',
   'VERIFIED_TELEMETRY',
@@ -617,6 +731,7 @@ export function installH3ArchiveLayer(targetWindow = globalThis, options = {}) {
   };
 
   const openDrawer = async () => {
+    targetWindow.__olivCloseCompetingDrawers?.(DRAWER_ID);
     drawer.hidden = false;
     try {
       await ensureLoaded();

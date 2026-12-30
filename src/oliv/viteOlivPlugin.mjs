@@ -1505,6 +1505,13 @@ export function buildOlivRenderBridgeSnippet() {
       const olivVesselSegmentEntityIds = new Set();
       const olivH3VaultEntityIds = new Set();
       const olivH3VaultRecords = new Map();
+      const olivH3VaultNodeEntities = [];
+      const olivH3LabelScratch2d =
+        typeof Cesium.Cartesian2 === 'function' ? new Cesium.Cartesian2() : { x: 0, y: 0 };
+      const olivH3PlacedBoxes = new Float64Array(256 * 4);
+      const olivAnomalyEntityIds = new Set();
+      const olivAnomalyRecords = new Map();
+      const olivStoryEntityIds = new Set();
       const olivHiddenDuplicateEntities = new Map();
       const olivHiddenDuplicatePrimitives = new Map();
       const olivStockTrailSuppressed = { aircraft: false, vessel: false };
@@ -5279,6 +5286,7 @@ export function buildOlivRenderBridgeSnippet() {
           if (!olivBridge.isReady() || !viewer.entities) {
             olivH3VaultEntityIds.clear();
             olivH3VaultRecords.clear();
+            olivH3VaultNodeEntities.length = 0;
             return 0;
           }
           const removed = olivH3VaultEntityIds.size;
@@ -5287,18 +5295,138 @@ export function buildOlivRenderBridgeSnippet() {
           }
           olivH3VaultEntityIds.clear();
           olivH3VaultRecords.clear();
+          olivH3VaultNodeEntities.length = 0;
           if (removed > 0) {
             olivRequestRender('oliv-h3-vault-clear');
           }
           return removed;
         },
-        syncH3VaultOverlays({ nodes = [], hexOutlines = [] } = {}) {
+        declutterH3VaultLabels({ selectedNodeId = null, hoveredNodeId = null } = {}) {
+          if (!olivBridge.isReady() || olivH3VaultNodeEntities.length === 0) {
+            return { shown: 0, hidden: 0 };
+          }
+          const camH = Number(
+            viewer.camera?.positionCartographic?.height ??
+              globalThis.__OLIV_CAMERA_ALTITUDE_M__ ??
+              0,
+          );
+          const isOrbital = Number.isFinite(camH) && camH > 6_500_000;
+          const scene = viewer.scene;
+          const toWin = Cesium.SceneTransforms?.worldToWindowCoordinates;
+          const selId = selectedNodeId ? 'oliv-h3-node-' + String(selectedNodeId) : null;
+          const hovId = hoveredNodeId ? 'oliv-h3-node-' + String(hoveredNodeId) : null;
+          let placed = 0;
+          let shown = 0;
+          let hidden = 0;
+          for (let pass = 0; pass < 2; pass += 1) {
+            for (let i = 0; i < olivH3VaultNodeEntities.length; i += 1) {
+              const entry = olivH3VaultNodeEntities[i];
+              if (!entry || !entry.entity?.label) continue;
+              const isFocus =
+                (selId && entry.id === selId) ||
+                (hovId && entry.id === hovId) ||
+                entry.highlighted === true;
+              if (pass === 0 && !isFocus) continue;
+              if (pass === 1 && isFocus) continue;
+              if (pass === 1 && isOrbital) {
+                entry.entity.label.show = false;
+                hidden += 1;
+                continue;
+              }
+              let wx = Number.NaN;
+              let wy = Number.NaN;
+              if (typeof toWin === 'function' && scene && entry.position) {
+                try {
+                  const pt = toWin(scene, entry.position, olivH3LabelScratch2d);
+                  if (pt && Number.isFinite(pt.x) && Number.isFinite(pt.y)) {
+                    wx = pt.x;
+                    wy = pt.y;
+                  }
+                } catch {
+                  wx = Number.NaN;
+                }
+              }
+              if (pass === 0) {
+                entry.entity.label.show = true;
+                shown += 1;
+                if (placed < 256 && Number.isFinite(wx) && Number.isFinite(wy)) {
+                  const base = placed * 4;
+                  const halfW = entry.halfW + 4;
+                  olivH3PlacedBoxes[base] = wx - halfW;
+                  olivH3PlacedBoxes[base + 1] = wy - 30;
+                  olivH3PlacedBoxes[base + 2] = wx + halfW;
+                  olivH3PlacedBoxes[base + 3] = wy - 6;
+                  placed += 1;
+                }
+                continue;
+              }
+              if (!Number.isFinite(wx) || !Number.isFinite(wy)) {
+                entry.entity.label.show = false;
+                hidden += 1;
+                continue;
+              }
+              const halfW = entry.halfW + 4;
+              const minX = wx - halfW;
+              const minY = wy - 30;
+              const maxX = wx + halfW;
+              const maxY = wy - 6;
+              if ((wx < 330 && wy < 125) || (minX < 330 && maxX > 0 && minY < 125 && maxY > 0)) {
+                entry.entity.label.show = false;
+                hidden += 1;
+                continue;
+              }
+              let collides = false;
+              for (let j = 0; j < placed; j += 1) {
+                const base = j * 4;
+                if (
+                  minX < olivH3PlacedBoxes[base + 2] &&
+                  maxX > olivH3PlacedBoxes[base] &&
+                  minY < olivH3PlacedBoxes[base + 3] &&
+                  maxY > olivH3PlacedBoxes[base + 1]
+                ) {
+                  collides = true;
+                  break;
+                }
+              }
+              if (collides) {
+                entry.entity.label.show = false;
+                hidden += 1;
+                continue;
+              }
+              entry.entity.label.show = true;
+              shown += 1;
+              if (placed < 256) {
+                const base = placed * 4;
+                olivH3PlacedBoxes[base] = minX;
+                olivH3PlacedBoxes[base + 1] = minY;
+                olivH3PlacedBoxes[base + 2] = maxX;
+                olivH3PlacedBoxes[base + 3] = maxY;
+                placed += 1;
+              }
+            }
+          }
+          return { shown, hidden };
+        },
+        syncH3VaultOverlays({
+          nodes = [],
+          hexOutlines = [],
+          selectedNodeId = null,
+          hoveredNodeId = null,
+          highlightNodeIds = null,
+        } = {}) {
           if (!olivBridge.isReady() || !viewer.entities) return 0;
           for (const prevId of olivH3VaultEntityIds) {
             viewer.entities.removeById(prevId);
           }
           olivH3VaultEntityIds.clear();
           olivH3VaultRecords.clear();
+          olivH3VaultNodeEntities.length = 0;
+          const highlightSet =
+            highlightNodeIds instanceof Set
+              ? highlightNodeIds
+              : Array.isArray(highlightNodeIds)
+                ? new Set(highlightNodeIds.map(String))
+                : null;
           const listHex = Array.isArray(hexOutlines) ? hexOutlines : [];
           for (let i = 0; i < listHex.length; i += 1) {
             const hex = listHex[i];
@@ -5322,8 +5450,11 @@ export function buildOlivRenderBridgeSnippet() {
               name: 'H3 Cell ' + String(hex.h3Cell || ''),
               polyline: {
                 positions: ringPositions,
-                width: 1.6,
-                material: olivCssColor(hex.color || '#00E5FF', 0.62),
+                width: hex.highlighted ? 2.8 : 1.6,
+                material: olivCssColor(
+                  hex.color || '#00E5FF',
+                  hex.highlighted ? 0.92 : 0.62,
+                ),
                 clampToGround: true,
                 ...(Cesium.ArcType?.GEODESIC !== undefined
                   ? { arcType: Cesium.ArcType.GEODESIC }
@@ -5333,7 +5464,7 @@ export function buildOlivRenderBridgeSnippet() {
             olivH3VaultEntityIds.add(hexId);
           }
           const listNodes = Array.isArray(nodes) ? nodes : [];
-          const labelDist = olivDistanceCondition(0, 7_500_000);
+          const labelDist = olivDistanceCondition(0, 6_500_000);
           for (let i = 0; i < listNodes.length; i += 1) {
             const node = listNodes[i];
             if (!node || !Number.isFinite(node.lat) || !Number.isFinite(node.lon)) {
@@ -5341,24 +5472,35 @@ export function buildOlivRenderBridgeSnippet() {
             }
             const entityId = 'oliv-h3-node-' + String(node.id || i);
             if (olivH3VaultEntityIds.has(entityId)) continue;
-            const nodeColor = node.color || '#00E5FF';
-            viewer.entities.add({
+            const isHighlighted = Boolean(
+              highlightSet && highlightSet.has(String(node.id || '')),
+            );
+            const nodeColor = isHighlighted ? '#FACC15' : node.color || '#00E5FF';
+            const pos = Cesium.Cartesian3.fromDegrees(node.lon, node.lat, 2400);
+            const labelTxt = String(node.title || node.id || '').slice(0, 32);
+            const ent = viewer.entities.add({
               id: entityId,
               name: String(node.title || node.id || 'H3 Archive Node'),
-              position: Cesium.Cartesian3.fromDegrees(node.lon, node.lat, 2400),
+              position: pos,
               point: {
-                pixelSize: 9,
+                pixelSize: isHighlighted ? 13 : 9,
                 color: olivCssColor(nodeColor, 0.96),
-                outlineColor: olivCssColor('#080C14', 1),
-                outlineWidth: 2,
+                outlineColor: olivCssColor(
+                  isHighlighted ? '#FDE047' : '#080C14',
+                  1,
+                ),
+                outlineWidth: isHighlighted ? 3 : 2,
                 disableDepthTestDistance: Number.POSITIVE_INFINITY,
               },
               label: { // i18n-ignore: O.L.I.V. H3 archive node 3D label
-                text: String(node.title || node.id || '').slice(0, 32), // i18n-ignore: O.L.I.V. H3 archive node 3D label
+                text: labelTxt, // i18n-ignore: O.L.I.V. H3 archive node 3D label
                 font: '700 10px ui-monospace, monospace',
-                fillColor: olivCssColor('#F8FAFC', 0.95),
+                fillColor: olivCssColor(
+                  isHighlighted ? '#FEF08A' : '#F8FAFC',
+                  0.95,
+                ),
                 showBackground: true,
-                backgroundColor: olivCssColor('#080C14', 0.82),
+                backgroundColor: olivCssColor('#080C14', 0.84),
                 disableDepthTestDistance: Number.POSITIVE_INFINITY,
                 ...(labelDist ? { distanceDisplayCondition: labelDist } : {}),
                 ...(typeof Cesium.Cartesian2 === 'function'
@@ -5368,7 +5510,15 @@ export function buildOlivRenderBridgeSnippet() {
             });
             olivH3VaultEntityIds.add(entityId);
             olivH3VaultRecords.set(entityId, { ...node });
+            olivH3VaultNodeEntities.push({
+              id: entityId,
+              entity: ent,
+              position: pos,
+              halfW: Math.max(40, labelTxt.length * 3.4 + 10),
+              highlighted: isHighlighted,
+            });
           }
+          olivBridge.declutterH3VaultLabels({ selectedNodeId, hoveredNodeId });
           olivRequestRender('oliv-h3-vault-sync');
           return olivH3VaultEntityIds.size;
         },
@@ -5378,6 +5528,311 @@ export function buildOlivRenderBridgeSnippet() {
             nodeCount: olivH3VaultRecords.size,
             hexCount: Math.max(0, olivH3VaultEntityIds.size - olivH3VaultRecords.size),
           };
+        },
+        clearAnomalyOverlays() {
+          if (!viewer?.entities) return 0;
+          let removed = 0;
+          for (const prevId of [...olivAnomalyEntityIds]) {
+            if (prevId.startsWith('oliv-anom-')) {
+              viewer.entities.removeById(prevId);
+              olivAnomalyEntityIds.delete(prevId);
+              removed += 1;
+            }
+          }
+          if (removed > 0) olivRequestRender('oliv-anomaly-clear');
+          return removed;
+        },
+        syncAnomalyOverlays({ markers = [] } = {}) {
+          if (!olivBridge.isReady() || !viewer.entities) return 0;
+          olivBridge.clearAnomalyOverlays();
+          const list = Array.isArray(markers) ? markers : [];
+          for (let i = 0; i < list.length; i += 1) {
+            const m = list[i];
+            if (!m || !Number.isFinite(m.lat) || !Number.isFinite(m.lon)) continue;
+            const id = 'oliv-anom-' + String(m.id || i);
+            if (olivAnomalyEntityIds.has(id)) continue;
+            viewer.entities.add({
+              id,
+              name: String(m.label || m.feedId || 'Anomaly Marker'),
+              position: Cesium.Cartesian3.fromDegrees(m.lon, m.lat, 3200),
+              point: {
+                pixelSize: m.anomalyActive ? 11 : 8,
+                color: olivCssColor(m.color || '#00E5FF', m.masked ? 0.45 : 0.94),
+                outlineColor: olivCssColor(m.masked ? '#94A3B8' : '#080C14', 1),
+                outlineWidth: 2,
+                disableDepthTestDistance: Number.POSITIVE_INFINITY,
+              },
+              label: { // i18n-ignore: O.L.I.V. 3D anomaly marker label
+                text: String(m.label || '').slice(0, 34), // i18n-ignore: O.L.I.V. 3D anomaly marker label
+                font: '700 10px ui-monospace, monospace',
+                fillColor: olivCssColor(m.masked ? '#CBD5E1' : '#F8FAFC', 0.92),
+                showBackground: true,
+                backgroundColor: olivCssColor('#080C14', 0.84),
+                disableDepthTestDistance: Number.POSITIVE_INFINITY,
+                distanceDisplayCondition: olivDistanceCondition(0, 9_500_000),
+                ...(typeof Cesium.Cartesian2 === 'function'
+                  ? { pixelOffset: new Cesium.Cartesian2(0, -16) }
+                  : {}),
+              },
+            });
+            olivAnomalyEntityIds.add(id);
+          }
+          olivRequestRender('oliv-anomaly-sync');
+          return olivAnomalyEntityIds.size;
+        },
+        syncSiderealSkyMarkers({ targets = [], gmstDeg = 0 } = {}) {
+          if (!olivBridge.isReady() || !viewer.entities) return 0;
+          for (const prevId of [...olivAnomalyEntityIds]) {
+            if (prevId.startsWith('oliv-sidereal-')) {
+              viewer.entities.removeById(prevId);
+              olivAnomalyEntityIds.delete(prevId);
+            }
+          }
+          const list = Array.isArray(targets) ? targets : [];
+          let added = 0;
+          for (let i = 0; i < list.length; i += 1) {
+            const t = list[i];
+            if (
+              !t ||
+              !Number.isFinite(t.ecefLonDeg) ||
+              !Number.isFinite(t.ecefLatDeg)
+            ) {
+              continue;
+            }
+            const id = 'oliv-sidereal-' + String(t.id || i);
+            const skyAltM = Number(t.celestialRadiusMeters) || 18_500_000;
+            const subPos = Cesium.Cartesian3.fromDegrees(t.ecefLonDeg, t.ecefLatDeg, 0);
+            const skyPos = Cesium.Cartesian3.fromDegrees(
+              t.ecefLonDeg,
+              t.ecefLatDeg,
+              skyAltM,
+            );
+            viewer.entities.add({
+              id,
+              name: String(t.name || t.shortLabel || 'Sidereal Sky Aperture'),
+              position: skyPos,
+              point: {
+                pixelSize: t.category === 'SIDEREAL_APEX' ? 14 : 11,
+                color: olivCssColor(t.color || '#D4AF37', 0.98),
+                outlineColor: olivCssColor('#FFFFFF', 0.95),
+                outlineWidth: 2,
+                disableDepthTestDistance: Number.POSITIVE_INFINITY,
+              },
+              polyline: {
+                positions: [subPos, skyPos],
+                width: 1.6,
+                material: olivCssColor(t.color || '#D4AF37', 0.45),
+              },
+              label: { // i18n-ignore: O.L.I.V. GMST sidereal sky marker label
+                text:
+                  String(t.shortLabel || 'SKY') +
+                  ' (GMST ' +
+                  String(Math.round(Number(gmstDeg) * 10) / 10) +
+                  '°)', // i18n-ignore: O.L.I.V. GMST sidereal sky marker label
+                font: '700 10px ui-monospace, monospace',
+                fillColor: olivCssColor(t.color || '#FDE68A', 0.98),
+                showBackground: true,
+                backgroundColor: olivCssColor('#080C14', 0.86),
+                disableDepthTestDistance: Number.POSITIVE_INFINITY,
+                ...(typeof Cesium.Cartesian2 === 'function'
+                  ? { pixelOffset: new Cesium.Cartesian2(0, -18) }
+                  : {}),
+              },
+            });
+            olivAnomalyEntityIds.add(id);
+            added += 1;
+          }
+          olivRequestRender('oliv-sidereal-sync');
+          return added;
+        },
+        syncEmergencyProceduralMarkers({ markers = [] } = {}) {
+          if (!olivBridge.isReady() || !viewer.entities) return 0;
+          for (const prevId of [...olivAnomalyEntityIds]) {
+            if (prevId.startsWith('oliv-emg-')) {
+              viewer.entities.removeById(prevId);
+              olivAnomalyEntityIds.delete(prevId);
+            }
+          }
+          const list = Array.isArray(markers) ? markers : [];
+          let added = 0;
+          for (let i = 0; i < list.length; i += 1) {
+            const m = list[i];
+            if (!m || !Number.isFinite(m.lat) || !Number.isFinite(m.lon)) continue;
+            const id = 'oliv-emg-' + String(m.id || i);
+            const altM = Number(m.altMeters) || 350;
+            const color = m.color || '#F43F5E';
+            const kindTag = String(m.kind || 'EMERGENCY_AIR');
+            const shapeSvg =
+              kindTag === 'ROTORCRAFT'
+                ? 'data:image/svg+xml,' +
+                  encodeURIComponent(
+                    '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><circle cx="12" cy="12" r="5" fill="' +
+                      color +
+                      '" stroke="#080C14" stroke-width="2"/><path d="M3 12h18M12 3v18" stroke="#F8FAFC" stroke-width="2"/></svg>',
+                  )
+                : kindTag === 'UAV'
+                  ? 'data:image/svg+xml,' +
+                    encodeURIComponent(
+                      '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><polygon points="12,3 21,19 12,15 3,19" fill="' +
+                        color +
+                        '" stroke="#080C14" stroke-width="2"/></svg>',
+                    )
+                  : kindTag === 'RAIL'
+                    ? 'data:image/svg+xml,' +
+                      encodeURIComponent(
+                        '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="3" fill="' +
+                          color +
+                          '" stroke="#080C14" stroke-width="2"/></svg>',
+                      )
+                    : 'data:image/svg+xml,' +
+                      encodeURIComponent(
+                        '<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24" viewBox="0 0 24 24"><polygon points="12,2 22,12 12,22 2,12" fill="' +
+                          color +
+                          '" stroke="#F8FAFC" stroke-width="2"/></svg>',
+                      );
+            viewer.entities.add({
+              id,
+              name: String(m.label || m.callsign || kindTag),
+              position: Cesium.Cartesian3.fromDegrees(m.lon, m.lat, altM),
+              billboard: {
+                image: shapeSvg,
+                width: 22,
+                height: 22,
+                disableDepthTestDistance: Number.POSITIVE_INFINITY,
+              },
+              label: { // i18n-ignore: O.L.I.V. procedural emergency marker label
+                text: String(m.label || m.callsign || kindTag).slice(0, 28), // i18n-ignore: O.L.I.V. procedural emergency marker label
+                font: '700 10px ui-monospace, monospace',
+                fillColor: olivCssColor('#F8FAFC', 0.96),
+                showBackground: true,
+                backgroundColor: olivCssColor('#080C14', 0.85),
+                disableDepthTestDistance: Number.POSITIVE_INFINITY,
+                distanceDisplayCondition: olivDistanceCondition(0, 3_500_000),
+                ...(typeof Cesium.Cartesian2 === 'function'
+                  ? { pixelOffset: new Cesium.Cartesian2(0, -18) }
+                  : {}),
+              },
+            });
+            olivAnomalyEntityIds.add(id);
+            added += 1;
+          }
+          olivRequestRender('oliv-emergency-markers-sync');
+          return added;
+        },
+        clearStoryBlackBoxOverlays() {
+          if (!viewer?.entities) return 0;
+          let removed = 0;
+          for (const prevId of [...olivStoryEntityIds]) {
+            viewer.entities.removeById(prevId);
+            olivStoryEntityIds.delete(prevId);
+            removed += 1;
+          }
+          if (removed > 0) olivRequestRender('oliv-story-clear');
+          return removed;
+        },
+        syncStoryBlackBoxOverlays({
+          anchor = null,
+          wavefrontRings = [],
+          triangulation = null,
+        } = {}) {
+          if (!olivBridge.isReady() || !viewer.entities) return 0;
+          olivBridge.clearStoryBlackBoxOverlays();
+          if (
+            anchor &&
+            Number.isFinite(anchor.lat) &&
+            Number.isFinite(anchor.lon)
+          ) {
+            const anchorId = 'oliv-story-anchor';
+            viewer.entities.add({
+              id: anchorId,
+              name: '4D Black-Box Story Anchor',
+              position: Cesium.Cartesian3.fromDegrees(anchor.lon, anchor.lat, 1800),
+              point: {
+                pixelSize: 13,
+                color: olivCssColor('#D4AF37', 0.98),
+                outlineColor: olivCssColor('#00E5FF', 1),
+                outlineWidth: 3,
+                disableDepthTestDistance: Number.POSITIVE_INFINITY,
+              },
+            });
+            olivStoryEntityIds.add(anchorId);
+          }
+          const rings = Array.isArray(wavefrontRings) ? wavefrontRings : [];
+          for (let i = 0; i < rings.length; i += 1) {
+            const r = rings[i];
+            if (!r || !Array.isArray(r.ringCoordinates) || r.ringCoordinates.length < 3) {
+              continue;
+            }
+            const pts = [];
+            for (let k = 0; k < r.ringCoordinates.length; k += 1) {
+              const pair = r.ringCoordinates[k];
+              if (!Array.isArray(pair) || !Number.isFinite(pair[0]) || !Number.isFinite(pair[1])) {
+                continue;
+              }
+              pts.push(Cesium.Cartesian3.fromDegrees(pair[1], pair[0], 2200));
+            }
+            if (pts.length < 3) continue;
+            const rid = 'oliv-story-ring-' + String(r.id || i);
+            viewer.entities.add({
+              id: rid,
+              name: String(r.label || r.kind || 'Wavefront Ring'),
+              polyline: {
+                positions: pts,
+                width: 2.6,
+                material: olivCssColor(r.color || '#00E5FF', 0.85),
+                ...(Cesium.ArcType?.GEODESIC !== undefined
+                  ? { arcType: Cesium.ArcType.GEODESIC }
+                  : {}),
+              },
+            });
+            olivStoryEntityIds.add(rid);
+          }
+          if (triangulation?.ok && Array.isArray(triangulation.rays)) {
+            const tgt = triangulation.target;
+            if (tgt && Number.isFinite(tgt.lat) && Number.isFinite(tgt.lon)) {
+              const fixId = 'oliv-story-tri-fix';
+              const fixPos = Cesium.Cartesian3.fromDegrees(
+                tgt.lon,
+                tgt.lat,
+                Number(tgt.altM) || 5000,
+              );
+              viewer.entities.add({
+                id: fixId,
+                name: '3D Triangulated Bearing Fix',
+                position: fixPos,
+                point: {
+                  pixelSize: 12,
+                  color: olivCssColor('#EC4899', 0.98),
+                  outlineColor: olivCssColor('#FFFFFF', 1),
+                  outlineWidth: 2,
+                  disableDepthTestDistance: Number.POSITIVE_INFINITY,
+                },
+              });
+              olivStoryEntityIds.add(fixId);
+              for (let i = 0; i < triangulation.rays.length; i += 1) {
+                const ray = triangulation.rays[i];
+                if (!ray?.observer) continue;
+                const rayId = 'oliv-story-tri-ray-' + String(ray.id || i);
+                const obsPos = Cesium.Cartesian3.fromDegrees(
+                  ray.observer.lon,
+                  ray.observer.lat,
+                  Number(ray.observer.altM) || 50,
+                );
+                viewer.entities.add({
+                  id: rayId,
+                  name: 'Camera Bearing Ray ' + String(ray.label || i + 1),
+                  polyline: {
+                    positions: [obsPos, fixPos],
+                    width: 2.2,
+                    material: olivCssColor('#FACC15', 0.9),
+                  },
+                });
+                olivStoryEntityIds.add(rayId);
+              }
+            }
+          }
+          olivRequestRender('oliv-story-sync');
+          return olivStoryEntityIds.size;
         },
         dispose() {
           try {
@@ -5392,6 +5847,15 @@ export function buildOlivRenderBridgeSnippet() {
           }
           olivH3VaultEntityIds.clear();
           olivH3VaultRecords.clear();
+          olivH3VaultNodeEntities.length = 0;
+          for (const prevId of olivAnomalyEntityIds) {
+            viewer.entities?.removeById?.(prevId);
+          }
+          olivAnomalyEntityIds.clear();
+          for (const prevId of olivStoryEntityIds) {
+            viewer.entities?.removeById?.(prevId);
+          }
+          olivStoryEntityIds.clear();
           for (const prevId of olivChronosEntityIds) {
             viewer.entities?.removeById?.(prevId);
           }
@@ -5774,6 +6238,9 @@ export function buildOlivRenderBridgeSnippet() {
         olivUpdateOriginArcHorizonClip();
         olivUpdateAircraftTrailSilhouetteClip();
         olivUpdatePickupDotVisibility();
+        if (olivH3VaultNodeEntities.length > 0) {
+          olivBridge.declutterH3VaultLabels();
+        }
       };
       // Pre-allocate the 4 barometric live-tail polyline primitives ONCE at bridge init
       olivEnsureLiveTailBandEntities();
@@ -5963,7 +6430,9 @@ export function injectOlivRuntimeHooks(code, id) {
 
   // Unlock keyless Open Waters AIS (`openwaters.io`) for Live Vessels with a
   // clear 18° regional window subtitle without gating on deprecated AISStream,
-  // and restore zero-alloc `_olivRangeM` + `__OLIV_DECLUTTER_VESSEL_LABELS__`
+  // treat valid empty inland viewports (`features: []` / `rows: []`, `200 OK`)
+  // as authoritative without falling through to dead `aisstream.io`, and
+  // restore zero-alloc `_olivRangeM` + `__OLIV_DECLUTTER_VESSEL_LABELS__`
   // on v0.4.0 `DetectableVessel` + `state._detectionResult` + `sizer.view`.
   if (normalized.endsWith('/src/layers/vessels/queries.js')) {
     next = next.replace(
@@ -5974,6 +6443,37 @@ export function injectOlivRuntimeHooks(code, id) {
       /requiresKeyId:\s*'aisstream',/,
       'requiresKeyId: null,',
     );
+    if (!next.includes('emptyViewportAuthoritative')) {
+      next = next.replace(
+        `    const emptyCoverage =
+      rawRows.length === 0 &&
+      payload?.rawRowCount === 0 &&
+      payload?.complete === true &&
+      payload?.freshness === 'current' &&
+      AIS_HEALTHY_STATUSES.has(transportStatus) &&
+      Number.isFinite(Number(lastMessageAt)) &&
+      Number(lastMessageAt) > 0;`,
+        `    const olivEmptyOpenWaters =
+      rawRows.length === 0 &&
+      (payload?.emptyViewportAuthoritative === true ||
+        (Array.isArray(payload?.features) &&
+          payload.features.length === 0 &&
+          (!transportStatus || AIS_HEALTHY_STATUSES.has(transportStatus))) ||
+        (typeof payload?.source === 'string' &&
+          payload.source.includes('Open Waters') &&
+          payload?.error == null &&
+          payload?.degraded !== true));
+    const emptyCoverage =
+      olivEmptyOpenWaters ||
+      (rawRows.length === 0 &&
+        payload?.rawRowCount === 0 &&
+        payload?.complete === true &&
+        payload?.freshness === 'current' &&
+        AIS_HEALTHY_STATUSES.has(transportStatus) &&
+        Number.isFinite(Number(lastMessageAt)) &&
+        Number(lastMessageAt) > 0);`,
+      );
+    }
     if (
       next.includes('class DetectableVessel {') &&
       !next.includes('this._olivRangeM')
@@ -6543,7 +7043,7 @@ export function injectOlivRuntimeHooks(code, id) {
   ) {
     next = next.replace(
       '    const nextCallsign = stickyText(callsign, airframe?.callsign);',
-      "    const _olivPlaceholderCallsignRe = /^(0+|N\\/?A|NONE|NULL|\\?+)$/i;\n    const _olivCleanCallsign = _olivPlaceholderCallsignRe.test(String(callsign || '').trim()) ? null : callsign;\n    const _olivPrevCallsign = _olivPlaceholderCallsignRe.test(String(airframe?.callsign || '').trim()) ? null : airframe?.callsign;\n    const nextCallsign = stickyText(_olivCleanCallsign, _olivPrevCallsign);",
+      "    const _olivPlaceholderCallsignRe = /^([0@\\s_-]+|N\\/?A|NONE|NULL|\\?+)$/i;\n    const _olivNormCs = (v) => { const t = String(v || '').replace(/[\\u0000@]+$/g, '').trim(); return !t || _olivPlaceholderCallsignRe.test(t) ? null : t; };\n    const _olivCleanCallsign = _olivNormCs(callsign);\n    const _olivPrevCallsign = _olivNormCs(airframe?.callsign);\n    const nextCallsign = stickyText(_olivCleanCallsign, _olivPrevCallsign);",
     );
   }
   if (
@@ -6553,8 +7053,8 @@ export function injectOlivRuntimeHooks(code, id) {
     next = next.replace(
       '  function _contactLabel(icao24, info) {\n    return (\n      _toCleanText(info?.callsign) || _toCleanText(info?.registration) || icao24\n    );\n  }',
       `  function _olivSafeContactCallsign(raw) {
-    const t = _toCleanText(raw);
-    return t && !/^(0+|N\\/?A|NONE|NULL|\\?+)$/i.test(t) ? t : null;
+    const t = _toCleanText(String(raw ?? '').replace(/[\\u0000@]+$/g, ''));
+    return t && !/^([0@\\s_-]+|N\\/?A|NONE|NULL|\\?+)$/i.test(t) ? t : null;
   }
   function _contactLabel(icao24, info) {
     return (
@@ -6584,14 +7084,14 @@ export function injectOlivRuntimeHooks(code, id) {
     next = next.replace(
       '        label: described.callsign || described.registration || described.icao24,',
       `        label:
-          ((_cs) => (_cs && !/^(0+|N\\/?A|NONE|NULL|\\?+)$/i.test(_cs) ? _cs : ''))(String(described.callsign || '').trim()) ||
+          ((_cs) => { const _t = String(_cs || '').replace(/[\\u0000@]+$/g, '').trim(); return _t && !/^([0@\\s_-]+|N\\/?A|NONE|NULL|\\?+)$/i.test(_t) ? _t : ''; })(described.callsign) ||
           described.registration ||
           String(described.icao24 || '').toUpperCase(),`,
     );
     next = next.replace(
       '      const callsign = info?.callsign?.trim();\n      const registration = info?.registration?.trim();',
-      `      const _olivSafeMilCallsign = String(info?.callsign || '').trim();
-      const callsign = _olivSafeMilCallsign && !/^(0+|N\\/?A|NONE|NULL|\\?+)$/i.test(_olivSafeMilCallsign) ? _olivSafeMilCallsign : '';
+      `      const _olivSafeMilCallsign = String(info?.callsign || '').replace(/[\\u0000@]+$/g, '').trim();
+      const callsign = _olivSafeMilCallsign && !/^([0@\\s_-]+|N\\/?A|NONE|NULL|\\?+)$/i.test(_olivSafeMilCallsign) ? _olivSafeMilCallsign : '';
       const registration = info?.registration?.trim();`,
     );
     next = next.replace(
@@ -6815,9 +7315,10 @@ export function injectOlivRuntimeHooks(code, id) {
       '    if (facts.destination)\n      details.push(`→ ${trimHudValue(facts.destination, 24)}`);',
       `    if (facts.destination) {
       const olivCleanDest = String(facts.destination)
-        .replace(/\\uFFFD/g, ' ')
-        .replace(/[\\x00-\\x1F\\x7F-\\x9F]/g, ' ')
+        .replace(/[\\uFFFD\\x00-\\x1F\\x7F-\\x9F]+/g, ' ')
         .replace(/@+$/g, '')
+        .replace(/\\s*\\?{2,}[0-9@?]*$/g, '')
+        .replace(/\\?{2,}/g, ' ')
         .replace(/\\s{2,}/g, ' ')
         .trim();
       if (olivCleanDest) details.push(\`→ \${trimHudValue(olivCleanDest, 24)}\`);

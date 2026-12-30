@@ -1305,7 +1305,7 @@ export function installChronosStudio(
     const statusBadge = el(doc, 'span', {
       id: 'oliv-chronos-status-badge',
       className: 'ocs-badge ocs-badge-cyan',
-      textContent: 'PHASE 3B.1 · 8 ENGINES',
+      textContent: 'PHASE 3B.2 · 8 ENGINES',
     });
 
     const header = el(doc, 'header', { className: 'ocs-header' }, [
@@ -1625,6 +1625,7 @@ export function installChronosStudio(
 
       const caution = res.smallMsrfCaution;
       const topHit = res.topHits?.[0] || null;
+      const isYearUnit = res.unitScale === 'YEAR_UNIT';
       const lockFwdBtn = el(doc, 'button', {
         id: 'oliv-oph-lock-forward',
         type: 'button',
@@ -1633,14 +1634,17 @@ export function installChronosStudio(
         textContent: 'Lock to Scriptorium (SHA-256)',
       });
       lockFwdBtn.addEventListener('click', async () => {
-        const targetWindowStart = deriveFutureWindowIso(topHit?.date, 24);
+        const targetWindowStart = deriveFutureWindowIso(
+          isYearUnit ? null : topHit?.date,
+          24,
+        );
         await registerForecast({
           engineId: 'EXPERIMENTAL_OPT_IN',
           targetLabel: `.oph ${res.name || nameInput.value.trim() || 'Projection'} -> ${topHit?.date || targetWindowStart.slice(0, 10)} (Score ${topHit?.score ?? 0})`,
           targetWindowStart,
           pMkt: 0.5,
           deltaEta: 0.2,
-          killCriterion: `Layer ${res.layer} · ${res.vortexToleranceMode} · Ville M_t <= 0.05 quarantine`,
+          killCriterion: `Layer ${res.layer} · ${isYearUnit ? 'YEAR_UNIT' : res.vortexToleranceMode} · Ville M_t <= 0.05 quarantine`,
           telemetrySnapshot: {
             ophisScore: Number(topHit?.score ?? 0),
             hurst126d: macroData?.macroDca?.hurst126?.h ?? null,
@@ -1658,21 +1662,30 @@ export function installChronosStudio(
             }),
             el(doc, 'span', {
               className: 'ocs-badge ocs-badge-cyan',
-              textContent: `${res.vortexToleranceMode}`,
+              textContent: isYearUnit
+                ? '1 AXIAL ROTATION = 1 YEAR'
+                : `${res.vortexToleranceMode}`,
             }),
-            el(doc, 'span', {
-              className: caution?.cautionActive
-                ? 'ocs-badge ocs-badge-exp'
-                : 'ocs-badge ocs-badge-core',
-              textContent: caution?.cautionActive
-                ? `SMALL-MSRF <=45 LIVE-WIRE 0.5x [${caution.opposingSmallMsrfNumbers.join(',')}]`
-                : 'SMALL-MSRF CLEAR (1.0x)',
-            }),
+            !isYearUnit
+              ? el(doc, 'span', {
+                  className: caution?.cautionActive
+                    ? 'ocs-badge ocs-badge-exp'
+                    : 'ocs-badge ocs-badge-core',
+                  textContent: caution?.cautionActive
+                    ? `SMALL-MSRF <=45 LIVE-WIRE 0.5x [${caution.opposingSmallMsrfNumbers.join(',')}]`
+                    : 'SMALL-MSRF CLEAR (1.0x)',
+                })
+              : el(doc, 'span', {
+                  className: 'ocs-badge ocs-badge-exp',
+                  textContent: 'FRACTAL YEAR SCALE · 63-PAIR HOLO', // i18n-ignore: O.L.I.V. year unit badge
+                }),
             lockFwdBtn,
           ]),
           el(doc, 'div', {
             className: 'ocs-mono',
-            textContent: `Layer=${res.layer} · X=${res.xCount} · Projected=${res.totalProjectedDates} dates · ${res.latencyMs}ms`,
+            textContent: isYearUnit
+              ? `Scale=1 Axial Rotation = 1 Year · X=${res.xCount} years · Projected=${res.totalProjectedDates} Z-years · ${res.latencyMs}ms`
+              : `Layer=${res.layer} · X=${res.xCount} · Projected=${res.totalProjectedDates} dates · ${res.latencyMs}ms`,
           }),
         ]),
       );
@@ -1683,6 +1696,17 @@ export function installChronosStudio(
               `${t.number}[${(t.matchedFamilies || []).join('/') || 'STD'}]`,
           )
           .join(', ');
+        const holoLabels = Array.isArray(hit.holoflectiveHits)
+          ? hit.holoflectiveHits
+              .slice(0, 4)
+              .map(
+                (h) => `${h.value}(${h.pair?.join('/') || h.classification})`,
+              )
+              .join(', ')
+          : '';
+        const macroLabels = Array.isArray(hit.macroAnchors)
+          ? hit.macroAnchors.join(', ')
+          : '';
         outputBox.appendChild(
           el(doc, 'div', { className: 'ocs-item' }, [
             el(doc, 'div', { className: 'ocs-row' }, [
@@ -1699,6 +1723,12 @@ export function installChronosStudio(
                     textContent: 'TIER VII APEX',
                   })
                 : null,
+              macroLabels
+                ? el(doc, 'span', {
+                    className: 'ocs-badge ocs-badge-gold',
+                    textContent: `MACRO ${macroLabels}`, // i18n-ignore: O.L.I.V. macro anchor tag
+                  })
+                : null,
             ]),
             tagLabels
               ? el(doc, 'div', {
@@ -1706,10 +1736,44 @@ export function installChronosStudio(
                   textContent: `631-MSRF 6-Filter: ${tagLabels}`,
                 })
               : null,
+            holoLabels
+              ? el(doc, 'div', {
+                  className: 'ocs-mono',
+                  textContent: `Holoflective Sums/Projections: ${holoLabels}`, // i18n-ignore: O.L.I.V. holoflective readout
+                })
+              : null,
           ]),
         );
       }
     };
+
+    let yearUnitScaleEnabled = false;
+    const yearUnitToggleBtn = el(doc, 'button', {
+      id: 'oliv-oph-year-unit-toggle',
+      type: 'button',
+      className: 'ocs-mp-chip',
+      'aria-pressed': 'false',
+      textContent: '1 Axial Rotation = 1 Year (Fractal Year Scale): OFF', // i18n-ignore: O.L.I.V. fractal year scale toggle
+    });
+    const datesFieldLabel = el(doc, 'label', {
+      htmlFor: 'oliv-oph-dates',
+      textContent: 'Historical X-Dates (YYYY-MM-DD, 8–15 recommended)',
+    });
+    yearUnitToggleBtn.addEventListener('click', () => {
+      yearUnitScaleEnabled = !yearUnitScaleEnabled;
+      yearUnitToggleBtn.setAttribute(
+        'aria-pressed',
+        String(yearUnitScaleEnabled),
+      );
+      // i18n-ignore: O.L.I.V. fractal year scale toggle
+      yearUnitToggleBtn.textContent = yearUnitScaleEnabled
+        ? '1 Axial Rotation = 1 Year (Fractal Year Scale): ON'
+        : '1 Axial Rotation = 1 Year (Fractal Year Scale): OFF';
+      // i18n-ignore: O.L.I.V. year unit input label
+      datesFieldLabel.textContent = yearUnitScaleEnabled
+        ? 'Historical Years or Dates (e.g. 522, 1561, 1656.5, 2239 BCE, 1971 CE)'
+        : 'Historical X-Dates (YYYY-MM-DD, 8–15 recommended)';
+    });
 
     const executeForward = async () => {
       const dates = datesArea.value
@@ -1724,16 +1788,20 @@ export function installChronosStudio(
             method: 'POST',
             body: JSON.stringify({
               mode: 'FORWARD',
+              yearUnitMode: yearUnitScaleEnabled,
+              unitScale: yearUnitScaleEnabled ? 'YEAR_UNIT' : 'DAY_UNIT',
               name: nameInput.value.trim(),
               layer: layerSelect.value,
               vortexToleranceMode: tolSelect.value,
               scoringSystem: scoringSelect.value,
               dates,
               filters: { f8MsrfRequired: f8Check.checked },
-              applyVenueSunsetShift: sunsetCheck.checked,
-              venue: sunsetCheck.checked
-                ? { lat: -37.82, lon: 144.983, tz: 'Australia/Melbourne' }
-                : null,
+              applyVenueSunsetShift:
+                !yearUnitScaleEnabled && sunsetCheck.checked,
+              venue:
+                !yearUnitScaleEnabled && sunsetCheck.checked
+                  ? { lat: -37.82, lon: 144.983, tz: 'Australia/Melbourne' }
+                  : null,
             }),
           },
         );
@@ -1947,8 +2015,16 @@ export function installChronosStudio(
 
       if (target.nearestArchiveNode) {
         const an = target.nearestArchiveNode;
+        const anTitle = String(an.title || '').trim();
+        const rawDateTag = String(an.displayDate || an.year || '').trim();
+        const bareYear = rawDateTag.replace(/[^0-9-]/g, '');
+        const alreadyHasDate =
+          !rawDateTag ||
+          anTitle.toLowerCase().includes(rawDateTag.toLowerCase()) ||
+          (bareYear.length >= 3 && anTitle.includes(bareYear));
+        const dateSuffix = alreadyHasDate ? '' : ` (${rawDateTag})`;
         // i18n-ignore: O.L.I.V. nearest H3 archive readout
-        pinArchiveVal.textContent = `Archive: ${an.title} (${an.displayDate || an.year || ''}) · ${an.distanceKm ?? 0} km [${an.epistemicBadge || 'ARCHIVE'}]`;
+        pinArchiveVal.textContent = `Archive: ${anTitle}${dateSuffix} · ${an.distanceKm ?? 0} km [${an.epistemicBadge || 'ARCHIVE'}]`;
       } else {
         pinArchiveVal.textContent =
           'Archive: Querying H3 Multi-Millennial & Antiquarian catalogs...'; // i18n-ignore: O.L.I.V. Chronos pin target
@@ -1973,7 +2049,13 @@ export function installChronosStudio(
       }
 
       if (target.populateContainerName !== false) {
-        nameInput.value = `${label} (${target.lat.toFixed(4)}, ${target.lon.toFixed(4)})`;
+        const alreadyHasCoords =
+          /\(\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*\)/.test(label) ||
+          (label.includes(target.lat.toFixed(3)) &&
+            label.includes(target.lon.toFixed(3)));
+        nameInput.value = alreadyHasCoords
+          ? label
+          : `${label} (${target.lat.toFixed(4)}, ${target.lon.toFixed(4)})`;
       }
       pinTargetCard.hidden = false;
     };
@@ -2276,12 +2358,10 @@ export function installChronosStudio(
             ]),
           ]),
           el(doc, 'div', { className: 'ocs-field' }, [
-            el(doc, 'label', {
-              htmlFor: 'oliv-oph-dates',
-              textContent: 'Historical X-Dates (YYYY-MM-DD, 8–15 recommended)',
-            }),
+            datesFieldLabel,
             datesArea,
           ]),
+          el(doc, 'div', { className: 'ocs-row' }, [yearUnitToggleBtn]),
           el(doc, 'div', { className: 'ocs-row' }, [
             el(doc, 'label', { className: 'ocs-check' }, [
               f8Check,
@@ -4353,8 +4433,16 @@ export function installChronosStudio(
       /* non-fatal */
     }
     try {
+      targetWindow.__olivCloseCompetingDrawers?.(ROOT_ID);
+    } catch {
+      /* non-fatal */
+    }
+    try {
       targetWindow.olivH3Vault?.closeDossier?.();
       targetWindow.olivH3Vault?.closeDrawer?.();
+      targetWindow.olivSimulacrumScrubber?.close?.();
+      targetWindow.olivAnomalyHunter?.close?.();
+      targetWindow.olivStoryStudio?.close?.();
     } catch {
       /* non-fatal */
     }
@@ -4368,6 +4456,9 @@ export function installChronosStudio(
       'oliv-multihit-popover',
       'oliv-h3-dossier-card',
       'oliv-h3-vault-drawer',
+      'oliv-simulacrum-scrubber',
+      'oliv-anomaly-hunter-drawer',
+      'oliv-story-studio-drawer',
       'oliv-crest-menu',
     ];
     for (const mid of modalIdsToHide) {

@@ -16,6 +16,7 @@
  *     surfaces a compact 1-tap reload pill if WebGL fails to mount.
  */
 
+import { installAnomalyLayer } from './anomalyLayer.mjs';
 import {
   installOlivBrandMotion,
   isFeedRefreshUrl,
@@ -43,11 +44,14 @@ import {
 import { installOmniProbe } from './omniProbe.mjs';
 import { installOverlayStabilizer } from './overlayStabilizer.mjs';
 import { installPlacePinAnywhere } from './placePinAnywhere.mjs';
+import { installSimulacrumScrubber } from './simulacrumScrubber.mjs';
 import { installSseDeltaClient } from './sseDeltaClient.mjs';
 import { installSovereignVault } from './storageVault.mjs';
+import { installStoryStudio } from './storyStudio.mjs';
 
 export {
   HIBERNATE_DELAY_MS,
+  installAnomalyLayer,
   installChronosStudio,
   installCraftTrails,
   installDiagnosticsModal,
@@ -60,8 +64,10 @@ export {
   installOmniProbe,
   installOverlayStabilizer,
   installPlacePinAnywhere,
+  installSimulacrumScrubber,
   installSovereignVault,
   installSseDeltaClient,
+  installStoryStudio,
   isFeedRefreshUrl,
   OLIV_BRAND_COLORS,
   OLIV_HUD_STATES,
@@ -1645,6 +1651,51 @@ export function installCrestQuickMenu(
       h3VaultBadge,
     );
 
+    const scrubberBadge = doc.createElement('span');
+    scrubberBadge.className = 'oliv-menu-badge';
+    scrubberBadge.setAttribute('data-active', 'true');
+    scrubberBadge.textContent = '2E-T'; // i18n-ignore: O.L.I.V. 4D Simulacrum Scrubber badge
+    // i18n-ignore: O.L.I.V. 4D Dual-Cursor Simulacrum Scrubber menu launcher
+    addItem(
+      'oliv-menu-simulacrum-scrubber',
+      '4D Simulacrum Scrubber',
+      async () => {
+        close();
+        await targetWindow.olivSimulacrumScrubber?.open?.();
+      },
+      scrubberBadge,
+    );
+
+    const anomalyBadge = doc.createElement('span');
+    anomalyBadge.className = 'oliv-menu-badge';
+    anomalyBadge.setAttribute('data-active', 'true');
+    anomalyBadge.textContent = '13 FEEDS'; // i18n-ignore: O.L.I.V. Anomaly Hunter badge
+    // i18n-ignore: O.L.I.V. 13-Feed Anomaly Hunter menu launcher
+    addItem(
+      'oliv-menu-anomaly-hunter',
+      '13-Feed Anomaly Hunter',
+      async () => {
+        close();
+        await targetWindow.olivAnomalyHunter?.open?.();
+      },
+      anomalyBadge,
+    );
+
+    const storyBadge = doc.createElement('span');
+    storyBadge.className = 'oliv-menu-badge';
+    storyBadge.setAttribute('data-active', 'true');
+    storyBadge.textContent = '60FPS'; // i18n-ignore: O.L.I.V. 4D Black-Box Stories badge
+    // i18n-ignore: O.L.I.V. 4D Black-Box Stories menu launcher
+    addItem(
+      'oliv-menu-story-studio',
+      '4D Black-Box Stories',
+      async () => {
+        close();
+        await targetWindow.olivStoryStudio?.open?.();
+      },
+      storyBadge,
+    );
+
     const pinsVisBadge = doc.createElement('span');
     pinsVisBadge.id = 'oliv-menu-pins-vis-badge';
     pinsVisBadge.className = 'oliv-menu-badge';
@@ -1961,6 +2012,9 @@ export function bootOliv(targetWindow = globalThis) {
   const multiHitSelector = installMultiHitSelector(targetWindow);
   const omniProbe = installOmniProbe(targetWindow);
   const h3ArchiveLayer = installH3ArchiveLayer(targetWindow);
+  const simulacrumScrubber = installSimulacrumScrubber(targetWindow);
+  const anomalyLayer = installAnomalyLayer(targetWindow);
+  const storyStudio = installStoryStudio(targetWindow);
   const sseDeltaClient = installSseDeltaClient(targetWindow);
   const diagnosticsModal = installDiagnosticsModal(targetWindow);
   const chronosStudio = installChronosStudio(targetWindow, { vault });
@@ -2021,6 +2075,9 @@ export function bootOliv(targetWindow = globalThis) {
     multiHitSelector,
     omniProbe,
     h3ArchiveLayer,
+    simulacrumScrubber,
+    anomalyLayer,
+    storyStudio,
     sseDeltaClient,
     diagnosticsModal,
     chronosStudio,
@@ -2031,6 +2088,9 @@ export function bootOliv(targetWindow = globalThis) {
       chronosStudio?.disconnect();
       diagnosticsModal?.disconnect();
       sseDeltaClient?.disconnect();
+      storyStudio?.disconnect();
+      anomalyLayer?.disconnect();
+      simulacrumScrubber?.disconnect();
       h3ArchiveLayer?.disconnect();
       omniProbe?.disconnect();
       multiHitSelector?.disconnect();

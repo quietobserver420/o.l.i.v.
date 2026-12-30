@@ -91,6 +91,14 @@ import {
   LINE_CLV_MARKET_TYPES,
   computeLineAdjustedClv,
 } from './unifiedSynthesizer.mjs';
+import {
+  SIMULACRUM_SYLLABUS_SPINE,
+  computeForwardHolofractalProjection,
+  computePiecewiseBaktunClock,
+  evaluatePalindromicWaveInterference,
+  getCanonicalHoloflectiveSummary,
+  lookupHoloflectiveSum,
+} from './simulacrumMath.mjs';
 
 const SPORTS_MOMENTUM_KERNELS = Object.freeze([
   { weight: 0.65, beta: 1 / 14 },
@@ -695,12 +703,21 @@ export function evaluateRegime1Chronicon({
   }
 
   const eclipseCorridor = queryEclipseCorridor(nowUtcMs);
+  const baktunClock = computePiecewiseBaktunClock();
+  const holoflectiveSummary = getCanonicalHoloflectiveSummary({
+    includeMsrfCrossCheck: false,
+  });
+  const palindromicWave = evaluatePalindromicWaveInterference({
+    forwardYear: safeYear,
+    runPermutationNull: false,
+    includeMsrfCrossCheck: false,
+  });
 
   return {
     regime: MATH_REGIMES.REGIME_1_CHRONICON_MACRO,
     epistemicBadge: EPISTEMIC_BADGES.VERIFIED_ARITHMETIC_IDENTITY,
     epistemicNote:
-      'Calendar/JDN and 8-Vector Isometric ratios are exact arithmetic identities; historical cataclysm hypotheses remain strictly tagged COMPETING_HYPOTHESIS.',
+      'Calendar/JDN, 63-pair Holoflective Sums, Piecewise Oct-2046 Baktun arithmetic, and 8-Vector Isometric ratios are exact arithmetic identities; historical cataclysm hypotheses remain strictly tagged COMPETING_HYPOTHESIS.',
     targetYear: safeYear,
     isometricMatrix: isoMatrix,
     chroniconReset: {
@@ -719,6 +736,10 @@ export function evaluateRegime1Chronicon({
       })),
       resetNodes: reset.resetNodes,
     },
+    baktunClock,
+    holoflectiveSummary,
+    syllabusSpine: SIMULACRUM_SYLLABUS_SPINE,
+    palindromicWave,
     jdnInterval,
     eclipseCorridor,
   };
@@ -2021,7 +2042,7 @@ export function classifyChronosRegime(query = '') {
   if (!q) return null;
 
   if (
-    /\bchronicon\b|\bisometric\b|\b5239\s*bce\b|\b-5238\b|\b2106\b|\b2040\b|\bphoenix\s*138|\b792\s*yr|\bnemesis\b|\b552\s*yr|\b1656\s*yr|\bsacred\s+year|\b360d\b|\bjdn\b|\b1582\b|\b1752\b/i.test(
+    /\bchronicon\b|\bisometric\b|\b5239\s*bce\b|\b-5238\b|\b2106\b|\b2040\b|\b2046\b|\b713\s*bce\b|\b2178\b|\bphoenix\s*138|\b792\s*yr|\bnemesis\b|\b552\s*yr|\b1656\s*yr|\bsacred\s+year|\b360d\b|\bjdn\b|\b1582\b|\b1752\b|\bholoflective\b|\bholofractal\b|\bbaktun\b|\bepicenter\b|\bpalindromic\b|\b2e\s*-\s*t\b|\bsimulacrum\b|\bvapor\s+canopy\b|\bsumerian\s+shar\b|\b670\s*yr\b|\b1229\s*yr\b|\byear[- ]unit\b/i.test(
       q,
     )
   ) {
@@ -2121,14 +2142,30 @@ export async function routeSituationMathQuery({
       calendarRegime: payload?.calendarRegime ?? 'REFORM_1582',
       nowUtcMs,
     });
+    const numMatch = /\b(\d{2,4})\b/.exec(query);
+    if (numMatch) {
+      const holoHit = lookupHoloflectiveSum(Number(numMatch[1]));
+      if (holoHit.matched) {
+        result.queriedHoloflectiveHit = holoHit;
+      }
+    }
+    if (payload?.x1 && payload?.x2) {
+      result.holofractalProjection = computeForwardHolofractalProjection({
+        x1: payload.x1,
+        x2: payload.x2,
+        mode: payload.mode || 'DAYS',
+      });
+    }
     epistemicBadge = result.epistemicBadge;
     const locks = result.isometricMatrix.locks
       .map((l) => `${l.mirrorYear}(${l.vectors.join('+')})`)
       .join(', ');
+    const baktun = result.baktunClock;
     groundingLines = [
       `REGIME=REGIME_1_CHRONICON_MACRO BADGE=${epistemicBadge}`,
       `Chronicon: -5238 + 3*2448 = +2106 (${result.chroniconReset.triadTotalYears}yr, ${result.chroniconReset.triadSacred360Years} sacred-360yr)`,
-      `Year ${result.targetYear} 8-Vector Isometric Mirrors: [1971]=${result.isometricMatrix.vectors['[1971]']}, [2178]=${result.isometricMatrix.vectors['[2178]']}, [138yr]=${result.isometricMatrix.vectors['[138yr]']}${locks ? `; Locks: ${locks}` : ''}`,
+      `Piecewise 13-Baktun: -3113 + 864000/360 = -713.0 -> Julian +${baktun.segment2.julianEndYear} CE / Tropical +${baktun.segment2.tropicalEndYear} CE (Oct 2046, 0 slip)`,
+      `Holoflective 63-Pair Catalog (9 Major* + Immortal Loop 2178*4=8712); Year ${result.targetYear} 8-Vector Isometric Mirrors: [1971]=${result.isometricMatrix.vectors['[1971]']}, [2178]=${result.isometricMatrix.vectors['[2178]']}, [138yr]=${result.isometricMatrix.vectors['[138yr]']}${locks ? `; Locks: ${locks}` : ''}`,
     ];
   } else if (resolvedRegime === MATH_REGIMES.REGIME_2_CSEP_GEOPHYSICS_SPACE) {
     result = await evaluateRegime2GeophysicsSpace({

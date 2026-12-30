@@ -896,6 +896,14 @@ export function createCloudRunServer({
     apiNotFoundPlugin().configurePreviewServer?.(serverShim);
   }
 
+  const originalClose = httpServer.close.bind(httpServer);
+  httpServer.close = function closeWithSseDrain(callback) {
+    const result = originalClose(callback);
+    closeAllSseStreams();
+    httpServer.closeIdleConnections?.();
+    return result;
+  };
+
   httpServer.once('close', () => {
     closeAllSseStreams();
   });

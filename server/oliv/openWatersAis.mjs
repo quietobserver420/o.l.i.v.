@@ -52,6 +52,17 @@ export const OPENWATERS_WARM_SNAPSHOT_TTL_SEC = 1_800;
 export const OPENWATERS_WARM_SNAPSHOT_THROTTLE_MS = 60_000;
 export const OPENWATERS_STALE_HEADER_AGE_MS = 180_000;
 export const OPENWATERS_MOVING_SPEED_GUARD_KT = 2.2;
+export const AISSTREAM_SHUTDOWN_UTC_MS = Date.UTC(2026, 11, 31, 0, 0, 0);
+
+/**
+ * Dec 31, 2026 permanent `aisstream.io` shutdown guard: returns true from
+ * 2026-12-31T00:00:00Z onward so O.L.I.V. never falls through to dead
+ * `aisstream.io` WebSocket/HTTP retry loops.
+ */
+export function isAisStreamShutdown(nowMs = Date.now()) {
+  const ts = Number(nowMs);
+  return !Number.isFinite(ts) || ts >= AISSTREAM_SHUTDOWN_UTC_MS;
+}
 
 const DEFAULT_CACHE_MS = 20_000;
 const DEFAULT_MIN_INTERVAL_MS = 1_000;
@@ -1803,12 +1814,32 @@ export function createOpenWatersVesselsMiddleware({
 
   function buildPayload(rows, newestPositionAt) {
     const ts = now();
-    // Stage 3.0.8: Exact stock vesselSnapshot envelope (`partial: false`,
-    // `degraded: false`, `refreshing: false`, `status: 'live'`, `error: null`,
-    // non-null `newestPositionAt` & `lastMessageAt`) so 0-vessel dry desert
-    // bboxes and warm-store replies NEVER trigger `UNAVAILABLE / DEGRADED`.
+    // Stage 3.0.8 / Phase 3B.2 (1B): Exact stock vesselSnapshot envelope with
+    // `rawRowCount`, `complete: true`, `freshness: 'current'`, and
+    // `emptyViewportAuthoritative` so valid empty inland viewports (`features: []`,
+    // `200 OK`) NEVER trigger `UNAVAILABLE / DEGRADED` or dead `aisstream.io` loops.
+    const cleanRows = Array.isArray(rows)
+      ? rows.map((r) =>
+          r && typeof r === 'object'
+            ? {
+                ...r,
+                ...(r.name
+                  ? { name: sanitizeAisVesselName(r.name) || r.name }
+                  : {}),
+                ...(r.destination
+                  ? { destination: sanitizeAisVesselName(r.destination) }
+                  : {}),
+              }
+            : r,
+        )
+      : [];
     return {
-      rows,
+      rows: cleanRows,
+      rawRowCount: cleanRows.length,
+      complete: true,
+      freshness: 'current',
+      emptyViewportAuthoritative: cleanRows.length === 0,
+      aisstreamShutdownGuard: isAisStreamShutdown(ts),
       source: OPENWATERS_SOURCE_LABEL,
       attribution: OPENWATERS_ATTRIBUTION,
       countScope: 'configured-region',
@@ -1904,8 +1935,16 @@ export function createOpenWatersVesselsMiddleware({
       if (remote && Array.isArray(remote.rows)) {
         const cleanRows = remote.rows
           .map((r) =>
-            r && r.name
-              ? { ...r, name: sanitizeAisVesselName(r.name) || r.name }
+            r && typeof r === 'object'
+              ? {
+                  ...r,
+                  ...(r.name
+                    ? { name: sanitizeAisVesselName(r.name) || r.name }
+                    : {}),
+                  ...(r.destination
+                    ? { destination: sanitizeAisVesselName(r.destination) }
+                    : {}),
+                }
               : r,
           )
           .filter(Boolean);
@@ -2181,6 +2220,9 @@ export function createOpenWatersVesselsMiddleware({
       source: OPENWATERS_SOURCE_LABEL,
     }));
 
+    const cleanVesselName = sanitizeAisVesselName(vesselName);
+    const cleanDestination = sanitizeAisVesselName(destination);
+
     res.writeHead(200, {
       'Content-Type': 'application/json; charset=utf-8',
       'Cache-Control': 'no-store',
@@ -2192,8 +2234,8 @@ export function createOpenWatersVesselsMiddleware({
     res.end(
       JSON.stringify({
         mmsi,
-        ...(vesselName ? { vesselName } : {}),
-        ...(destination ? { destination } : {}),
+        ...(cleanVesselName ? { vesselName: cleanVesselName } : {}),
+        ...(cleanDestination ? { destination: cleanDestination } : {}),
         samples,
         points,
         rateCapped,
@@ -2211,6 +2253,7 @@ export function createOpenWatersVesselsMiddleware({
   const trackHandler = async (req, res, next) => {
     const currentEnv = env() || {};
     if (
+      !isAisStreamShutdown(now()) &&
       String(currentEnv.OLIV_VESSELS_PROVIDER || '')
         .trim()
         .toLowerCase() === 'aisstream' &&
@@ -2240,15 +2283,17 @@ export function createOpenWatersVesselsMiddleware({
   };
 
   /**
-   * Stage 3.0.9 Exact-Path `/api/vessels` BBox Snapshot Shield:
+   * Stage 3.0.9 / Phase 3B.2 Exact-Path `/api/vessels` BBox Snapshot Shield:
    * Handles ONLY exact `/api/vessels` (`/` when prefix-mounted) and
    * `POST /hibernate`, immediately calling `next()` for `/api/vessels/track`
-   * or ANY `/api/vessels/*` subpath (`0` prefix hijacks).
+   * or ANY `/api/vessels/*` subpath (`0` prefix hijacks). Never falls through
+   * to dead `aisstream.io` from Dec 31, 2026 onward.
    */
   const middleware = async (req, res, next) => {
     const currentEnv = env() || {};
-    // Allow explicit opt-in back to legacy AISStream only when requested + keyed.
+    // Allow explicit opt-in back to legacy AISStream ONLY before Dec 31, 2026 shutdown.
     if (
+      !isAisStreamShutdown(now()) &&
       String(currentEnv.OLIV_VESSELS_PROVIDER || '')
         .trim()
         .toLowerCase() === 'aisstream' &&

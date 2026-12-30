@@ -32,6 +32,8 @@ import {
   createPassiveResponseTapMiddleware,
   createSmartLayerErrorShieldMiddleware,
 } from './adsbFeedShield.mjs';
+import { createAnomalyHunterMiddleware } from './anomalies/anomalyHunter.mjs';
+import { createRegionalHazardsMiddleware } from './anomalies/emergencyAndGaOsint.mjs';
 import { createArchiveRoutesMiddleware } from './archives/archiveRoutes.mjs';
 import { createCelestrakBridgeMiddleware } from './celestrakBridge.mjs';
 import {
@@ -78,6 +80,11 @@ import {
 } from './runtimeKeyBridge.mjs';
 import { createOlivServiceWorkerMiddleware } from './serviceWorker.mjs';
 import { createSseDeltaStreamMiddleware } from './sseDeltaStream.mjs';
+import {
+  createBlackBoxStoryStore,
+  createCronHeartbeatMiddleware,
+  createStoriesMiddleware,
+} from './stories/blackBoxFreeze.mjs';
 import { createUpstashTrackStore } from './upstashCache.mjs';
 
 const OLIV_MANIFEST_JSON = `${JSON.stringify(OLIV_MANIFEST, null, 2)}\n`;
@@ -317,10 +324,34 @@ export function olivServerPlugin(options = {}) {
     env,
     ...fetchOpt,
   });
+  const regionalHazards = createRegionalHazardsMiddleware({
+    env,
+    ...fetchOpt,
+    getWarmFlightsSnapshot,
+  });
+  const anomalyHunter = createAnomalyHunterMiddleware({
+    env,
+    ...fetchOpt,
+    getWarmFlightsSnapshot,
+    getWarmVesselsSnapshot: () => vessels.getWarmVesselsSnapshot?.() || [],
+    regionalHazardsScanner: regionalHazards.scanner,
+  });
+  const storyStore = createBlackBoxStoryStore({
+    env,
+    ...fetchOpt,
+    ...cacheOpt,
+    getWarmFlightsSnapshot,
+    getWarmVesselsSnapshot: () => vessels.getWarmVesselsSnapshot?.() || [],
+    regionalHazardsScanner: regionalHazards.scanner,
+    anomalyScanner: anomalyHunter.scanner,
+  });
+  const cronHeartbeat = createCronHeartbeatMiddleware({ env, storyStore });
+  const storyRoutes = createStoriesMiddleware({ env, storyStore });
   const chronosRoutes = createChronosRoutesMiddleware({
     env,
     ...fetchOpt,
     ...cacheOpt,
+    anomalyScanner: anomalyHunter.scanner,
   });
   const archiveRoutes = createArchiveRoutesMiddleware({ env });
   const chronosChatEnrichment = createChronosChatEnrichmentMiddleware();
@@ -361,6 +392,10 @@ export function olivServerPlugin(options = {}) {
     server.middlewares.use(staleFeedCache);
     server.middlewares.use(smartLayerErrorShield);
     server.middlewares.use(stockTrackBackfillShield);
+    server.middlewares.use('/api/oliv/osint/regional-hazards', regionalHazards);
+    server.middlewares.use('/api/oliv/anomalies/scan', anomalyHunter);
+    server.middlewares.use('/api/oliv/cron/heartbeat', cronHeartbeat);
+    server.middlewares.use('/api/oliv/stories', storyRoutes);
     server.middlewares.use('/api/oliv/archives', archiveRoutes);
     server.middlewares.use('/api/oliv/omni-probe', omniProbe);
     server.middlewares.use('/api/oliv/stream/deltas', sseDeltaStream);

@@ -70,6 +70,22 @@ import {
   isUpstashConfigured,
   sanitizeEnvSecret,
 } from './upstashCache.mjs';
+import { evaluateH3MultiDomainConvergence } from './anomalies/convergencePredictor.mjs';
+import { loadReferenceCatalogs } from './archives/archiveRoutes.mjs';
+import {
+  CANONICAL_HOLOFLECTIVE_SUM_PAIRS,
+  EPICENTER_LATTICE_14,
+  IMMORTAL_LOOP_2178,
+  RESET_TAXONOMY,
+  SIMULACRUM_SYLLABUS_SPINE,
+  computeForwardHolofractalProjection,
+  computePiecewiseBaktunClock,
+  evaluateOphisYearUnitMode,
+  evaluatePalindromicWaveInterference,
+  getCanonicalHoloflectiveSummary,
+  getMsrf631ReversibleExtraPairs,
+  lookupHoloflectiveSum,
+} from './ophis/simulacrumMath.mjs';
 
 export const OLIV_PLANETARY_UA =
   'OLIV-Planetary-Engine/3.0 (+https://github.com/quietobserver420/o.l.i.v.)';
@@ -194,6 +210,33 @@ export function evaluateChronosOphisPayload(body = {}) {
       solutionCount: solved.solutions.length,
       uniqueDates: solved.uniqueDates.slice(0, 80),
       solutions: msrfTags,
+      latencyMs: Math.round((performance.now() - t0) * 1000) / 1000,
+    };
+  }
+
+  // True Year-Unit `1 Axial Rotation = 1 Year` Fractal Year Scale Mode
+  const isYearUnitMode =
+    body.yearUnitMode === true ||
+    String(body.unitScale || '').toUpperCase() === 'YEAR_UNIT';
+  if (isYearUnitMode && mode !== 'Z_INVERSION') {
+    const rawInputs = Array.isArray(body.years)
+      ? body.years
+      : Array.isArray(body.dates)
+        ? body.dates
+        : Array.isArray(body.tracks) && Array.isArray(body.tracks[0]?.dates)
+          ? body.tracks[0].dates
+          : [];
+    const yrRes = evaluateOphisYearUnitMode({
+      inputs: rawInputs,
+      name: String(body.name || 'O.L.I.V. Year-Unit Fractal Container').trim(),
+      layer,
+    });
+    return {
+      ...yrRes,
+      epistemicBadge: EPISTEMIC_BADGES.VERIFIED_ARITHMETIC_IDENTITY,
+      vortexToleranceMode,
+      scoringSystem,
+      profile,
       latencyMs: Math.round((performance.now() - t0) * 1000) / 1000,
     };
   }
@@ -378,6 +421,7 @@ export function createChronosRoutesMiddleware({
   env = () => process.env,
   fetchImpl = (...args) => globalThis.fetch(...args),
   upstashCache = null,
+  anomalyScanner = null,
 } = {}) {
   const cache = upstashCache || createUpstashCache({ env, fetchImpl });
   const memoryAflCache = new Map();
@@ -832,6 +876,120 @@ export function createChronosRoutesMiddleware({
         const body = await readJsonBody(req);
         const result = evaluateMidpointVerifierPayload(body);
         return sendJson(res, 200, {
+          ...result,
+          latencyMs: Math.round((performance.now() - t0) * 1000) / 1000,
+        });
+      }
+
+      // 11. POST /api/oliv/chronos/simulacrum-eval (Phase 3B.2 63-Pair Holoflective, Oct-2046 Baktun, T'=2E-T & N=1,000 Permutation Null)
+      if (pathname === '/simulacrum-eval') {
+        if (method !== 'POST') {
+          res.setHeader('Allow', 'POST');
+          return sendJson(res, 405, { error: 'Method not allowed' });
+        }
+        const t0 = performance.now();
+        const body = await readJsonBody(req);
+        const catalogs = loadReferenceCatalogs();
+        const forwardYear = Number.isFinite(Number(body.forwardYear))
+          ? Number(body.forwardYear)
+          : 2040;
+        const requestedEpicenters =
+          Array.isArray(body.epicenters) && body.epicenters.length > 0
+            ? body.epicenters
+            : EPICENTER_LATTICE_14;
+        const waveInterference = evaluatePalindromicWaveInterference({
+          forwardYear,
+          epicenters: requestedEpicenters,
+          customEpicenter: body.customEpicenter ?? null,
+          catalogNodes: catalogs.nodes || [],
+          toleranceYears: Number(body.toleranceYears) || 2.0,
+          runPermutationNull: body.runPermutationNull !== false,
+          permutations: Number(body.permutations) || 1000,
+          seed: Number(body.seed) || 2046,
+        });
+        const baktunClock = computePiecewiseBaktunClock({
+          currentYear: Number.isFinite(Number(body.currentYear))
+            ? Number(body.currentYear)
+            : null,
+        });
+        const lookupNumber =
+          body.lookupNumber !== undefined && body.lookupNumber !== null
+            ? lookupHoloflectiveSum(body.lookupNumber)
+            : null;
+        const holofractalProjection =
+          body.projection && typeof body.projection === 'object'
+            ? computeForwardHolofractalProjection(body.projection)
+            : body.x1 && body.x2
+              ? computeForwardHolofractalProjection({
+                  x1: body.x1,
+                  x2: body.x2,
+                  mode: body.projectionMode || body.mode || 'DAYS',
+                })
+              : null;
+
+        return sendJson(res, 200, {
+          ok: true,
+          epistemicBadge: EPISTEMIC_BADGES.VERIFIED_ARITHMETIC_IDENTITY,
+          zeroLlmMentalMath: true,
+          holoflectiveCatalog: {
+            ...getCanonicalHoloflectiveSummary(),
+            pairs:
+              body.includeFullCatalog === true
+                ? CANONICAL_HOLOFLECTIVE_SUM_PAIRS
+                : undefined,
+            msrf631ExtraPairs:
+              body.includeFullCatalog === true
+                ? getMsrf631ReversibleExtraPairs().pairs
+                : undefined,
+            immortalLoop: IMMORTAL_LOOP_2178,
+          },
+          lookupNumber,
+          holofractalProjection,
+          baktunClock,
+          resetTaxonomy: RESET_TAXONOMY,
+          syllabusSpine: SIMULACRUM_SYLLABUS_SPINE,
+          epicenterLattice: EPICENTER_LATTICE_14,
+          waveInterference,
+          latencyMs: Math.round((performance.now() - t0) * 1000) / 1000,
+        });
+      }
+
+      // 12. POST /api/oliv/chronos/h3-convergence (Phase 3B.2 Multi-Domain H3 Convergence -> Poisson-Null Ville M_t)
+      if (pathname === '/h3-convergence') {
+        if (method !== 'POST') {
+          res.setHeader('Allow', 'POST');
+          return sendJson(res, 405, { error: 'Method not allowed' });
+        }
+        const t0 = performance.now();
+        const body = await readJsonBody(req);
+        let anomalyScan = body.anomalyScan || null;
+        if (!anomalyScan && anomalyScanner?.scan) {
+          try {
+            anomalyScan = await anomalyScanner.scan({
+              observerLat: Number.isFinite(Number(body.lat))
+                ? Number(body.lat)
+                : -34.4385,
+              observerLon: Number.isFinite(Number(body.lon))
+                ? Number(body.lon)
+                : 138.5117,
+              forceRefresh: false,
+            });
+          } catch {
+            anomalyScan = null;
+          }
+        }
+        const result = await evaluateH3MultiDomainConvergence({
+          lat: body.lat ?? -34.4385,
+          lon: body.lon ?? 138.5117,
+          label: body.label || '',
+          windowDays: body.windowDays ?? 7,
+          lambda0PerDay: body.lambda0PerDay ?? 0.025,
+          qnhDeltaHpa: body.qnhDeltaHpa ?? 0,
+          forwardYear: body.forwardYear ?? 2040,
+          ophisYears: body.ophisYears,
+          anomalyScan,
+        });
+        return sendJson(res, result.ok ? 200 : 400, {
           ...result,
           latencyMs: Math.round((performance.now() - t0) * 1000) / 1000,
         });

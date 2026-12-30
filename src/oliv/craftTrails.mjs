@@ -127,7 +127,8 @@ export const TAKEOFF_MAX_FIRST_ALT_FEET = 400;
 export const TAKEOFF_AIRFIELD_RADIUS_KM = 8;
 export const TAKEOFF_MIN_AIRBORNE_ALT_FT = 100;
 export const AIRCRAFT_STAGNANT_MIN_MOVE_M = 45;
-export const PLACEHOLDER_CALLSIGN_RE = /^(0+|N\/?A|NONE|NULL|\?+)$/i;
+export const PLACEHOLDER_CALLSIGN_RE =
+  /^([0@\s_\u0000-]+|N\/?A|NONE|NULL|\?+)$/i;
 export const ORIGIN_ARC_MIN_DISTANCE_KM = 15;
 export const ROTORCRAFT_LOW_SPEED_KT = 25;
 export const ROTORCRAFT_HOVER_DEDUPE_M = 45;
@@ -4771,34 +4772,169 @@ export function mergeClientAndServerTrackPoints(
   return thinned;
 }
 
+export const VESSEL_STERN_WELD_LOOKBACK_FIXES = 3;
+export const VESSEL_STERN_WELD_REVERSAL_DEG = 130;
+export const VESSEL_STERN_WELD_MAX_JUMP_KT = 45;
+export const VESSEL_FUTURE_SKEW_MS = 60_000;
+const VESSEL_KNOTS_TO_MPS = 0.514444;
+
 /**
- * Phase 3B.1 — Strictly monotonic client-side vessel splice (`24h /track` +
- * live rolling AIS fixes): enforces strictly ascending timestamps (`p[i].t >
- * p[i-1].t`), deduplicates overlapping `<= 5 s` fixes preferring live points,
- * and strips single-point splice-zone backtracking V-spikes (`>= 125 deg`).
+ * Phase 3B.2 (1A) — Normalize any client AIS fix timestamp to epoch milliseconds
+ * (`t > 0 && t < 1e11 ? Math.round(t * 1000) : Math.round(t)`), discarding
+ * un-timestamped (`<= 0`) or future-skewed (`> nowMs + 60_000`) fixes.
+ */
+export function normalizeVesselEpochMs(rawT, { nowMs = Date.now() } = {}) {
+  let num = null;
+  if (typeof rawT === 'number' && Number.isFinite(rawT)) {
+    num = rawT;
+  } else if (typeof rawT === 'string' && rawT.trim()) {
+    const asNum = Number(rawT.trim());
+    if (Number.isFinite(asNum)) {
+      num = asNum;
+    } else {
+      const parsed = Date.parse(rawT.trim());
+      if (Number.isFinite(parsed)) num = parsed;
+    }
+  }
+  if (num === null || !(num > 0)) return null;
+  const tMs = num < 1e11 ? Math.round(num * 1000) : Math.round(num);
+  if (!(tMs > 0)) return null;
+  if (Number.isFinite(nowMs) && tMs > nowMs + VESSEL_FUTURE_SKEW_MS) {
+    return null;
+  }
+  return tMs;
+}
+
+/**
+ * Phase 3B.2 (1A) — Drop trailing outlier fixes within the last 3 points
+ * before appending the live stern-weld hull vertex whenever a trailing point
+ * creates a sharp `> 130°` V-reversal spike or `> 45 kt` jump velocity.
+ */
+export function trimTrailingVesselSternWeldSpikes(
+  points = [],
+  hullPoint = null,
+  {
+    maxLookback = VESSEL_STERN_WELD_LOOKBACK_FIXES,
+    maxReversalDeg = VESSEL_STERN_WELD_REVERSAL_DEG,
+    maxJumpKt = VESSEL_STERN_WELD_MAX_JUMP_KT,
+    nowMs = Date.now(),
+  } = {},
+) {
+  const out = Array.isArray(points) ? points.filter(Boolean).slice() : [];
+  if (out.length < 2) return out;
+  const maxSpeedMps = maxJumpKt * VESSEL_KNOTS_TO_MPS;
+  const anchor =
+    hullPoint &&
+    Number.isFinite(hullPoint.lat) &&
+    Number.isFinite(hullPoint.lon)
+      ? hullPoint
+      : out[out.length - 1];
+  const anchorIsExternal = anchor !== out[out.length - 1];
+  const anchorTMs = normalizeVesselEpochMs(
+    anchor.tMs ?? anchor.t ?? anchor.tIconSec,
+    { nowMs },
+  );
+
+  let trimmed = 0;
+  while (trimmed < maxLookback && out.length >= (anchorIsExternal ? 2 : 3)) {
+    const tailIdx = anchorIsExternal ? out.length - 1 : out.length - 2;
+    const prevIdx = tailIdx - 1;
+    if (prevIdx < 0) break;
+    const prev = out[prevIdx];
+    const cur = out[tailIdx];
+    const next = anchorIsExternal ? anchor : out[out.length - 1];
+
+    const dAB = haversineMeters(prev.lat, prev.lon, cur.lat, cur.lon);
+    const dBC = haversineMeters(cur.lat, cur.lon, next.lat, next.lon);
+    const dAC = haversineMeters(prev.lat, prev.lon, next.lat, next.lon);
+    const tPrevMs = normalizeVesselEpochMs(prev.tMs ?? prev.t, { nowMs });
+    const tCurMs = normalizeVesselEpochMs(cur.tMs ?? cur.t, { nowMs });
+    const tNextMs = anchorIsExternal
+      ? anchorTMs
+      : normalizeVesselEpochMs(next.tMs ?? next.t, { nowMs });
+
+    const dtABMs =
+      tPrevMs !== null && tCurMs !== null ? Math.abs(tCurMs - tPrevMs) : null;
+    const dtBCMs =
+      tCurMs !== null && tNextMs !== null ? Math.abs(tNextMs - tCurMs) : null;
+    const dtABSec = dtABMs !== null && dtABMs >= 2000 ? dtABMs / 1000 : null;
+    const dtBCSec = dtBCMs !== null && dtBCMs >= 2000 ? dtBCMs / 1000 : null;
+
+    let turnDeg = 0;
+    let isSharpVSpike = false;
+    if (dAB >= 20 && dBC >= 20) {
+      const b1 = initialBearingDeg(prev, cur);
+      const b2 = initialBearingDeg(cur, next);
+      turnDeg = angleDiffDeg(b1, b2);
+      if (turnDeg > maxReversalDeg && dAC < Math.max(dAB, dBC) * 1.35) {
+        isSharpVSpike = true;
+      }
+    }
+
+    const deviatesFromChord = turnDeg > 25 || dAB + dBC > dAC * 1.12;
+    const isJumpOutlier =
+      deviatesFromChord &&
+      ((dAB >= 40 && dtABSec !== null && dAB / dtABSec > maxSpeedMps) ||
+        (dBC >= 40 && dtBCSec !== null && dBC / dtBCSec > maxSpeedMps));
+
+    if (isJumpOutlier || isSharpVSpike) {
+      out.splice(tailIdx, 1);
+      trimmed += 1;
+      continue;
+    }
+    break;
+  }
+
+  return out;
+}
+
+/**
+ * Phase 3B.1 / 3B.2 (1A) — Strictly monotonic client-side vessel splice
+ * (`24h /track` + live rolling AIS fixes): normalizes timestamps to epoch ms,
+ * discards un-timestamped or future-skewed (`> now + 60_000`) fixes, enforces
+ * strictly ascending timestamps (`p[i].t > p[i-1].t`), deduplicates `<= 5 s`
+ * fixes preferring live points, and strips splice-zone + trailing last-3
+ * stern-weld V-spikes (`> 130°` or `> 45 kt` jump).
  */
 export function mergeMonotonicVesselClientPoints(
   serverPoints = [],
   clientPoints = [],
-  { maxPoints = MAX_MERGED_CLIENT_POINTS, overlapSec = 5 } = {},
+  {
+    maxPoints = MAX_MERGED_CLIENT_POINTS,
+    overlapSec = 5,
+    nowMs = Date.now(),
+    liveHullPoint = null,
+  } = {},
 ) {
   const tagged = [];
-  for (const raw of Array.isArray(serverPoints) ? serverPoints : []) {
-    const pt = normalizeClientPoint(raw, 'server_history');
-    if (pt) tagged.push({ pt, tier: 1 });
-  }
-  for (const raw of Array.isArray(clientPoints) ? clientPoints : []) {
-    const pt = normalizeClientPoint(raw, 'client_live');
-    if (pt) tagged.push({ pt, tier: 2 });
-  }
+  const pushNorm = (rawList, tier, sourceLabel) => {
+    for (const raw of Array.isArray(rawList) ? rawList : []) {
+      if (!raw || typeof raw !== 'object') continue;
+      const tMs = normalizeVesselEpochMs(
+        raw.tMs ?? raw.t ?? raw.time ?? raw.timestamp,
+        { nowMs },
+      );
+      if (tMs === null) continue;
+      const pt = normalizeClientPoint(
+        { ...raw, t: Math.round(tMs / 100) / 10 },
+        sourceLabel,
+      );
+      if (pt) {
+        pt.tMs = tMs;
+        tagged.push({ pt, tier, tMs });
+      }
+    }
+  };
+  pushNorm(serverPoints, 1, 'server_history');
+  pushNorm(clientPoints, 2, 'client_live');
   if (tagged.length === 0) return [];
-  tagged.sort((a, b) => a.pt.t - b.pt.t || a.tier - b.tier);
+  tagged.sort((a, b) => a.tMs - b.tMs || a.tier - b.tier);
 
   const monotonic = [];
-  const winSec = Math.max(0, Number(overlapSec) || 0);
+  const winMs = Math.max(0, Number(overlapSec) || 0) * 1000;
   for (const entry of tagged) {
     const prev = monotonic[monotonic.length - 1];
-    if (prev && entry.pt.t - prev.pt.t <= winSec) {
+    if (prev && entry.tMs - prev.tMs <= winMs) {
       if (entry.tier >= prev.tier) {
         monotonic[monotonic.length - 1] = entry;
       }
@@ -4807,16 +4943,6 @@ export function mergeMonotonicVesselClientPoints(
     monotonic.push(entry);
   }
 
-  const legBearing = (a, b) => {
-    const lat1 = (a.lat * Math.PI) / 180;
-    const lat2 = (b.lat * Math.PI) / 180;
-    const dLon = ((b.lon - a.lon) * Math.PI) / 180;
-    const y = Math.sin(dLon) * Math.cos(lat2);
-    const x =
-      Math.cos(lat1) * Math.sin(lat2) -
-      Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon);
-    return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
-  };
   const cleaned = [];
   for (let i = 0; i < monotonic.length; i += 1) {
     const cur = monotonic[i];
@@ -4824,7 +4950,7 @@ export function mergeMonotonicVesselClientPoints(
       const prev = cleaned[cleaned.length - 1];
       const next = monotonic[i + 1];
       const spansSplice = prev.tier !== cur.tier || cur.tier !== next.tier;
-      if (spansSplice || next.pt.t - prev.pt.t <= 240) {
+      if (spansSplice || (next.tMs - prev.tMs) / 1000 <= 240) {
         const dAB = haversineMeters(
           prev.pt.lat,
           prev.pt.lon,
@@ -4844,9 +4970,10 @@ export function mergeMonotonicVesselClientPoints(
           next.pt.lon,
         );
         if (dAB >= 25 && dBC >= 25) {
-          const b1 = legBearing(prev.pt, cur.pt);
-          const b2 = legBearing(cur.pt, next.pt);
-          const turnDeg = Math.abs(((b2 - b1 + 540) % 360) - 180);
+          const turnDeg = angleDiffDeg(
+            initialBearingDeg(prev.pt, cur.pt),
+            initialBearingDeg(cur.pt, next.pt),
+          );
           if (turnDeg >= 125 && dAC < Math.min(dAB, dBC) * 1.25) {
             continue;
           }
@@ -4856,7 +4983,11 @@ export function mergeMonotonicVesselClientPoints(
     cleaned.push(cur);
   }
 
-  const pts = cleaned.map((e) => e.pt);
+  const pts = trimTrailingVesselSternWeldSpikes(
+    cleaned.map((e) => e.pt),
+    liveHullPoint,
+    { nowMs },
+  );
   if (pts.length <= maxPoints) return pts;
   const thinned = [];
   const step = (pts.length - 1) / (maxPoints - 1);
@@ -6381,15 +6512,20 @@ export function installCraftTrails(
               ),
             }
           : null;
+      const sternCleanedVesselPoints = vesselIconState
+        ? trimTrailingVesselSternWeldSpikes(jitter.points, vesselIconState)
+        : trimTrailingVesselSternWeldSpikes(jitter.points);
       const vesselLocked = vesselIconState
-        ? lockTrailToRenderedIcon(jitter.points, vesselIconState)
+        ? lockTrailToRenderedIcon(sternCleanedVesselPoints, vesselIconState)
         : {
-            points: jitter.points,
-            priorCount: jitter.points.length,
+            points: sternCleanedVesselPoints,
+            priorCount: sternCleanedVesselPoints.length,
             iconPoint: null,
           };
       const finalVesselPoints =
-        vesselLocked.priorCount >= 1 ? vesselLocked.points : jitter.points;
+        vesselLocked.priorCount >= 1
+          ? vesselLocked.points
+          : sternCleanedVesselPoints;
 
       // Stage 3.1 Gate 1B: Terminal 1-2 fix hull-approach U-turn trim (`PV WARNA`
       // wake retention) + <= 2 km geodesic ocean chord subdivision (`MSC KATYA R.`)
