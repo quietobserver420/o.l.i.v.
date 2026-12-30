@@ -3997,6 +3997,8 @@ export function classifyAircraftOrigin(
     currentAltFt = null,
     isCurrentlyAirborne = null,
     nearestAirfieldDistKm = null,
+    altitudeScale = 1,
+    altitudeOffsetM = 0,
   } = {},
 ) {
   const list = Array.isArray(points) ? points : [];
@@ -4138,6 +4140,18 @@ export function classifyAircraftOrigin(
     }
   }
 
+  const effAltScale =
+    Number.isFinite(altitudeScale) && altitudeScale > 0 ? altitudeScale : 1;
+  const effAltOffset = Number.isFinite(altitudeOffsetM) ? altitudeOffsetM : 0;
+  const rawFirstAltM = resolveVertexRenderAltM(first);
+  const fallbackLatestAltM = latest ? resolveVertexRenderAltM(latest) : 0;
+  const baseJoinAltM =
+    rawFirstAltM > 0 ? rawFirstAltM : Math.max(0, fallbackLatestAltM);
+  const matchedJoinAltM = Math.max(
+    0,
+    Math.round(baseJoinAltM * effAltScale + effAltOffset),
+  );
+
   let originArc = null;
   if (effAirborne && !startsOnGround) {
     if (
@@ -4163,7 +4177,8 @@ export function classifyAircraftOrigin(
           fromLon: originAirport.lon,
           toLat: first.lat,
           toLon: first.lon,
-          toAltMeters: resolveVertexRenderAltM(first),
+          toAltMeters: matchedJoinAltM,
+          joinAltitudeMatched: true,
           distanceKm: Math.round(distKm * 10) / 10,
           label: `${effDep} DEP`, // i18n-ignore: aviation departure code
           color: arcColor,
@@ -4187,7 +4202,8 @@ export function classifyAircraftOrigin(
           fromLon: sArc.fromLon,
           toLat: first.lat,
           toLon: first.lon,
-          toAltMeters: resolveVertexRenderAltM(first),
+          toAltMeters: matchedJoinAltM,
+          joinAltitudeMatched: true,
           distanceKm: Math.round(distKm * 10) / 10,
           label: sArc.label || `${sArc.fromCode || 'ORIG'} DEP`, // i18n-ignore: aviation departure code
           color: arcColor,
@@ -4751,6 +4767,102 @@ export function mergeClientAndServerTrackPoints(
   for (let i = 0; i < maxPoints; i += 1) {
     const idx = i === maxPoints - 1 ? deduped.length - 1 : Math.floor(i * step);
     thinned.push(deduped[idx]);
+  }
+  return thinned;
+}
+
+/**
+ * Phase 3B.1 — Strictly monotonic client-side vessel splice (`24h /track` +
+ * live rolling AIS fixes): enforces strictly ascending timestamps (`p[i].t >
+ * p[i-1].t`), deduplicates overlapping `<= 5 s` fixes preferring live points,
+ * and strips single-point splice-zone backtracking V-spikes (`>= 125 deg`).
+ */
+export function mergeMonotonicVesselClientPoints(
+  serverPoints = [],
+  clientPoints = [],
+  { maxPoints = MAX_MERGED_CLIENT_POINTS, overlapSec = 5 } = {},
+) {
+  const tagged = [];
+  for (const raw of Array.isArray(serverPoints) ? serverPoints : []) {
+    const pt = normalizeClientPoint(raw, 'server_history');
+    if (pt) tagged.push({ pt, tier: 1 });
+  }
+  for (const raw of Array.isArray(clientPoints) ? clientPoints : []) {
+    const pt = normalizeClientPoint(raw, 'client_live');
+    if (pt) tagged.push({ pt, tier: 2 });
+  }
+  if (tagged.length === 0) return [];
+  tagged.sort((a, b) => a.pt.t - b.pt.t || a.tier - b.tier);
+
+  const monotonic = [];
+  const winSec = Math.max(0, Number(overlapSec) || 0);
+  for (const entry of tagged) {
+    const prev = monotonic[monotonic.length - 1];
+    if (prev && entry.pt.t - prev.pt.t <= winSec) {
+      if (entry.tier >= prev.tier) {
+        monotonic[monotonic.length - 1] = entry;
+      }
+      continue;
+    }
+    monotonic.push(entry);
+  }
+
+  const legBearing = (a, b) => {
+    const lat1 = (a.lat * Math.PI) / 180;
+    const lat2 = (b.lat * Math.PI) / 180;
+    const dLon = ((b.lon - a.lon) * Math.PI) / 180;
+    const y = Math.sin(dLon) * Math.cos(lat2);
+    const x =
+      Math.cos(lat1) * Math.sin(lat2) -
+      Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon);
+    return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+  };
+  const cleaned = [];
+  for (let i = 0; i < monotonic.length; i += 1) {
+    const cur = monotonic[i];
+    if (i > 0 && i < monotonic.length - 1) {
+      const prev = cleaned[cleaned.length - 1];
+      const next = monotonic[i + 1];
+      const spansSplice = prev.tier !== cur.tier || cur.tier !== next.tier;
+      if (spansSplice || next.pt.t - prev.pt.t <= 240) {
+        const dAB = haversineMeters(
+          prev.pt.lat,
+          prev.pt.lon,
+          cur.pt.lat,
+          cur.pt.lon,
+        );
+        const dBC = haversineMeters(
+          cur.pt.lat,
+          cur.pt.lon,
+          next.pt.lat,
+          next.pt.lon,
+        );
+        const dAC = haversineMeters(
+          prev.pt.lat,
+          prev.pt.lon,
+          next.pt.lat,
+          next.pt.lon,
+        );
+        if (dAB >= 25 && dBC >= 25) {
+          const b1 = legBearing(prev.pt, cur.pt);
+          const b2 = legBearing(cur.pt, next.pt);
+          const turnDeg = Math.abs(((b2 - b1 + 540) % 360) - 180);
+          if (turnDeg >= 125 && dAC < Math.min(dAB, dBC) * 1.25) {
+            continue;
+          }
+        }
+      }
+    }
+    cleaned.push(cur);
+  }
+
+  const pts = cleaned.map((e) => e.pt);
+  if (pts.length <= maxPoints) return pts;
+  const thinned = [];
+  const step = (pts.length - 1) / (maxPoints - 1);
+  for (let i = 0; i < maxPoints; i += 1) {
+    const idx = i === maxPoints - 1 ? pts.length - 1 : Math.floor(i * step);
+    thinned.push(pts[idx]);
   }
   return thinned;
 }
@@ -5431,12 +5543,26 @@ export function installCraftTrails(
       ) {
         // Aircraft advanced >= 100 m since selection: promote cleanly to solid trail + origin arc to P_0
         const anchorPt = sync.originPromoteAnchor;
+        const syncAltScale =
+          Number.isFinite(sync.altitudeScale) && sync.altitudeScale > 0
+            ? sync.altitudeScale
+            : 1;
+        const syncAltOffset = Number.isFinite(sync.altitudeOffsetM)
+          ? sync.altitudeOffsetM
+          : 0;
+        const anchorJoinAltM = Math.max(
+          0,
+          Math.round(
+            resolveVertexRenderAltM(anchorPt) * syncAltScale + syncAltOffset,
+          ),
+        );
         const promotedArc = sync.originArc
           ? {
               ...sync.originArc,
               toLat: anchorPt.lat,
               toLon: anchorPt.lon,
-              toAltMeters: anchorPt.altMeters ?? 0,
+              toAltMeters: anchorJoinAltM,
+              joinAltitudeMatched: true,
               directToIcon: false,
             }
           : null;
@@ -5460,8 +5586,8 @@ export function installCraftTrails(
           routeLabel: sync.routeLabel,
           inboundOnly: sync.inboundOnly,
           rejectedAll: sync.rejectedAll,
-          altitudeOffsetM: 0,
-          altitudeScale: 1,
+          altitudeOffsetM: syncAltOffset,
+          altitudeScale: syncAltScale,
           meshAltitudeM: nextHead.altMeters,
           finalPosition: nextHead,
           finalCartesian: live.meshCartesian || null,
@@ -5746,12 +5872,15 @@ export function installCraftTrails(
       }
 
       const passiveAndLive = getLivePoints(kind, id);
-      const mergedRaw = mergeClientAndServerTrackPoints(
-        browserTracePoints.length > 0
-          ? [...serverPoints, ...browserTracePoints]
-          : serverPoints,
-        passiveAndLive,
-      );
+      const mergedRaw =
+        kind === 'vessel'
+          ? mergeMonotonicVesselClientPoints(serverPoints, passiveAndLive)
+          : mergeClientAndServerTrackPoints(
+              browserTracePoints.length > 0
+                ? [...serverPoints, ...browserTracePoints]
+                : serverPoints,
+              passiveAndLive,
+            );
 
       if (kind === 'aircraft') {
         const effSpeedKt = finiteNum(speedKt ?? meshState?.speedKt);
@@ -5960,6 +6089,8 @@ export function installCraftTrails(
           iconPoint: locked.iconPoint,
           currentOnGround: Boolean(iconState?.onGround === true),
           currentAltFt,
+          altitudeScale,
+          altitudeOffsetM,
         });
 
         // Stage 3.0.8 TMA SID 4-Band 3D Runway Climb Ramp (`TGW59` `MEL -> SIN` fix):
@@ -5978,8 +6109,49 @@ export function installCraftTrails(
             : null;
         const runwayOriginMarker =
           runwayRamp?.originMarker || originMeta.originDepMarker || null;
-        const effectiveOriginArc =
+        let effectiveOriginArc =
           serverInboundOnly || runwayRamp ? null : originMeta.originArc;
+        // Phase 3B.1: Retain origin-to-first-fix dashed segment with matched join
+        // altitude when partial outback flight traces hydrate over an active arc.
+        if (
+          !effectiveOriginArc &&
+          !serverInboundOnly &&
+          !runwayRamp &&
+          !originMeta.startsOnGround &&
+          originMeta.isCurrentlyAirborne &&
+          merged.length >= 1 &&
+          activeSyncState.aircraft?.id === id &&
+          activeSyncState.aircraft?.originArc &&
+          Number.isFinite(activeSyncState.aircraft.originArc.fromLat) &&
+          Number.isFinite(activeSyncState.aircraft.originArc.fromLon)
+        ) {
+          const prevArc = activeSyncState.aircraft.originArc;
+          const p0 = merged[0];
+          const p0DistKm =
+            haversineMeters(prevArc.fromLat, prevArc.fromLon, p0.lat, p0.lon) /
+            1000;
+          if (p0DistKm > ORIGIN_ARC_MIN_DISTANCE_KM) {
+            const p0JoinAltM = Math.max(
+              0,
+              Math.round(
+                resolveVertexRenderAltM(p0) *
+                  (Number.isFinite(altitudeScale) && altitudeScale > 0
+                    ? altitudeScale
+                    : 1) +
+                  (Number.isFinite(altitudeOffsetM) ? altitudeOffsetM : 0),
+              ),
+            );
+            effectiveOriginArc = {
+              ...prevArc,
+              toLat: p0.lat,
+              toLon: p0.lon,
+              toAltMeters: p0JoinAltM,
+              joinAltitudeMatched: true,
+              distanceKm: Math.round(p0DistKm * 10) / 10,
+              directToIcon: Boolean(locked.directOriginArcToIcon),
+            };
+          }
+        }
         const directOriginArcActive = Boolean(
           !runwayRamp &&
           locked.directOriginArcToIcon &&

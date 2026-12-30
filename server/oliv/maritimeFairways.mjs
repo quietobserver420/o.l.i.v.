@@ -252,6 +252,42 @@ export function segmentCrossesLand(a, b, dataset = loadMaritimeFairwaysData()) {
 }
 
 /**
+ * Phase 3B.1 — Midpoint land-mask check for `1.5..6 km` coastal AIS chords:
+ * Detects chords whose geometric midpoint `(a + b) / 2` lands strictly inside
+ * a coastal land polygon (e.g. Sorrento / Mornington Peninsula spit) while
+ * both endpoints `a` and `b` lie in open water outside that polygon.
+ * Preserves open-water narrow-harbour chords (midpoint in water) untouched.
+ */
+export function findMidpointLandCrossing(
+  a,
+  b,
+  dataset = loadMaritimeFairwaysData(),
+) {
+  if (!a || !b) return null;
+  if (Math.abs(a.lon - b.lon) > 120) return null;
+  const midLat = (a.lat + b.lat) * 0.5;
+  const midLon = (a.lon + b.lon) * 0.5;
+  for (const poly of dataset.landPolygons) {
+    if (
+      midLat < poly.minLat ||
+      midLat > poly.maxLat ||
+      midLon < poly.minLon ||
+      midLon > poly.maxLon
+    ) {
+      continue;
+    }
+    if (
+      pointInPolygon(midLat, midLon, poly.ring) &&
+      !pointInPolygon(a.lat, a.lon, poly.ring) &&
+      !pointInPolygon(b.lat, b.lon, poly.ring)
+    ) {
+      return poly;
+    }
+  }
+  return null;
+}
+
+/**
  * Convenience graph accessor returning `{ polygons, nodes, adj, ports }` alongside
  * the underlying `landPolygons` / `nodeById` / `adjacency` dataset fields.
  */
@@ -951,6 +987,8 @@ export function buildMaritimeWakeSegments(
   } = {},
 ) {
   const effectiveLandCheckMinDistM =
+    observedContinuityMaxDistM !== null &&
+    observedContinuityMaxDistM !== undefined &&
     Number.isFinite(Number(observedContinuityMaxDistM)) &&
     Number(observedContinuityMaxDistM) >= 0
       ? Number(observedContinuityMaxDistM)
@@ -968,6 +1006,7 @@ export function buildMaritimeWakeSegments(
       points: sorted,
       landCrossingsSuppressed: 0,
       harbourObservedContinuityCount: 0,
+      midpointLandChecksTriggered: 0,
       fairwayGuidedCount: 0,
       estimatedChannelCount: 0,
       smoothedTurnCount: 0,
@@ -982,6 +1021,7 @@ export function buildMaritimeWakeSegments(
   let currentObserved = [sorted[0]];
   let landCrossingsSuppressed = 0;
   let harbourObservedContinuityCount = 0;
+  let midpointLandChecksTriggered = 0;
   let fairwayGuidedCount = 0;
   let estimatedChannelCount = 0;
   let splitCount = 0;
@@ -1007,18 +1047,27 @@ export function buildMaritimeWakeSegments(
       continue;
     }
 
-    // Stage 3.1 Gate 1B Observed-AIS Harbour Continuity Law:
-    // NEVER drop, split, or land-clip consecutive observed AIS transponder fixes
-    // spaced <= 6 km apart inside narrow bays, river mouths, or channels.
+    // Stage 3.1 Gate 1B + Phase 3B.1 Midpoint Land-Mask Guard:
+    // Keep consecutive observed AIS fixes <= 1.5 km untouched; across
+    // 1.5..6 km coastal chords, apply a midpoint land-mask check so wakes
+    // route around thin spits like Sorrento (Mornington Peninsula) while
+    // open-water narrow-harbour legs (midpoint in water) stay continuous.
+    let midLandCrossed = null;
     if (distM <= effectiveLandCheckMinDistM) {
-      harbourObservedContinuityCount += 1;
-      currentObserved.push(next);
-      continue;
+      if (distM >= 1_500) {
+        midLandCrossed = findMidpointLandCrossing(prev, next, dataset);
+      }
+      if (!midLandCrossed) {
+        harbourObservedContinuityCount += 1;
+        currentObserved.push(next);
+        continue;
+      }
+      midpointLandChecksTriggered += 1;
     }
 
-    // Strictly on > 6 km sparse reception gaps, test coastal land-mask & route
-    // through water-safe fairways as ONE continuous connected wake.
-    const crossed = findLandCrossing(prev, next, dataset);
+    // Test coastal land-mask & route through water-safe fairways as ONE
+    // continuous connected wake.
+    const crossed = midLandCrossed || findLandCrossing(prev, next, dataset);
     if (!crossed) {
       currentObserved.push(next);
       continue;
@@ -1031,7 +1080,9 @@ export function buildMaritimeWakeSegments(
 
     const routed = routeWaterFairway(prev, next, {
       dataset,
-      maxDetourRatio,
+      maxDetourRatio: midLandCrossed
+        ? Math.max(maxDetourRatio, 6.5)
+        : maxDetourRatio,
     });
 
     const isLongBlackout =
@@ -1162,6 +1213,7 @@ export function buildMaritimeWakeSegments(
     points: flattened.length >= 2 ? flattened : sorted,
     landCrossingsSuppressed,
     harbourObservedContinuityCount,
+    midpointLandChecksTriggered,
     fairwayGuidedCount,
     estimatedChannelCount,
     denoisedJitterCount,

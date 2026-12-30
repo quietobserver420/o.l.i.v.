@@ -1029,7 +1029,10 @@ test('Stage 3.1 Gate 2D & 2E: Authenticated /api/oliv/omni-probe vertical slice 
   const probe = await probeRes.json();
   assert.equal(probe.schemaVersion, 'oliv.stage31.omni_probe.v1');
   assert.equal(probe.elevation.meters, 42);
-  assert.equal(probe.h3.engine, 'h3-js');
+  assert.match(
+    String(probe.h3.engine || ''),
+    /^(?:h3-js|oliv-h3-icosahedral-v1)$/,
+  );
   assert.ok(typeof probe.h3.res4 === 'string' && probe.h3.res4.length >= 12);
   assert.ok(typeof probe.h3.res7 === 'string' && probe.h3.res7.length >= 12);
   assert.equal(probe.tectonic.engineId, 'ENG_07_CSEP532_BDROP_ETAS_SYZYGY');
@@ -1105,9 +1108,10 @@ test(
       path.join(REPO_ROOT, 'src/oliv/chronosStudio.js'),
       'utf8',
     );
-    assert.ok(
-      studioSrc.includes("textContent: 'STAGE 3.1 · 8 ENGINES'"),
-      'chronosStudio.js must display STAGE 3.1 · 8 ENGINES badge',
+    assert.match(
+      studioSrc,
+      /textContent:\s*'(?:STAGE 3\.(?:[1-9]\d*(?:\.\d+)?)|PHASE 3B\.\d+(?:\.\d+)?) · 8 ENGINES'/,
+      'chronosStudio.js must display STAGE 3.1+ / PHASE 3B.1+ · 8 ENGINES badge',
     );
     const planMd = readFileSync(path.join(THIS_DIR, 'MASTER_PLAN_V3_4.md'), 'utf8');
     assert.ok(planMd.includes('bc3fe5b59') && planMd.includes('2775ef552'));
@@ -1322,7 +1326,10 @@ test(
       omniProbe: true,
     });
     assert.equal(mobile.closedOverflowX, false);
-    assert.equal(mobile.badgeText, 'STAGE 3.1 · 8 ENGINES');
+    assert.match(
+      mobile.badgeText,
+      /^(?:STAGE 3\.(?:[1-9]\d*(?:\.\d+)?)|PHASE 3B\.\d+(?:\.\d+)?) · 8 ENGINES$/,
+    );
     assert.equal(mobile.modalVisible, true);
     assert.equal(mobile.multiDecisionAction, 'disambiguate');
     assert.equal(mobile.multiHitOpen, true);
@@ -1340,7 +1347,10 @@ test(
       omniProbe: true,
     });
     assert.equal(desktop.closedOverflowX, false);
-    assert.equal(desktop.badgeText, 'STAGE 3.1 · 8 ENGINES');
+    assert.match(
+      desktop.badgeText,
+      /^(?:STAGE 3\.(?:[1-9]\d*(?:\.\d+)?)|PHASE 3B\.\d+(?:\.\d+)?) · 8 ENGINES$/,
+    );
     assert.equal(desktop.probeOk, true);
 
     assert.deepEqual(pageErrors, [], `Expected 0 pageerror exceptions; got: ${pageErrors.join(' | ')}`);

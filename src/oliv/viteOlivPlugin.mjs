@@ -1503,6 +1503,8 @@ export function buildOlivRenderBridgeSnippet() {
       globalThis.__OLIV_SYNC_ORIGIN_PILL_RECT__ = olivSyncOriginPillOcclusionRect;
       const olivAircraftBandEntityIds = new Set();
       const olivVesselSegmentEntityIds = new Set();
+      const olivH3VaultEntityIds = new Set();
+      const olivH3VaultRecords = new Map();
       const olivHiddenDuplicateEntities = new Map();
       const olivHiddenDuplicatePrimitives = new Map();
       const olivStockTrailSuppressed = { aircraft: false, vessel: false };
@@ -2198,6 +2200,22 @@ export function buildOlivRenderBridgeSnippet() {
         }
         return false;
       };
+      const dispatchH3ArchivePicked = (record) => {
+        if (!record) return false;
+        try {
+          if (typeof globalThis.CustomEvent === 'function') {
+            globalThis.dispatchEvent?.(
+              new globalThis.CustomEvent('oliv:h3-archive-picked', {
+                detail: { ...record },
+              }),
+            );
+            return true;
+          }
+        } catch {
+          /* ignore event dispatch errors in headless runtimes */
+        }
+        return false;
+      };
       let olivPickHandler = null;
       try {
         if (
@@ -2222,6 +2240,11 @@ export function buildOlivRenderBridgeSnippet() {
               x: Number(movement.position.x) || 0,
               y: Number(movement.position.y) || 0,
             };
+            const h3ArchiveNode = olivH3VaultRecords.get(entityId);
+            if (h3ArchiveNode) {
+              dispatchH3ArchivePicked(h3ArchiveNode);
+              return;
+            }
             const regionCluster = olivChronosRegionClusters.get(entityId);
             if (regionCluster) {
               dispatchChronosCellPicked({
@@ -3486,6 +3509,7 @@ export function buildOlivRenderBridgeSnippet() {
             let observedSegmentCount = 0;
             let estimatedChannelCount = 0;
             let dimSegmentCount = 0;
+            let underwakeSegmentCount = 0;
             const segmentEntityIds = [];
             let activeHeadSegIdx = -1;
             for (let s = validSegments.length - 1; s >= 0; s -= 1) {
@@ -3563,6 +3587,25 @@ export function buildOlivRenderBridgeSnippet() {
               const segPosProp = useDynamicPos
                 ? new Cesium.CallbackProperty(() => seg.positions, false)
                 : seg.positions;
+              // Phase 3B.1: subtle concentric slate under-wake beneath O.L.I.V. smoothed cyan wake
+              if (!isEstimated && !isDimPreReversal) {
+                const underwakeId = segId + '-underwake';
+                viewer.entities.add({
+                  id: underwakeId,
+                  name: 'Vessel Under-Wake ' + String(id || ''),
+                  polyline: {
+                    positions: segPosProp,
+                    width: 5.6,
+                    material: olivCssColor('#334155', 0.42),
+                    clampToGround: false,
+                    ...(Cesium.ArcType?.GEODESIC !== undefined
+                      ? { arcType: Cesium.ArcType.GEODESIC }
+                      : {}),
+                  },
+                });
+                olivVesselSegmentEntityIds.add(underwakeId);
+                underwakeSegmentCount += 1;
+              }
               viewer.entities.add({
                 id: segId,
                 name: \`Vessel \${isEstimated ? 'Estimated Fairway' : isDimPreReversal ? 'Pre-Turn Wake' : 'Departure Wake'} \${id}\`.trim(),
@@ -3697,6 +3740,7 @@ export function buildOlivRenderBridgeSnippet() {
               observedSegmentCount,
               estimatedChannelCount,
               dimSegmentCount,
+              underwakeSegmentCount,
               segmentEntityIds,
               stockTrailSuppressed: true,
               duplicateGroundShadowCount: 0,
@@ -5231,6 +5275,110 @@ export function buildOlivRenderBridgeSnippet() {
           olivRequestRender('oliv-orbital-declutter');
           return true;
         },
+        clearH3VaultOverlays() {
+          if (!olivBridge.isReady() || !viewer.entities) {
+            olivH3VaultEntityIds.clear();
+            olivH3VaultRecords.clear();
+            return 0;
+          }
+          const removed = olivH3VaultEntityIds.size;
+          for (const prevId of olivH3VaultEntityIds) {
+            viewer.entities.removeById(prevId);
+          }
+          olivH3VaultEntityIds.clear();
+          olivH3VaultRecords.clear();
+          if (removed > 0) {
+            olivRequestRender('oliv-h3-vault-clear');
+          }
+          return removed;
+        },
+        syncH3VaultOverlays({ nodes = [], hexOutlines = [] } = {}) {
+          if (!olivBridge.isReady() || !viewer.entities) return 0;
+          for (const prevId of olivH3VaultEntityIds) {
+            viewer.entities.removeById(prevId);
+          }
+          olivH3VaultEntityIds.clear();
+          olivH3VaultRecords.clear();
+          const listHex = Array.isArray(hexOutlines) ? hexOutlines : [];
+          for (let i = 0; i < listHex.length; i += 1) {
+            const hex = listHex[i];
+            if (!hex || !Array.isArray(hex.boundary) || hex.boundary.length < 3) {
+              continue;
+            }
+            const ringPositions = [];
+            for (let k = 0; k < hex.boundary.length; k += 1) {
+              const pt = hex.boundary[k];
+              if (!Array.isArray(pt) || !Number.isFinite(pt[0]) || !Number.isFinite(pt[1])) {
+                continue;
+              }
+              ringPositions.push(Cesium.Cartesian3.fromDegrees(pt[1], pt[0], 1800));
+            }
+            if (ringPositions.length < 3) continue;
+            ringPositions.push(ringPositions[0]);
+            const hexId = 'oliv-h3-hex-' + String(hex.h3Cell || i);
+            if (olivH3VaultEntityIds.has(hexId)) continue;
+            viewer.entities.add({
+              id: hexId,
+              name: 'H3 Cell ' + String(hex.h3Cell || ''),
+              polyline: {
+                positions: ringPositions,
+                width: 1.6,
+                material: olivCssColor(hex.color || '#00E5FF', 0.62),
+                clampToGround: true,
+                ...(Cesium.ArcType?.GEODESIC !== undefined
+                  ? { arcType: Cesium.ArcType.GEODESIC }
+                  : {}),
+              },
+            });
+            olivH3VaultEntityIds.add(hexId);
+          }
+          const listNodes = Array.isArray(nodes) ? nodes : [];
+          const labelDist = olivDistanceCondition(0, 7_500_000);
+          for (let i = 0; i < listNodes.length; i += 1) {
+            const node = listNodes[i];
+            if (!node || !Number.isFinite(node.lat) || !Number.isFinite(node.lon)) {
+              continue;
+            }
+            const entityId = 'oliv-h3-node-' + String(node.id || i);
+            if (olivH3VaultEntityIds.has(entityId)) continue;
+            const nodeColor = node.color || '#00E5FF';
+            viewer.entities.add({
+              id: entityId,
+              name: String(node.title || node.id || 'H3 Archive Node'),
+              position: Cesium.Cartesian3.fromDegrees(node.lon, node.lat, 2400),
+              point: {
+                pixelSize: 9,
+                color: olivCssColor(nodeColor, 0.96),
+                outlineColor: olivCssColor('#080C14', 1),
+                outlineWidth: 2,
+                disableDepthTestDistance: Number.POSITIVE_INFINITY,
+              },
+              label: { // i18n-ignore: O.L.I.V. H3 archive node 3D label
+                text: String(node.title || node.id || '').slice(0, 32), // i18n-ignore: O.L.I.V. H3 archive node 3D label
+                font: '700 10px ui-monospace, monospace',
+                fillColor: olivCssColor('#F8FAFC', 0.95),
+                showBackground: true,
+                backgroundColor: olivCssColor('#080C14', 0.82),
+                disableDepthTestDistance: Number.POSITIVE_INFINITY,
+                ...(labelDist ? { distanceDisplayCondition: labelDist } : {}),
+                ...(typeof Cesium.Cartesian2 === 'function'
+                  ? { pixelOffset: new Cesium.Cartesian2(0, -16) }
+                  : {}),
+              },
+            });
+            olivH3VaultEntityIds.add(entityId);
+            olivH3VaultRecords.set(entityId, { ...node });
+          }
+          olivRequestRender('oliv-h3-vault-sync');
+          return olivH3VaultEntityIds.size;
+        },
+        getH3VaultOverlayStats() {
+          return {
+            entityCount: olivH3VaultEntityIds.size,
+            nodeCount: olivH3VaultRecords.size,
+            hexCount: Math.max(0, olivH3VaultEntityIds.size - olivH3VaultRecords.size),
+          };
+        },
         dispose() {
           try {
             viewer.scene?.preRender?.removeEventListener?.(
@@ -5239,6 +5387,11 @@ export function buildOlivRenderBridgeSnippet() {
           } catch {
             /* ignore listener teardown errors */
           }
+          for (const prevId of olivH3VaultEntityIds) {
+            viewer.entities?.removeById?.(prevId);
+          }
+          olivH3VaultEntityIds.clear();
+          olivH3VaultRecords.clear();
           for (const prevId of olivChronosEntityIds) {
             viewer.entities?.removeById?.(prevId);
           }

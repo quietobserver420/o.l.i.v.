@@ -39,6 +39,7 @@ const PLACE_PIN_SYMBOL = Symbol.for('oliv.placePinAnywhere.v31');
 const STYLE_ID = 'oliv-place-pin-style';
 const RETICLE_ID = 'oliv-pin-reticle-overlay';
 const PILL_ID = 'oliv-pin-longpress-pill';
+const TARGET_DOT_ID = 'oliv-pin-longpress-target';
 const MODAL_ID = 'oliv-pin-coord-modal';
 
 const EARTH_RADIUS_KM = 6371.0088;
@@ -48,6 +49,7 @@ const RAD_TO_DEG = 180 / Math.PI;
 const PLACE_PIN_CSS = `
 #${RETICLE_ID}[hidden],
 #${PILL_ID}[hidden],
+#${TARGET_DOT_ID}[hidden],
 #${MODAL_ID}[hidden] {
   display: none !important;
   visibility: hidden !important;
@@ -86,6 +88,7 @@ const PLACE_PIN_CSS = `
   box-shadow: 0 12px 32px rgba(0, 0, 0, 0.68);
   pointer-events: auto;
   max-width: calc(100vw - 24px);
+  box-sizing: border-box;
 }
 #${RETICLE_ID} .opp-coords {
   font-size: 11px;
@@ -107,6 +110,12 @@ const PLACE_PIN_CSS = `
   cursor: pointer;
   white-space: nowrap;
 }
+#${PILL_ID} .opp-btn {
+  padding: 5px 8px;
+  font-size: 10.5px;
+  flex-shrink: 1;
+  min-width: 0;
+}
 #${RETICLE_ID} .opp-btn--ghost,
 #${PILL_ID} .opp-btn--ghost,
 #${MODAL_ID} .opp-btn--ghost {
@@ -125,16 +134,43 @@ const PLACE_PIN_CSS = `
   position: fixed;
   z-index: 1310;
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: 6px;
-  padding: 6px 10px;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 8px;
   border-radius: 10px;
-  background: rgba(8, 13, 22, 0.95);
+  background: rgba(8, 13, 22, 0.96);
   border: 1px solid rgba(0, 229, 255, 0.45);
   box-shadow: 0 10px 28px rgba(0, 0, 0, 0.72);
   color: #f1f5f9;
   font: 600 11px/1.25 var(--font-mono, ui-monospace, monospace);
   max-width: calc(100vw - 24px);
+  box-sizing: border-box;
+}
+#${TARGET_DOT_ID} {
+  position: fixed;
+  z-index: 1309;
+  width: 14px;
+  height: 14px;
+  border-radius: 999px;
+  border: 2px solid #00e5ff;
+  background: rgba(0, 229, 255, 0.22);
+  box-shadow: 0 0 10px rgba(0, 229, 255, 0.85), 0 0 0 1px rgba(8, 13, 22, 0.9);
+  transform: translate(-50%, -50%);
+  pointer-events: none;
+  box-sizing: border-box;
+}
+#${TARGET_DOT_ID}::after {
+  content: '';
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 4px;
+  height: 4px;
+  border-radius: 999px;
+  background: #e0faff;
+  transform: translate(-50%, -50%);
 }
 #${MODAL_ID} {
   position: fixed;
@@ -534,6 +570,16 @@ export function installPlacePinAnywhere(
     doc.body.appendChild(pillRoot);
   }
 
+  let targetDot = doc.getElementById(TARGET_DOT_ID);
+  if (!targetDot) {
+    targetDot = createOlivNode(doc, 'div', {
+      id: TARGET_DOT_ID,
+      'aria-hidden': 'true',
+    });
+    targetDot.hidden = true;
+    doc.body.appendChild(targetDot);
+  }
+
   // 3. Lat, Lon / DMS Coordinate Modal (hidden at boot -> 0x0)
   let modalRoot = doc.getElementById(MODAL_ID);
   if (!modalRoot) {
@@ -729,6 +775,7 @@ export function installPlacePinAnywhere(
 
   const hideLongPressPill = () => {
     pillRoot.hidden = true;
+    targetDot.hidden = true;
     longPressCoord = null;
   };
 
@@ -893,13 +940,45 @@ export function installPlacePinAnywhere(
     if (dropBtn) {
       dropBtn.textContent = `Drop Pin (${longPressCoord.lat.toFixed(3)}, ${longPressCoord.lon.toFixed(3)})`; // i18n-ignore: O.L.I.V. long-press pill
     }
-    const vw = targetWindow.innerWidth || 1280;
-    const vh = targetWindow.innerHeight || 720;
-    const left = Math.max(12, Math.min(vw - 260, clientX - 110));
-    const top = Math.max(72, Math.min(vh - 70, clientY - 56));
-    pillRoot.style.left = `${Math.round(left)}px`;
-    pillRoot.style.top = `${Math.round(top)}px`;
+
+    const vw =
+      doc.documentElement?.clientWidth || targetWindow.innerWidth || 390;
+    const vh =
+      doc.documentElement?.clientHeight || targetWindow.innerHeight || 844;
+
+    // 1. Render lightweight 14 px cyan target ring at the exact long-press touch point
+    const dotX = Math.max(7, Math.min(vw - 7, Math.round(clientX)));
+    const dotY = Math.max(7, Math.min(vh - 7, Math.round(clientY)));
+    targetDot.style.left = `${dotX}px`;
+    targetDot.style.top = `${dotY}px`;
+    targetDot.hidden = false;
+
+    // 2. Make bar visible FIRST so getBoundingClientRect() measures real laid-out width/height
+    pillRoot.style.left = '12px';
+    pillRoot.style.top = '112px';
     pillRoot.hidden = false;
+    const rect = pillRoot.getBoundingClientRect?.() || {
+      width: 340,
+      height: 40,
+    };
+    const barW = Math.ceil(rect.width) || 340;
+    const barH = Math.ceil(rect.height) || 40;
+
+    // 3. Center around touch X & clamp strictly inside [12, vw - barW - 12]
+    const maxLeft = Math.max(12, vw - barW - 12);
+    const left = Math.min(
+      Math.max(12, Math.round(clientX - barW / 2)),
+      maxLeft,
+    );
+
+    // 4. Position above finger (flipping below when clientY < 170 near Search/Ask bar)
+    //    and clamp inside [112, vh - barH - 96] clear of top HUD & bottom LIVE/4-tab bar
+    const rawTop = clientY < 170 ? clientY + 22 : clientY - barH - 18;
+    const maxTop = Math.max(112, vh - barH - 96);
+    const top = Math.min(Math.max(112, Math.round(rawTop)), maxTop);
+
+    pillRoot.style.left = `${left}px`;
+    pillRoot.style.top = `${top}px`;
   };
 
   const isMapCanvasTarget = (target) => {
@@ -1090,18 +1169,23 @@ export function installPlacePinAnywhere(
       return;
     }
     if (action === 'modal-chronos') {
+      const payload = {
+        lat: parsed.lat,
+        lon: parsed.lon,
+        label: label || fallbackPinLabel,
+        source: 'place_pin_modal',
+      };
       closeCoordModal();
-      if (
-        typeof targetWindow.olivChronosStudio?.openWithCoordinates ===
-        'function'
-      ) {
-        targetWindow.olivChronosStudio.openWithCoordinates({
-          lat: parsed.lat,
-          lon: parsed.lon,
-          label: label || fallbackPinLabel,
-        });
+      if (typeof targetWindow.__olivOpenChronosWithPin === 'function') {
+        void targetWindow.__olivOpenChronosWithPin(payload);
+      } else if (typeof targetWindow.CustomEvent === 'function') {
+        targetWindow.dispatchEvent?.(
+          new targetWindow.CustomEvent('oliv:chronos-load-pin', {
+            detail: payload,
+          }),
+        );
       } else {
-        targetWindow.olivChronosStudio?.open?.();
+        void targetWindow.olivChronosStudio?.openWithCoordinates?.(payload);
       }
     }
   };
@@ -1166,6 +1250,7 @@ export function installPlacePinAnywhere(
       modalRoot.removeEventListener('input', onModalInput);
       reticleRoot.remove();
       pillRoot.remove();
+      targetDot.remove();
       modalRoot.remove();
       delete targetWindow[PLACE_PIN_SYMBOL];
       if (targetWindow.olivPlacePin === api) {

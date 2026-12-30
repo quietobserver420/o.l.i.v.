@@ -26,6 +26,7 @@ import { installChronosStudio } from './chronosStudio.js';
 import { installCraftTrails } from './craftTrails.mjs';
 import { installDiagnosticsModal } from './diagnosticsModal.mjs';
 import { createOlivNode } from './domKit.mjs';
+import { installH3ArchiveLayer } from './h3ArchiveLayer.mjs';
 import {
   HIBERNATE_DELAY_MS,
   installHibernateGuard,
@@ -50,6 +51,7 @@ export {
   installChronosStudio,
   installCraftTrails,
   installDiagnosticsModal,
+  installH3ArchiveLayer,
   installHibernateGuard,
   installKinematicsBridge,
   installMultiHitSelector,
@@ -1628,6 +1630,21 @@ export function installCrestQuickMenu(
       probeBadge,
     );
 
+    const h3VaultBadge = doc.createElement('span');
+    h3VaultBadge.className = 'oliv-menu-badge';
+    h3VaultBadge.setAttribute('data-active', 'true');
+    h3VaultBadge.textContent = 'H3 · 206'; // i18n-ignore: O.L.I.V. H3 Archive Vault badge
+    // i18n-ignore: O.L.I.V. H3 Historical & Geophysical Archive Vault menu launcher
+    addItem(
+      'oliv-menu-h3-vault',
+      'H3 Archive Vault',
+      async () => {
+        close();
+        await targetWindow.olivH3Vault?.openDrawer?.();
+      },
+      h3VaultBadge,
+    );
+
     const pinsVisBadge = doc.createElement('span');
     pinsVisBadge.id = 'oliv-menu-pins-vis-badge';
     pinsVisBadge.className = 'oliv-menu-badge';
@@ -1943,6 +1960,7 @@ export function bootOliv(targetWindow = globalThis) {
   const placePinAnywhere = installPlacePinAnywhere(targetWindow, { vault });
   const multiHitSelector = installMultiHitSelector(targetWindow);
   const omniProbe = installOmniProbe(targetWindow);
+  const h3ArchiveLayer = installH3ArchiveLayer(targetWindow);
   const sseDeltaClient = installSseDeltaClient(targetWindow);
   const diagnosticsModal = installDiagnosticsModal(targetWindow);
   const chronosStudio = installChronosStudio(targetWindow, { vault });
@@ -2002,6 +2020,7 @@ export function bootOliv(targetWindow = globalThis) {
     placePinAnywhere,
     multiHitSelector,
     omniProbe,
+    h3ArchiveLayer,
     sseDeltaClient,
     diagnosticsModal,
     chronosStudio,
@@ -2012,6 +2031,7 @@ export function bootOliv(targetWindow = globalThis) {
       chronosStudio?.disconnect();
       diagnosticsModal?.disconnect();
       sseDeltaClient?.disconnect();
+      h3ArchiveLayer?.disconnect();
       omniProbe?.disconnect();
       multiHitSelector?.disconnect();
       placePinAnywhere?.disconnect();

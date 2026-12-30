@@ -25,6 +25,15 @@ import {
   isAuthGateEnabled,
   OLIV_CLOUD_AUTH_VERIFIED,
 } from './cloudAuthGate.mjs';
+import {
+  compassCardinal,
+  findNearestIntraplateInfra,
+  haversineKm,
+  initialBearingDeg,
+  latLonToH3,
+  loadIntraplateInfraIndex,
+  resolveH3Pair,
+} from './h3PlanetaryGrid.mjs';
 import { computeLiveProductionSnapshot } from './ophis/liveProductionFeed.mjs';
 import { loadCsepInfraIndex } from './ophis/situationMathRouter.mjs';
 
@@ -32,97 +41,24 @@ export const OMNI_PROBE_CONTACT_RADIUS_KM = 50;
 export const OPEN_METEO_CACHE_TTL_MS = 10 * 60_000; // 10 minutes
 export const OPEN_METEO_TIMEOUT_MS = 1800;
 
-const EARTH_RADIUS_KM = 6371.0088;
-const DEG_TO_RAD = Math.PI / 180;
-const RAD_TO_DEG = 180 / Math.PI;
 const OPEN_METEO_MAX_CACHE = 256;
 
-let cachedH3Module = undefined;
-async function loadH3Module() {
-  if (cachedH3Module !== undefined) return cachedH3Module;
-  try {
-    const mod = await import('h3-js');
-    cachedH3Module = mod && typeof mod.latLngToCell === 'function' ? mod : null;
-  } catch {
-    cachedH3Module = null;
-  }
-  return cachedH3Module;
-}
+export { haversineKm, initialBearingDeg };
 
 /**
- * Pure-JS deterministic Equal-Area hex-cell fallback ID when `h3-js` is not
- * available (encodes resolution + quantized spherical coordinates in hex).
+ * Pure-JS deterministic Equal-Area Icosahedral Hexagonal H3 index
+ * shared verbatim with `h3PlanetaryGrid.mjs` and `h3ClientGrid.mjs`.
  */
 export function computePureJsH3Fallback(lat, lon, res) {
-  const r = Math.max(0, Math.min(15, Math.floor(Number(res) || 4)));
-  const scale = Math.pow(2.6, r);
-  const qLat = Math.max(
-    0,
-    Math.min(0xfffff, Math.floor(((lat + 90) / 180) * scale * 10)),
-  );
-  const qLon = Math.max(
-    0,
-    Math.min(0xfffff, Math.floor(((lon + 180) / 360) * scale * 20)),
-  );
-  const header = (0x80 + r).toString(16).padStart(2, '0');
-  const body =
-    qLat.toString(16).padStart(6, '0').slice(-6) +
-    qLon.toString(16).padStart(7, '0').slice(-7);
-  return `${header}${body}`;
+  return latLonToH3(lat, lon, res);
 }
 
 /**
- * Compute Equal-Area H3 Res-4 and Res-7 cell identifiers (`h3-js` preferred,
- * pure-JS deterministic fallback guaranteed).
+ * Compute unified Equal-Area H3 Res-4 and Res-7 cell identifiers using
+ * the shared O.L.I.V. icosahedral hexagonal grid (`h3PlanetaryGrid.mjs`).
  */
 export async function resolveH3Indices(lat, lon) {
-  const h3 = await loadH3Module();
-  if (h3 && typeof h3.latLngToCell === 'function') {
-    try {
-      return {
-        res4: h3.latLngToCell(lat, lon, 4),
-        res7: h3.latLngToCell(lat, lon, 7),
-        engine: 'h3-js',
-      };
-    } catch {
-      /* fall through to pure JS */
-    }
-  }
-  return {
-    res4: computePureJsH3Fallback(lat, lon, 4),
-    res7: computePureJsH3Fallback(lat, lon, 7),
-    engine: 'pure-js-fallback',
-  };
-}
-
-export function haversineKm(lat1, lon1, lat2, lon2) {
-  const p1 = lat1 * DEG_TO_RAD;
-  const p2 = lat2 * DEG_TO_RAD;
-  const dp = (lat2 - lat1) * DEG_TO_RAD;
-  const dl = (lon2 - lon1) * DEG_TO_RAD;
-  const s1 = Math.sin(dp * 0.5);
-  const s2 = Math.sin(dl * 0.5);
-  const a = s1 * s1 + Math.cos(p1) * Math.cos(p2) * s2 * s2;
-  return (
-    EARTH_RADIUS_KM *
-    2 *
-    Math.atan2(Math.sqrt(a), Math.sqrt(Math.max(0, 1 - a)))
-  );
-}
-
-export function initialBearingDeg(lat1, lon1, lat2, lon2) {
-  const p1 = lat1 * DEG_TO_RAD;
-  const p2 = lat2 * DEG_TO_RAD;
-  const dl = (lon2 - lon1) * DEG_TO_RAD;
-  const y = Math.sin(dl) * Math.cos(p2);
-  const x =
-    Math.cos(p1) * Math.sin(p2) - Math.sin(p1) * Math.cos(p2) * Math.cos(dl);
-  return Math.round((((Math.atan2(y, x) * RAD_TO_DEG) % 360) + 360) % 360);
-}
-
-function compassCardinal(deg) {
-  const dirs = ['N', 'NE', 'E', 'SE', 'S', 'SW', 'W', 'NW'];
-  return dirs[Math.round((((deg % 360) + 360) % 360) / 45) % 8];
+  return resolveH3Pair(lat, lon);
 }
 
 function parseInfraSampleLabel(rawSample) {
@@ -250,7 +186,7 @@ export function resolveCsepAndInfrastructure(lat, lon, snapshot, infraIndex) {
       }
     : null;
 
-  let nearestAsset = null;
+  let nearestPlateAsset = null;
   if (nearestInfraCell && nearestInfraUnpacked) {
     // Prefer submarine cable sample if present in cell, else first sample
     const preferredSample =
@@ -272,7 +208,7 @@ export function resolveCsepAndInfrastructure(lat, lon, snapshot, infraIndex) {
       nearestInfraCell.lat,
       nearestInfraCell.lon,
     );
-    nearestAsset = {
+    nearestPlateAsset = {
       name: parsed.name,
       kind: parsed.kind,
       cellKey: nearestInfraCell.cellKey,
@@ -281,6 +217,9 @@ export function resolveCsepAndInfrastructure(lat, lon, snapshot, infraIndex) {
       distanceKm: Math.round(nearestInfraDistKm * 10) / 10,
       bearingDeg: brg,
       cardinal: compassCardinal(brg),
+      h3Res4: latLonToH3(nearestInfraCell.lat, nearestInfraCell.lon, 4),
+      h3Res7: latLonToH3(nearestInfraCell.lat, nearestInfraCell.lon, 7),
+      source: 'csep532_infra_index',
       cellCounts: {
         submarineCables: nearestInfraUnpacked.submarineCables,
         dams: nearestInfraUnpacked.dams,
@@ -292,12 +231,48 @@ export function resolveCsepAndInfrastructure(lat, lon, snapshot, infraIndex) {
     };
   }
 
+  const intraplateIndex = loadIntraplateInfraIndex();
+  const intraplateNodesIndexed = intraplateIndex?.nodes?.length || 0;
+  const nearestIntraplate = findNearestIntraplateInfra(lat, lon, {
+    index: intraplateIndex,
+  });
+
+  // Choose the genuinely closest asset between plate-boundary CSEP-532 index
+  // and H3-indexed intraplate supplement (prevents 3,200 km Banda Sea fallback
+  // for South Australian & continental intraplate coordinates).
+  const nearestAsset =
+    nearestIntraplate &&
+    (!nearestPlateAsset ||
+      nearestIntraplate.distanceKm <= nearestPlateAsset.distanceKm)
+      ? {
+          id: nearestIntraplate.id,
+          name: nearestIntraplate.name,
+          kind: nearestIntraplate.kind,
+          regionName: nearestIntraplate.region,
+          country: nearestIntraplate.country,
+          lat: nearestIntraplate.lat,
+          lon: nearestIntraplate.lon,
+          h3Res4: nearestIntraplate.h3Res4,
+          h3Res7: nearestIntraplate.h3Res7,
+          distanceKm: nearestIntraplate.distanceKm,
+          bearingDeg: nearestIntraplate.bearingDeg,
+          cardinal: nearestIntraplate.cardinal,
+          source: 'h3_intraplate_infra_compact',
+          notes: nearestIntraplate.notes,
+          nearbyNodes: nearestIntraplate.nearbyNodes,
+        }
+      : nearestPlateAsset;
+
   return {
     csepState,
     infrastructure: {
       totalIndexedNodes,
+      intraplateNodesIndexed,
+      combinedIndexedNodes: totalIndexedNodes + intraplateNodesIndexed,
       sourceTotals: totals,
       nearestAsset,
+      nearestIntraplateAsset: nearestIntraplate,
+      nearestPlateBoundaryAsset: nearestPlateAsset,
     },
   };
 }

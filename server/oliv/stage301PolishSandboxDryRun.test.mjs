@@ -744,7 +744,7 @@ test('Stage 3.0.1 Gate 3–5: Production Cloud Run + Headless Chrome 390x844 & 1
   // Sticky opaque header & badge
   assert.equal(studioAudit.stickyBg, 'rgb(6, 11, 20)');
   assert.ok(studioAudit.stickyZ >= 20);
-  assert.match(studioAudit.statusBadge, /^STAGE 3\.(?:0\.\d+|[1-9]\d*(?:\.\d+)?) · 8 ENGINES$/);
+  assert.match(studioAudit.statusBadge, /^(?:STAGE 3\.(?:0\.\d+|[1-9]\d*(?:\.\d+)?)|PHASE 3B\.\d+(?:\.\d+)?) · 8 ENGINES$/);
   assert.ok(studioAudit.tab1HelperCount >= 2);
 
   // Dynamic future Tab 2 Match Date (strictly > today UTC, never 2026-04-18)

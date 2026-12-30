@@ -2772,6 +2772,126 @@ export function mergeChronologicalTrackPoints(
   return thinned;
 }
 
+function vesselLegBearingDeg(a, b) {
+  const lat1 = (a.lat * Math.PI) / 180;
+  const lat2 = (b.lat * Math.PI) / 180;
+  const dLon = ((b.lon - a.lon) * Math.PI) / 180;
+  const y = Math.sin(dLon) * Math.cos(lat2);
+  const x =
+    Math.cos(lat1) * Math.sin(lat2) -
+    Math.sin(lat1) * Math.cos(lat2) * Math.cos(dLon);
+  return ((Math.atan2(y, x) * 180) / Math.PI + 360) % 360;
+}
+
+function vesselBearingTurnDeg(b1, b2) {
+  const diff = Math.abs(((b2 - b1 + 540) % 360) - 180);
+  return diff;
+}
+
+/**
+ * Phase 3B.1 — Strictly monotonic vessel track splice (`24h /track` history +
+ * live rolling-store AIS points):
+ *  1) Sorts strictly by ascending epoch timestamp `t` (preferring live rolling
+ *     fixes over stale history fixes within `overlapSec`).
+ *  2) Deduplicates overlapping timestamps so every adjacent pair satisfies
+ *     `p[i].t > p[i - 1].t`.
+ *  3) Strips single-point history-to-live splice backtracking V-spikes
+ *     (`>= 125 deg` reversal across `<= 240 s` where chord `A->C` is shorter
+ *     than the detoured legs).
+ */
+export function mergeMonotonicVesselTrackPoints(
+  historyPoints = [],
+  rollingPoints = [],
+  { maxPoints = MAX_MERGED_POINTS, overlapSec = 5 } = {},
+) {
+  const tagged = [];
+  for (const pt of Array.isArray(historyPoints) ? historyPoints : []) {
+    if (pt && Number.isFinite(pt.lat) && Number.isFinite(pt.lon)) {
+      tagged.push({ pt, tier: 1, t: Number.isFinite(pt.t) ? pt.t : 0 });
+    }
+  }
+  for (const pt of Array.isArray(rollingPoints) ? rollingPoints : []) {
+    if (pt && Number.isFinite(pt.lat) && Number.isFinite(pt.lon)) {
+      tagged.push({ pt, tier: 2, t: Number.isFinite(pt.t) ? pt.t : 0 });
+    }
+  }
+  if (tagged.length === 0) return [];
+
+  tagged.sort((a, b) => a.t - b.t || a.tier - b.tier);
+
+  const monotonic = [];
+  const winSec = Math.max(0, Number(overlapSec) || 0);
+  for (const entry of tagged) {
+    const prev = monotonic[monotonic.length - 1];
+    if (prev && entry.t - prev.t <= winSec) {
+      // Overlapping or duplicate timestamp: prefer live rolling fix (tier 2)
+      // or richer telemetry while preserving strictly monotonic timestamps.
+      if (
+        entry.tier > prev.tier ||
+        (entry.tier === prev.tier &&
+          prev.pt.heading === undefined &&
+          entry.pt.heading !== undefined)
+      ) {
+        monotonic[monotonic.length - 1] = entry;
+      }
+      continue;
+    }
+    monotonic.push(entry);
+  }
+
+  // Strip single-point history-to-live splice backtracking V-spikes
+  const cleaned = [];
+  for (let i = 0; i < monotonic.length; i += 1) {
+    const cur = monotonic[i];
+    if (i > 0 && i < monotonic.length - 1) {
+      const prev = cleaned[cleaned.length - 1];
+      const next = monotonic[i + 1];
+      const spansSplice = prev.tier !== cur.tier || cur.tier !== next.tier;
+      const dtSpan = next.t - prev.t;
+      if (spansSplice || dtSpan <= 240) {
+        const dAB = haversineMeters(
+          prev.pt.lat,
+          prev.pt.lon,
+          cur.pt.lat,
+          cur.pt.lon,
+        );
+        const dBC = haversineMeters(
+          cur.pt.lat,
+          cur.pt.lon,
+          next.pt.lat,
+          next.pt.lon,
+        );
+        const dAC = haversineMeters(
+          prev.pt.lat,
+          prev.pt.lon,
+          next.pt.lat,
+          next.pt.lon,
+        );
+        if (dAB >= 25 && dBC >= 25) {
+          const turnDeg = vesselBearingTurnDeg(
+            vesselLegBearingDeg(prev.pt, cur.pt),
+            vesselLegBearingDeg(cur.pt, next.pt),
+          );
+          if (turnDeg >= 125 && dAC < Math.min(dAB, dBC) * 1.25) {
+            continue;
+          }
+        }
+      }
+    }
+    cleaned.push(cur);
+  }
+
+  const pts = cleaned.map((e) => e.pt);
+  if (pts.length <= maxPoints) return pts;
+  const thinned = [];
+  const step = (pts.length - 1) / (maxPoints - 1);
+  for (let i = 0; i < maxPoints; i += 1) {
+    const idx = i === maxPoints - 1 ? pts.length - 1 : Math.floor(i * step);
+    thinned.push(pts[idx]);
+  }
+  return thinned;
+}
+
 /**
  * Bounded LRU + TTL cache enforcing strict entry count (`<= 256`) and RAM
  * budget (`<= 12 MB`) caps.
@@ -6023,7 +6143,7 @@ export function createCraftTracksMiddleware({
       tiersUsed.push('server_rolling_ais_cache');
     }
 
-    const mergedRaw = mergeChronologicalTrackPoints([tier1Points, tier2Points]);
+    const mergedRaw = mergeMonotonicVesselTrackPoints(tier1Points, tier2Points);
     const latestPosEpochSec = toEpochSec(
       posEpochHint,
       mergedRaw.length > 0

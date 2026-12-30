@@ -32,6 +32,7 @@ import {
   createPassiveResponseTapMiddleware,
   createSmartLayerErrorShieldMiddleware,
 } from './adsbFeedShield.mjs';
+import { createArchiveRoutesMiddleware } from './archives/archiveRoutes.mjs';
 import { createCelestrakBridgeMiddleware } from './celestrakBridge.mjs';
 import {
   createChronosChatEnrichmentMiddleware,
@@ -321,6 +322,7 @@ export function olivServerPlugin(options = {}) {
     ...fetchOpt,
     ...cacheOpt,
   });
+  const archiveRoutes = createArchiveRoutesMiddleware({ env });
   const chronosChatEnrichment = createChronosChatEnrichmentMiddleware();
   const capabilities = createOlivCapabilitiesHandler({ env });
   const runtimeConfig = createOlivRuntimeConfigHandler({ env });
@@ -359,6 +361,7 @@ export function olivServerPlugin(options = {}) {
     server.middlewares.use(staleFeedCache);
     server.middlewares.use(smartLayerErrorShield);
     server.middlewares.use(stockTrackBackfillShield);
+    server.middlewares.use('/api/oliv/archives', archiveRoutes);
     server.middlewares.use('/api/oliv/omni-probe', omniProbe);
     server.middlewares.use('/api/oliv/stream/deltas', sseDeltaStream);
     server.middlewares.use('/api/oliv/chronos', chronosRoutes);

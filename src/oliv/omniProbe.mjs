@@ -14,6 +14,7 @@
  */
 
 import { createOlivNode } from './domKit.mjs';
+import { resolveH3Pair } from './h3ClientGrid.mjs';
 
 const OMNI_PROBE_SYMBOL = Symbol.for('oliv.omniProbe.v31');
 const STYLE_ID = 'oliv-omni-probe-style';
@@ -290,13 +291,17 @@ export function installOmniProbe(targetWindow = globalThis, options = {}) {
     );
 
     // 2. H3 Equal-Area + ENG_07 CSEP-532 Crustal State
-    const h3 = payload.h3 || {};
+    const localH3 =
+      Number.isFinite(lat) && Number.isFinite(lon)
+        ? resolveH3Pair(lat, lon)
+        : { res4: '--', res7: '--' };
+    const h3 = payload.h3 || localH3;
     const csep = payload.tectonic?.nearestCell || null;
     appendSliceCard(
       doc,
       bodyEl,
       '2 · H3 HEX & ENG_07 CSEP-532', // i18n-ignore: O.L.I.V. omni-probe
-      `H3 R4 ${h3.res4 || '--'} · R7 ${h3.res7 || '--'}`,
+      `H3 R4 ${h3.res4 || localH3.res4} · R7 ${h3.res7 || localH3.res7}`,
       csep
         ? `${csep.regionName} (#${csep.cellKey}, ${csep.tier}) · b(t)=${csep.bValue ?? '--'} · RI ${csep.riMultiplier}x · ${csep.distanceKm} km`
         : 'No active CSEP-532 cell in range', // i18n-ignore: O.L.I.V. omni-probe
@@ -331,8 +336,8 @@ export function installOmniProbe(targetWindow = globalThis, options = {}) {
       '4 · CRITICAL INFRASTRUCTURE', // i18n-ignore: O.L.I.V. omni-probe
       asset ? `${asset.name} (${asset.kind})` : 'No indexed asset in range', // i18n-ignore: O.L.I.V. omni-probe
       asset
-        ? `${asset.distanceKm} km ${asset.cardinal} (${asset.bearingDeg}°) · ${infra.totalIndexedNodes ?? 42236} global nodes`
-        : `${infra.totalIndexedNodes ?? 42236} global nodes indexed`,
+        ? `${asset.distanceKm} km ${asset.cardinal} (${asset.bearingDeg}°) · ${infra.combinedIndexedNodes ?? infra.totalIndexedNodes ?? 42236} nodes`
+        : `${infra.combinedIndexedNodes ?? infra.totalIndexedNodes ?? 42236} nodes indexed`,
     );
 
     // 5. Local Atmosphere (Open-Meteo) & ENG_08 G2+ Bartels Space Weather
@@ -449,17 +454,29 @@ export function installOmniProbe(targetWindow = globalThis, options = {}) {
       return;
     }
     if (action === 'open-chronos') {
-      if (
-        typeof targetWindow.olivChronosStudio?.openWithCoordinates ===
-        'function'
-      ) {
-        targetWindow.olivChronosStudio.openWithCoordinates({
-          lat: currentProbe.lat,
-          lon: currentProbe.lon,
-          label: currentProbe.label,
-        });
+      const h3Pair = resolveH3Pair(currentProbe.lat, currentProbe.lon);
+      // i18n-ignore: O.L.I.V. Omni-Probe fallback label
+      const fallbackProbeName = `Probe ${currentProbe.lat.toFixed(4)}, ${currentProbe.lon.toFixed(4)}`;
+      const pinPayload = {
+        lat: currentProbe.lat,
+        lon: currentProbe.lon,
+        label: currentProbe.label || fallbackProbeName,
+        h3Res4: lastPayload?.h3?.res4 || h3Pair.res4,
+        h3Res7: lastPayload?.h3?.res7 || h3Pair.res7,
+        probePayload: lastPayload,
+        source: 'omni_probe',
+      };
+      close();
+      if (typeof targetWindow.__olivOpenChronosWithPin === 'function') {
+        void targetWindow.__olivOpenChronosWithPin(pinPayload);
+      } else if (typeof targetWindow.CustomEvent === 'function') {
+        targetWindow.dispatchEvent?.(
+          new targetWindow.CustomEvent('oliv:chronos-load-pin', {
+            detail: pinPayload,
+          }),
+        );
       } else {
-        targetWindow.olivChronosStudio?.open?.();
+        void targetWindow.olivChronosStudio?.openWithCoordinates?.(pinPayload);
       }
     }
   };

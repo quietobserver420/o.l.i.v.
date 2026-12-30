@@ -960,7 +960,8 @@ body[data-oliv-toast-active='true'] #global-loading-status {
   /* ── 5. 4-Tab Drawer Isolation (Layers | Context | Tools | Visual) ── */
   #oliv-tools-chronos-launcher,
   #oliv-tools-place-pin-launcher,
-  #oliv-tools-omni-probe-launcher {
+  #oliv-tools-omni-probe-launcher,
+  #oliv-tools-h3-vault-launcher {
     display: none !important;
   }
   body.mobile-shell[data-mobile-sheet='layers']:not([data-oliv-tools-tab='true']) #left-panel-stack > #data-panel {
@@ -982,7 +983,8 @@ body[data-oliv-toast-active='true'] #global-loading-status {
   }
   body.mobile-shell[data-mobile-sheet='layers'][data-oliv-tools-tab='true'] #left-panel-stack > #oliv-tools-chronos-launcher,
   body.mobile-shell[data-mobile-sheet='layers'][data-oliv-tools-tab='true'] #left-panel-stack > #oliv-tools-place-pin-launcher,
-  body.mobile-shell[data-mobile-sheet='layers'][data-oliv-tools-tab='true'] #left-panel-stack > #oliv-tools-omni-probe-launcher {
+  body.mobile-shell[data-mobile-sheet='layers'][data-oliv-tools-tab='true'] #left-panel-stack > #oliv-tools-omni-probe-launcher,
+  body.mobile-shell[data-mobile-sheet='layers'][data-oliv-tools-tab='true'] #left-panel-stack > #oliv-tools-h3-vault-launcher {
     display: flex !important;
     align-items: center;
     justify-content: space-between;
@@ -2092,6 +2094,32 @@ export function installOlivMobileUx(targetWindow = globalThis) {
         void targetWindow.olivOmniProbe?.inspectCameraCenter?.();
       });
       insertLauncher(probeBtn);
+    }
+
+    if (!doc.getElementById('oliv-tools-h3-vault-launcher')) {
+      const vaultBtn = createOlivNode(doc, 'button');
+      vaultBtn.id = 'oliv-tools-h3-vault-launcher';
+      vaultBtn.type = 'button';
+      vaultBtn.setAttribute('aria-label', 'Open H3 Historical Archive Vault'); // i18n-ignore: O.L.I.V. mobile UX
+      const vTitle = doc.createElement('span');
+      vTitle.textContent = 'H3 Archive Vault'; // i18n-ignore: O.L.I.V. mobile UX
+      const vBadge = doc.createElement('span');
+      vBadge.style.color = '#00e5ff';
+      vBadge.textContent = 'H3 · 206'; // i18n-ignore: O.L.I.V. mobile UX
+      vaultBtn.append(vTitle, vBadge);
+      vaultBtn.addEventListener('click', (event) => {
+        event.preventDefault();
+        event.stopPropagation();
+        setToolsTabActive(false);
+        const layersBtn = doc.querySelector(
+          '#mobile-tab-bar [data-mobile-sheet="layers"]',
+        );
+        if (doc.body?.getAttribute('data-mobile-sheet') === 'layers') {
+          layersBtn?.click?.();
+        }
+        void targetWindow.olivH3Vault?.openDrawer?.();
+      });
+      insertLauncher(vaultBtn);
     }
   };
 

@@ -26,6 +26,7 @@ import {
   isAuthGateEnabled,
 } from './cloudAuthGate.mjs';
 import { inspectCloudRunEnvKeys } from './diagnosticsRoutes.mjs';
+import { evaluateMidpointVerifierPayload } from './ophis/midpointVerifier.mjs';
 import { classifyMsrfSixFilters } from './ophis/msrf631Hierarchy.mjs';
 import { evaluateVilleEProcess } from './ophis/onlineRiskLaws.mjs';
 import {
@@ -819,6 +820,21 @@ export function createChronosRoutesMiddleware({
           },
         );
         return sendJson(res, 200, { ok: true, ...result });
+      }
+
+      // 10. POST /api/oliv/chronos/verify-midpoints (Phase 3B.1 Dual-Epoch & Macro Anchors)
+      if (pathname === '/verify-midpoints') {
+        if (method !== 'POST') {
+          res.setHeader('Allow', 'POST');
+          return sendJson(res, 405, { error: 'Method not allowed' });
+        }
+        const t0 = performance.now();
+        const body = await readJsonBody(req);
+        const result = evaluateMidpointVerifierPayload(body);
+        return sendJson(res, 200, {
+          ...result,
+          latencyMs: Math.round((performance.now() - t0) * 1000) / 1000,
+        });
       }
 
       return sendJson(res, 404, {

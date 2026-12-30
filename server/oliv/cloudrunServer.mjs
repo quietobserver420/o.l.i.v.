@@ -137,6 +137,7 @@ const MIME_TYPES = Object.freeze({
   '.kml': 'application/vnd.google-earth.kml+xml',
   '.pbf': 'application/x-protobuf',
   '.mvt': 'application/vnd.mapbox-vector-tile',
+  '.pmtiles': 'application/vnd.pmtiles',
   '.xml': 'application/xml; charset=utf-8',
   '.txt': 'text/plain; charset=utf-8',
   '.map': 'application/json; charset=utf-8',
@@ -454,6 +455,44 @@ function createStaticDistHandler({
     res.setHeader('Cache-Control', cacheControl);
     res.setHeader('ETag', etag);
     res.setHeader('X-Content-Type-Options', 'nosniff');
+    if (ext === '.pmtiles') {
+      res.setHeader('Accept-Ranges', 'bytes');
+      const rangeHeader = req.headers?.range;
+      if (rangeHeader) {
+        const match = /^bytes=(\d*)-(\d*)$/i.exec(String(rangeHeader).trim());
+        const total = stats.size;
+        let start = -1;
+        let end = -1;
+        if (match && (match[1] || match[2])) {
+          if (!match[1]) {
+            const suf = Number.parseInt(match[2], 10);
+            if (suf > 0) {
+              start = Math.max(0, total - suf);
+              end = total - 1;
+            }
+          } else {
+            start = Number.parseInt(match[1], 10);
+            end = match[2] ? Number.parseInt(match[2], 10) : total - 1;
+          }
+        }
+        if (start < 0 || start >= total || end < start) {
+          res.statusCode = 416;
+          res.setHeader('Content-Range', `bytes */${total}`);
+          res.end();
+          return;
+        }
+        end = Math.min(end, total - 1);
+        res.statusCode = 206;
+        res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+        res.setHeader('Content-Length', String(end - start + 1));
+        if (method === 'HEAD') {
+          res.end();
+          return;
+        }
+        createReadStream(filePath, { start, end }).pipe(res);
+        return;
+      }
+    }
 
     if (method === 'HEAD') {
       res.setHeader('Content-Length', String(stats.size));

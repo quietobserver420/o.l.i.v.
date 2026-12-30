@@ -286,14 +286,29 @@ export function installMultiHitSelector(
       popover.appendChild(chip);
     }
 
-    const vw = targetWindow.innerWidth || 1280;
-    const vh = targetWindow.innerHeight || 720;
-    const estH = 38 + activeHits.length * 36;
-    const leftPx = Math.max(12, Math.min(vw - 280, clientX + 12));
-    const topPx = Math.max(72, Math.min(vh - estH - 16, clientY - 24));
-    popover.style.left = `${Math.round(leftPx)}px`;
-    popover.style.top = `${Math.round(topPx)}px`;
+    const vw =
+      doc.documentElement?.clientWidth || targetWindow.innerWidth || 1280;
+    const vh =
+      doc.documentElement?.clientHeight || targetWindow.innerHeight || 720;
+    popover.style.left = '12px';
+    popover.style.top = '104px';
     popover.hidden = false;
+    const rect = popover.getBoundingClientRect?.() || {
+      width: 268,
+      height: 38 + activeHits.length * 36,
+    };
+    const popW = Math.ceil(rect.width) || 268;
+    const popH = Math.ceil(rect.height) || 38 + activeHits.length * 36;
+    const maxLeft = Math.max(12, vw - popW - 12);
+    const maxTop = Math.max(104, vh - popH - 92);
+    const rawLeft =
+      clientX + 12 + popW <= vw - 12
+        ? clientX + 12
+        : Math.round(clientX - popW / 2);
+    const leftPx = Math.min(Math.max(12, rawLeft), maxLeft);
+    const topPx = Math.min(Math.max(104, Math.round(clientY - 24)), maxTop);
+    popover.style.left = `${leftPx}px`;
+    popover.style.top = `${topPx}px`;
   };
 
   const evaluateTapAt = (clientX, clientY, explicitHits = null) => {

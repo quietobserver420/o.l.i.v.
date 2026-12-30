@@ -549,9 +549,10 @@ body:is(.cockpit-mode, .scene-playback-mode, .ui-clean-view, .recording-mode, .o
 
 .oliv-pins-toolbar-row {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  justify-content: space-between;
-  gap: 8px;
+  justify-content: flex-start;
+  gap: 6px;
 }
 
 .oliv-pins-cat-chips {
@@ -1371,19 +1372,25 @@ export function installMyLocationBeacon(
       ev.stopPropagation();
       if (!activePopoverWaypoint) return;
       const wp = activePopoverWaypoint;
+      const payload = {
+        lat: wp.lat,
+        lon: wp.lon,
+        // i18n-ignore: O.L.I.V. Field Pin default label
+        label: wp.label || 'Field Pin',
+        createdAt: wp.createdAt || '',
+        source: 'pin_popup',
+      };
       closePopover();
-      if (
-        typeof targetWindow.olivChronosStudio?.openWithCoordinates ===
-        'function'
-      ) {
-        void targetWindow.olivChronosStudio.openWithCoordinates({
-          lat: wp.lat,
-          lon: wp.lon,
-          // i18n-ignore: O.L.I.V. Field Pin default label
-          label: wp.label || 'Field Pin',
-        });
+      if (typeof targetWindow.__olivOpenChronosWithPin === 'function') {
+        void targetWindow.__olivOpenChronosWithPin(payload);
+      } else if (typeof targetWindow.CustomEvent === 'function') {
+        targetWindow.dispatchEvent?.(
+          new targetWindow.CustomEvent('oliv:chronos-load-pin', {
+            detail: payload,
+          }),
+        );
       } else {
-        void targetWindow.olivChronosStudio?.open?.();
+        void targetWindow.olivChronosStudio?.openWithCoordinates?.(payload);
       }
     });
 
@@ -1426,22 +1433,40 @@ export function installMyLocationBeacon(
     }
     if (renameRow) renameRow.hidden = true;
 
-    const vw = Number(targetWindow.innerWidth) || 390;
-    const vh = Number(targetWindow.innerHeight) || 844;
-    const cardW = Math.min(296, vw - 24);
-    const cardH = 196;
+    const vw =
+      Number(doc.documentElement?.clientWidth) ||
+      Number(targetWindow.innerWidth) ||
+      390;
+    const vh =
+      Number(doc.documentElement?.clientHeight) ||
+      Number(targetWindow.innerHeight) ||
+      844;
+    pop.style.left = '12px';
+    pop.style.top = '104px';
+    pop.hidden = false;
+    const rect = pop.getBoundingClientRect?.() || {
+      width: Math.min(296, vw - 24),
+      height: 196,
+    };
+    const cardW = Math.ceil(rect.width) || Math.min(296, vw - 24);
+    const cardH = Math.ceil(rect.height) || 196;
     const rawX = Number.isFinite(screenPosition?.x)
       ? screenPosition.x - cardW / 2
       : (vw - cardW) / 2;
     const rawY = Number.isFinite(screenPosition?.y)
       ? screenPosition.y - cardH - 18
       : Math.round(vh * 0.32);
-    const clampedX = Math.max(12, Math.min(vw - cardW - 12, Math.round(rawX)));
-    const clampedY = Math.max(88, Math.min(vh - cardH - 96, Math.round(rawY)));
+    const clampedX = Math.max(
+      12,
+      Math.min(Math.max(12, vw - cardW - 12), Math.round(rawX)),
+    );
+    const clampedY = Math.max(
+      104,
+      Math.min(Math.max(104, vh - cardH - 92), Math.round(rawY)),
+    );
 
     pop.style.left = `${clampedX}px`;
     pop.style.top = `${clampedY}px`;
-    pop.hidden = false;
     return true;
   };
 
@@ -1834,19 +1859,25 @@ export function installMyLocationBeacon(
       chronosRowBtn.addEventListener('click', (ev) => {
         ev.preventDefault();
         ev.stopPropagation();
+        const payload = {
+          lat: wp.lat,
+          lon: wp.lon,
+          // i18n-ignore: O.L.I.V. Field Pin default label
+          label: wp.label || 'Field Pin',
+          createdAt: wp.createdAt || '',
+          source: 'field_pins_modal',
+        };
         closePinsDrawer();
-        if (
-          typeof targetWindow.olivChronosStudio?.openWithCoordinates ===
-          'function'
-        ) {
-          void targetWindow.olivChronosStudio.openWithCoordinates({
-            lat: wp.lat,
-            lon: wp.lon,
-            // i18n-ignore: O.L.I.V. Field Pin default label
-            label: wp.label || 'Field Pin',
-          });
+        if (typeof targetWindow.__olivOpenChronosWithPin === 'function') {
+          void targetWindow.__olivOpenChronosWithPin(payload);
+        } else if (typeof targetWindow.CustomEvent === 'function') {
+          targetWindow.dispatchEvent?.(
+            new targetWindow.CustomEvent('oliv:chronos-load-pin', {
+              detail: payload,
+            }),
+          );
         } else {
-          void targetWindow.olivChronosStudio?.open?.();
+          void targetWindow.olivChronosStudio?.openWithCoordinates?.(payload);
         }
       });
 

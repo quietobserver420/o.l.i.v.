@@ -13,6 +13,11 @@
  *    Redis mirror sync (`/api/oliv/chronos/vault-sync`).
  */
 
+import {
+  computeGreatPyramidGeodesy,
+  computeSolarMeridianOffset,
+  resolveH3Pair,
+} from './h3ClientGrid.mjs';
 import { showOlivHudToast } from './hibernateGuard.mjs';
 
 const STUDIO_SYMBOL = Symbol.for('oliv.chronosStudio.v30');
@@ -53,7 +58,7 @@ const STUDIO_CSS = `
 #${ROOT_ID} {
   position: fixed;
   inset: 0;
-  z-index: 1420;
+  z-index: 1520;
   display: flex;
   align-items: center;
   justify-content: center;
@@ -64,6 +69,58 @@ const STUDIO_CSS = `
   box-sizing: border-box;
   font-family: var(--font-sans, system-ui, -apple-system, sans-serif);
   color: #e2e8f0;
+}
+#${ROOT_ID} .ocs-pin-target-card {
+  margin-bottom: 12px;
+  border: 1px solid rgba(212, 175, 55, 0.58);
+  background: linear-gradient(135deg, rgba(14, 24, 42, 0.96), rgba(9, 15, 28, 0.96));
+  box-shadow: 0 0 0 1px rgba(0, 229, 255, 0.16) inset;
+}
+#${ROOT_ID} .ocs-pin-target-card[hidden] {
+  display: none !important;
+}
+#${ROOT_ID} .ocs-pin-target-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+#${ROOT_ID} .ocs-pin-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  gap: 8px;
+}
+#${ROOT_ID} .ocs-pin-kv {
+  padding: 7px 9px;
+  border-radius: 7px;
+  border: 1px solid rgba(148, 163, 184, 0.2);
+  background: rgba(5, 9, 18, 0.72);
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  min-width: 0;
+}
+#${ROOT_ID} .ocs-pin-kv-label {
+  font: 700 9.5px/1.2 var(--font-mono, ui-monospace, monospace);
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: #67e8f9;
+}
+#${ROOT_ID} .ocs-mp-chip {
+  appearance: none;
+  border: 1px solid rgba(148, 163, 184, 0.34);
+  background: rgba(15, 23, 42, 0.8);
+  color: #cbd5e1;
+  border-radius: 999px;
+  padding: 4px 9px;
+  font: 700 10px/1.25 var(--font-mono, ui-monospace, monospace);
+  cursor: pointer;
+}
+#${ROOT_ID} .ocs-mp-chip[aria-pressed='true'] {
+  border-color: #00e5ff;
+  background: rgba(0, 229, 255, 0.18);
+  color: #e0faff;
 }
 #${ROOT_ID} *,
 #${ROOT_ID} *::before,
@@ -1248,7 +1305,7 @@ export function installChronosStudio(
     const statusBadge = el(doc, 'span', {
       id: 'oliv-chronos-status-badge',
       className: 'ocs-badge ocs-badge-cyan',
-      textContent: 'STAGE 3.1 · 8 ENGINES',
+      textContent: 'PHASE 3B.1 · 8 ENGINES',
     });
 
     const header = el(doc, 'header', { className: 'ocs-header' }, [
@@ -1327,6 +1384,7 @@ export function installChronosStudio(
     });
 
     refs.root = root;
+    refs.body = body;
     refs.statusBadge = statusBadge;
     refs.tabButtons = tabButtons;
     refs.tabPanels = tabPanels;
@@ -1707,6 +1765,219 @@ export function installChronosStudio(
       }
     };
 
+    let activeGeodeticMeta = null;
+
+    // Prominent dismissible ACTIVE GEODETIC PIN TARGET card at top of Tab 1
+    const pinTargetTitle = el(doc, 'strong', {
+      id: 'oliv-chronos-pin-title',
+      textContent: 'ACTIVE GEODETIC PIN TARGET', // i18n-ignore: O.L.I.V. Chronos pin target
+    });
+    const pinCoordsVal = el(doc, 'div', {
+      id: 'oliv-chronos-pin-coords',
+      className: 'ocs-mono',
+      textContent: '--',
+    });
+    const pinH3Val = el(doc, 'div', {
+      id: 'oliv-chronos-pin-h3',
+      className: 'ocs-mono',
+      textContent: '--',
+    });
+    const pinSolarVal = el(doc, 'div', {
+      id: 'oliv-chronos-pin-solar',
+      className: 'ocs-mono',
+      textContent: '--',
+    });
+    const pinPyramidVal = el(doc, 'div', {
+      id: 'oliv-chronos-pin-pyramid',
+      className: 'ocs-mono',
+      textContent: '--',
+    });
+    const pinArchiveVal = el(doc, 'div', {
+      id: 'oliv-chronos-pin-archive',
+      className: 'ocs-mono',
+      textContent: 'Resolving nearest H3 reference catalog node...', // i18n-ignore: O.L.I.V. Chronos pin target
+    });
+    const pinInfraVal = el(doc, 'div', {
+      id: 'oliv-chronos-pin-infra',
+      className: 'ocs-mono',
+      textContent: 'Resolving nearest local infrastructure node...', // i18n-ignore: O.L.I.V. Chronos pin target
+    });
+    const pinCsepVal = el(doc, 'div', {
+      id: 'oliv-chronos-pin-csep',
+      className: 'ocs-mono',
+      textContent: 'Resolving nearest ENG_07 CSEP-532 cell...', // i18n-ignore: O.L.I.V. Chronos pin target
+    });
+    const pinAppendDateBtn = el(doc, 'button', {
+      id: 'oliv-chronos-pin-append-date',
+      type: 'button',
+      className: 'ocs-btn ocs-btn-gold',
+      textContent: 'Append Pin/Event Date to X-Dates', // i18n-ignore: O.L.I.V. Chronos pin target
+    });
+    const pinViewCsepBtn = el(doc, 'button', {
+      id: 'oliv-chronos-pin-view-csep',
+      type: 'button',
+      className: 'ocs-btn',
+      textContent: 'View Cell in Tab 3', // i18n-ignore: O.L.I.V. Chronos pin target
+    });
+    const pinDismissBtn = el(doc, 'button', {
+      id: 'oliv-chronos-pin-dismiss',
+      type: 'button',
+      className: 'ocs-btn ocs-btn-ghost',
+      'aria-label': 'Dismiss Active Geodetic Pin Target', // i18n-ignore: O.L.I.V. Chronos pin target
+      textContent: 'Dismiss', // i18n-ignore: O.L.I.V. Chronos pin target
+    });
+    const pinTargetCard = el(
+      doc,
+      'div',
+      {
+        id: 'oliv-chronos-geodetic-pin-card',
+        className: 'ocs-card ocs-pin-target-card',
+        hidden: true,
+      },
+      [
+        el(doc, 'div', { className: 'ocs-pin-target-head' }, [
+          el(doc, 'div', { className: 'ocs-row' }, [
+            el(doc, 'span', {
+              className: 'ocs-badge ocs-badge-exp',
+              textContent: 'ACTIVE GEODETIC PIN TARGET', // i18n-ignore: O.L.I.V. Chronos pin target
+            }),
+            pinTargetTitle,
+          ]),
+          pinDismissBtn,
+        ]),
+        el(doc, 'div', { className: 'ocs-pin-grid' }, [
+          el(doc, 'div', { className: 'ocs-pin-kv' }, [
+            el(doc, 'span', {
+              className: 'ocs-pin-kv-label',
+              textContent: 'COORDINATES & H3 EQUAL-AREA CELLS', // i18n-ignore: O.L.I.V. Chronos pin target
+            }),
+            pinCoordsVal,
+            pinH3Val,
+          ]),
+          el(doc, 'div', { className: 'ocs-pin-kv' }, [
+            el(doc, 'span', {
+              className: 'ocs-pin-kv-label',
+              textContent: 'LOCAL SOLAR MERIDIAN OFFSET', // i18n-ignore: O.L.I.V. Chronos pin target
+            }),
+            pinSolarVal,
+          ]),
+          el(doc, 'div', { className: 'ocs-pin-kv' }, [
+            el(doc, 'span', {
+              className: 'ocs-pin-kv-label',
+              textContent: 'GREAT PYRAMID GEODESY (29.9792°N, 31.1342°E)', // i18n-ignore: O.L.I.V. Chronos pin target
+            }),
+            pinPyramidVal,
+          ]),
+          el(doc, 'div', { className: 'ocs-pin-kv' }, [
+            el(doc, 'span', {
+              className: 'ocs-pin-kv-label',
+              textContent: 'NEAREST H3 ARCHIVE & INFRASTRUCTURE', // i18n-ignore: O.L.I.V. Chronos pin target
+            }),
+            pinArchiveVal,
+            pinInfraVal,
+          ]),
+          el(doc, 'div', { className: 'ocs-pin-kv' }, [
+            el(doc, 'span', {
+              className: 'ocs-pin-kv-label',
+              textContent: 'NEAREST ENG_07 CSEP-532 TECTONIC CELL', // i18n-ignore: O.L.I.V. Chronos pin target
+            }),
+            pinCsepVal,
+          ]),
+        ]),
+        el(doc, 'div', { className: 'ocs-row' }, [
+          pinAppendDateBtn,
+          pinViewCsepBtn,
+        ]),
+      ],
+    );
+
+    pinDismissBtn.addEventListener('click', () => {
+      pinTargetCard.hidden = true;
+    });
+    pinAppendDateBtn.addEventListener('click', () => {
+      const candidate =
+        activeGeodeticMeta?.eventDate || new Date().toISOString().slice(0, 10);
+      const currentLines = datesArea.value
+        .split(/[\n,;]+/)
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (!currentLines.includes(candidate)) {
+        currentLines.push(candidate);
+        datesArea.value = currentLines.join('\n');
+        showOlivHudToast(doc, `APPENDED X-DATE: ${candidate}`, {
+          durationMs: 2200,
+          tone: 'cyan',
+        });
+      } else {
+        showOlivHudToast(doc, `X-DATE ALREADY PRESENT: ${candidate}`, {
+          durationMs: 2000,
+          tone: 'gold',
+        });
+      }
+    });
+    pinViewCsepBtn.addEventListener('click', () => {
+      switchTab('radar');
+      const cell = activeGeodeticMeta?.nearestCsepCell;
+      if (cell && Number.isFinite(cell.lat) && Number.isFinite(cell.lon)) {
+        flyToStressCell(cell);
+      }
+    });
+
+    const renderGeodeticPinTarget = (target) => {
+      if (
+        !target ||
+        !Number.isFinite(target.lat) ||
+        !Number.isFinite(target.lon)
+      ) {
+        pinTargetCard.hidden = true;
+        return;
+      }
+      activeGeodeticMeta = { ...target };
+      const label =
+        target.label || `${target.lat.toFixed(4)}, ${target.lon.toFixed(4)}`;
+      pinTargetTitle.textContent = label;
+      // i18n-ignore: O.L.I.V. geodetic coordinates readout
+      pinCoordsVal.textContent = `Lat ${target.lat.toFixed(5)}, Lon ${target.lon.toFixed(5)}`;
+      pinH3Val.textContent = `H3 R4 ${target.h3Res4} · R7 ${target.h3Res7}`;
+      const solar = computeSolarMeridianOffset(target.lon);
+      pinSolarVal.textContent = `${solar.label} (${solar.offsetHours >= 0 ? '+' : ''}${solar.offsetHours}h) · ${solar.diurnalNote}`;
+      const gp = computeGreatPyramidGeodesy(target.lat, target.lon);
+      // i18n-ignore: O.L.I.V. Great Pyramid geodesy readout
+      pinPyramidVal.textContent = `${gp.distanceKm.toLocaleString()} km (${gp.arcDegrees}° arc) · AZ ${gp.azimuthDeg}° ${gp.cardinal}`;
+
+      if (target.nearestArchiveNode) {
+        const an = target.nearestArchiveNode;
+        // i18n-ignore: O.L.I.V. nearest H3 archive readout
+        pinArchiveVal.textContent = `Archive: ${an.title} (${an.displayDate || an.year || ''}) · ${an.distanceKm ?? 0} km [${an.epistemicBadge || 'ARCHIVE'}]`;
+      } else {
+        pinArchiveVal.textContent =
+          'Archive: Querying H3 Multi-Millennial & Antiquarian catalogs...'; // i18n-ignore: O.L.I.V. Chronos pin target
+      }
+
+      if (target.nearestInfraAsset) {
+        const ia = target.nearestInfraAsset;
+        // i18n-ignore: O.L.I.V. nearest infrastructure readout
+        pinInfraVal.textContent = `Infra: ${ia.name} (${ia.kind}) · ${ia.distanceKm} km ${ia.cardinal || ''}`;
+      } else {
+        pinInfraVal.textContent =
+          'Infra: Querying regional & intraplate critical infrastructure...'; // i18n-ignore: O.L.I.V. Chronos pin target
+      }
+
+      if (target.nearestCsepCell) {
+        const cs = target.nearestCsepCell;
+        // i18n-ignore: O.L.I.V. nearest ENG_07 CSEP cell readout
+        pinCsepVal.textContent = `${cs.regionName || `Cell #${cs.cellKey}`} (#${cs.cellKey}, ${cs.tier || 'NOMINAL'}) · RI ${cs.riMultiplier ?? 1}x · ${cs.distanceKm ?? '--'} km`;
+      } else {
+        pinCsepVal.textContent =
+          'Tectonic: Querying ENG_07 CSEP-532 active cell grid...'; // i18n-ignore: O.L.I.V. Chronos pin target
+      }
+
+      if (target.populateContainerName !== false) {
+        nameInput.value = `${label} (${target.lat.toFixed(4)}, ${target.lon.toFixed(4)})`;
+      }
+      pinTargetCard.hidden = false;
+    };
+
     runForwardBtn.addEventListener('click', () => void executeForward());
     runZInvBtn.addEventListener('click', () => void executeZInversion());
     zTargetInput.addEventListener('keydown', (ev) => {
@@ -1717,11 +1988,23 @@ export function installChronosStudio(
         .split(/[\n,;]+/)
         .map((s) => s.trim())
         .filter(Boolean);
+      const geodetic =
+        activeGeodeticMeta &&
+        Number.isFinite(activeGeodeticMeta.lat) &&
+        Number.isFinite(activeGeodeticMeta.lon)
+          ? {
+              lat: activeGeodeticMeta.lat,
+              lon: activeGeodeticMeta.lon,
+              h3Res4: activeGeodeticMeta.h3Res4,
+              h3Res7: activeGeodeticMeta.h3Res7,
+            }
+          : null;
       ophContainers.unshift({
         id: `oph-${Date.now()}`,
         name: nameInput.value.trim() || 'Untitled .oph',
         layer: layerSelect.value,
         dates,
+        ...(geodetic ? { geodetic } : {}),
         savedAt: new Date().toISOString().slice(0, 19),
       });
       ophContainers = ophContainers.slice(0, 50);
@@ -1733,6 +2016,16 @@ export function installChronosStudio(
         {
           schema: 'oliv.oph.vault.v1',
           exportedAt: new Date().toISOString(),
+          ...(activeGeodeticMeta && Number.isFinite(activeGeodeticMeta.lat)
+            ? {
+                activeGeodeticTarget: {
+                  lat: activeGeodeticMeta.lat,
+                  lon: activeGeodeticMeta.lon,
+                  h3Res4: activeGeodeticMeta.h3Res4,
+                  h3Res7: activeGeodeticMeta.h3Res7,
+                },
+              }
+            : {}),
           containers: ophContainers,
         },
         null,
@@ -1748,6 +2041,197 @@ export function installChronosStudio(
       }
     });
 
+    // Dual-Epoch Arithmetic Midpoint & 3024 / 20736 / 22680 Macro-Anchor Verifier
+    let activeEpochConv = 'ASTRONOMICAL_YEAR_ZERO';
+    const mpStartInput = el(doc, 'input', {
+      id: 'oliv-mp-start',
+      type: 'text',
+      value: '566 CE',
+      enterkeyhint: 'go',
+    });
+    const mpMidInput = el(doc, 'input', {
+      id: 'oliv-mp-mid',
+      type: 'text',
+      value: '1306 CE',
+      enterkeyhint: 'go',
+    });
+    const mpEndInput = el(doc, 'input', {
+      id: 'oliv-mp-end',
+      type: 'text',
+      value: '2046 CE',
+      enterkeyhint: 'go',
+    });
+    const mpConvAstroBtn = el(doc, 'button', {
+      id: 'oliv-mp-conv-astro',
+      type: 'button',
+      className: 'ocs-mp-chip',
+      'aria-pressed': 'true',
+      textContent: 'ASTRONOMICAL_YEAR_ZERO (1 BCE = 0)', // i18n-ignore: O.L.I.V. epoch convention
+    });
+    const mpConvHistBtn = el(doc, 'button', {
+      id: 'oliv-mp-conv-hist',
+      type: 'button',
+      className: 'ocs-mp-chip',
+      'aria-pressed': 'false',
+      textContent: 'SIGNED_HISTORICAL_NO_YEAR_ZERO (1 BCE = -1)', // i18n-ignore: O.L.I.V. epoch convention
+    });
+    const setEpochConv = (conv) => {
+      activeEpochConv = conv;
+      mpConvAstroBtn.setAttribute(
+        'aria-pressed',
+        String(conv === 'ASTRONOMICAL_YEAR_ZERO'),
+      );
+      mpConvHistBtn.setAttribute(
+        'aria-pressed',
+        String(conv === 'SIGNED_HISTORICAL_NO_YEAR_ZERO'),
+      );
+    };
+    mpConvAstroBtn.addEventListener('click', () =>
+      setEpochConv('ASTRONOMICAL_YEAR_ZERO'),
+    );
+    mpConvHistBtn.addEventListener('click', () =>
+      setEpochConv('SIGNED_HISTORICAL_NO_YEAR_ZERO'),
+    );
+    const mpVerifyBtn = el(doc, 'button', {
+      id: 'oliv-mp-verify-btn',
+      type: 'button',
+      className: 'ocs-btn ocs-btn-gold',
+      textContent: 'Verify Midpoint & Macro Anchors', // i18n-ignore: O.L.I.V. midpoint verifier
+    });
+    const mpOutput = el(doc, 'div', {
+      id: 'oliv-mp-output',
+      className: 'ocs-list',
+    });
+
+    const renderMidpointResult = (res) => {
+      mpOutput.replaceChildren();
+      if (!res?.ok) {
+        mpOutput.appendChild(
+          el(doc, 'div', {
+            className: 'ocs-item ocs-mono',
+            textContent: `Error: ${res?.error || 'Midpoint verification failed'}`,
+          }),
+        );
+        return;
+      }
+      if (res.customTriple && res.customTriple.ok) {
+        const ct = res.customTriple;
+        mpOutput.appendChild(
+          el(doc, 'div', { className: 'ocs-item' }, [
+            el(doc, 'div', { className: 'ocs-row' }, [
+              el(doc, 'span', {
+                className: ct.slipDetected
+                  ? 'ocs-badge ocs-badge-warn'
+                  : 'ocs-badge ocs-badge-core',
+                textContent: ct.slipDetected
+                  ? `SLIP FLAGGED (${ct.slipYears} yr)`
+                  : 'EXACT MIDPOINT VERIFIED',
+              }),
+              el(doc, 'span', {
+                className: 'ocs-badge ocs-badge-cyan',
+                textContent: ct.convention,
+              }),
+            ]),
+            el(doc, 'div', {
+              className: 'ocs-mono',
+              textContent: `Exact Midpoint: ${ct.exactMidpointYear} (${ct.exactMidpointDisplay}) · Half-Span ±${ct.halfSpanYears} yr · JDN ${ct.exactMidpointJdn} (${ct.exactMidpointIso})`,
+            }),
+            el(doc, 'div', {
+              className: 'ocs-mono',
+              textContent: ct.slipNote,
+            }),
+            ct.yearZeroWarning
+              ? el(doc, 'div', {
+                  className: 'ocs-mono',
+                  textContent: ct.yearZeroWarning,
+                })
+              : null,
+          ]),
+        );
+      }
+      const progLine = (res.canonicalProgressions || [])
+        .map((p) => `${p.convention}: ${p.equation}`)
+        .join(' | ');
+      if (progLine) {
+        mpOutput.appendChild(
+          el(doc, 'div', {
+            className: 'ocs-item ocs-mono',
+            textContent: `Dual-Epoch Locks: ${progLine}`,
+          }),
+        );
+      }
+    };
+
+    const executeMidpointVerify = async () => {
+      try {
+        const res = await fetchChronosJson(
+          targetWindow,
+          '/api/oliv/chronos/verify-midpoints',
+          {
+            method: 'POST',
+            body: JSON.stringify({
+              start: mpStartInput.value.trim(),
+              claimedMidpoint: mpMidInput.value.trim(),
+              end: mpEndInput.value.trim(),
+              convention: activeEpochConv,
+            }),
+          },
+        );
+        renderMidpointResult(res);
+      } catch (err) {
+        renderMidpointResult({ ok: false, error: err.message });
+      }
+    };
+    mpVerifyBtn.addEventListener('click', () => void executeMidpointVerify());
+
+    const mpPresetDefs = [
+      {
+        label: '566 -> 1306 -> 2046',
+        s: '566 CE',
+        m: '1306 CE',
+        e: '2046 CE',
+        c: 'ASTRONOMICAL_YEAR_ZERO',
+      },
+      {
+        label: '1783 -> 1914.5 -> 2046',
+        s: '1783 CE',
+        m: '1914.5 CE',
+        e: '2046 CE',
+        c: 'ASTRONOMICAL_YEAR_ZERO',
+      },
+      {
+        label: 'May 1919 -> late 1979 -> May 2040', // i18n-ignore: O.L.I.V. canonical midpoint triple
+        s: 'May 1919 CE',
+        m: 'late 1979 CE',
+        e: 'May 2040 CE',
+        c: 'ASTRONOMICAL_YEAR_ZERO',
+      },
+      {
+        label: '5239 BCE (-5238) -> 2106', // i18n-ignore: O.L.I.V. dual-epoch identity preset
+        s: '5239 BCE',
+        m: '-1566',
+        e: '2106 CE',
+        c: 'ASTRONOMICAL_YEAR_ZERO',
+      },
+    ];
+    const mpPresetsRow = el(doc, 'div', { className: 'ocs-row' });
+    for (const pr of mpPresetDefs) {
+      const pBtn = el(doc, 'button', {
+        type: 'button',
+        className: 'ocs-btn ocs-btn-ghost',
+        textContent: pr.label, // i18n-ignore: O.L.I.V. canonical triple preset
+      });
+      pBtn.addEventListener('click', () => {
+        mpStartInput.value = pr.s;
+        mpMidInput.value = pr.m;
+        mpEndInput.value = pr.e;
+        setEpochConv(pr.c);
+        void executeMidpointVerify();
+      });
+      mpPresetsRow.appendChild(pBtn);
+    }
+
+    panel.appendChild(pinTargetCard);
     panel.appendChild(
       el(doc, 'div', { className: 'ocs-grid' }, [
         el(doc, 'div', { className: 'ocs-card' }, [
@@ -1853,12 +2337,67 @@ export function installChronosStudio(
       ]),
     );
     panel.appendChild(
+      el(
+        doc,
+        'div',
+        {
+          id: 'oliv-midpoint-verifier-card',
+          className: 'ocs-card',
+          style: 'margin-top:12px;',
+        },
+        [
+          el(doc, 'h3', {
+            textContent:
+              'Midpoint & Macro-Anchor Verifier (Dual-Epoch · 3024 / 20736 / 22680)', // i18n-ignore: O.L.I.V. midpoint verifier
+          }),
+          el(doc, 'p', {
+            className: 'ocs-helper',
+            textContent:
+              'Deterministic JDN & decimal-year arithmetic midpoint checker with explicit Year-Zero BCE->CE slip protection. 6-of-6 MSRF Macro Anchors: 3024 (27×112), 20736 (144² = 12⁴), 22680 (27×840) · 7-Octave 3·6·9 Spine: 27 -> 54 -> 108 -> 216 -> 432 -> 864 -> 1728.', // i18n-ignore: O.L.I.V. midpoint verifier
+          }),
+          el(doc, 'div', { className: 'ocs-row' }, [
+            mpConvAstroBtn,
+            mpConvHistBtn,
+          ]),
+          el(doc, 'div', { className: 'ocs-row' }, [
+            el(doc, 'div', { className: 'ocs-field' }, [
+              el(doc, 'label', {
+                htmlFor: 'oliv-mp-start',
+                textContent: 'Start Epoch', // i18n-ignore: O.L.I.V. midpoint verifier
+              }),
+              mpStartInput,
+            ]),
+            el(doc, 'div', { className: 'ocs-field' }, [
+              el(doc, 'label', {
+                htmlFor: 'oliv-mp-mid',
+                textContent: 'Claimed Midpoint', // i18n-ignore: O.L.I.V. midpoint verifier
+              }),
+              mpMidInput,
+            ]),
+            el(doc, 'div', { className: 'ocs-field' }, [
+              el(doc, 'label', {
+                htmlFor: 'oliv-mp-end',
+                textContent: 'End Epoch', // i18n-ignore: O.L.I.V. midpoint verifier
+              }),
+              mpEndInput,
+            ]),
+          ]),
+          mpPresetsRow,
+          el(doc, 'div', { className: 'ocs-row' }, [mpVerifyBtn]),
+          mpOutput,
+        ],
+      ),
+    );
+    panel.appendChild(
       el(doc, 'div', { className: 'ocs-card', style: 'margin-top:12px;' }, [
         el(doc, 'h3', { textContent: 'Ophis v12 & Z-Inversion Output' }),
         outputBox,
       ]),
     );
     refs.renderSavedOph = renderSavedOph;
+    refs.renderGeodeticPinTarget = renderGeodeticPinTarget;
+    refs.getActiveGeodeticMeta = () =>
+      activeGeodeticMeta ? { ...activeGeodeticMeta } : null;
   };
 
   /* ── TAB 2: PRE-HYDRATED 181-CLUB ENG_01..ENG_06 SPORTS & 4-WAY CLV DESK ── */
@@ -3784,36 +4323,226 @@ export function installChronosStudio(
   };
   targetWindow.addEventListener?.('keydown', onKeyDown);
 
+  const closeAllCompetingModals = () => {
+    try {
+      closeStressDossier();
+    } catch {
+      /* non-fatal */
+    }
+    try {
+      targetWindow.olivPinsManager?.close?.();
+      targetWindow.olivPinsManager?.closePopover?.();
+    } catch {
+      /* non-fatal */
+    }
+    try {
+      targetWindow.olivOmniProbe?.close?.();
+    } catch {
+      /* non-fatal */
+    }
+    try {
+      targetWindow.olivPlacePin?.closeCoordModal?.();
+      targetWindow.olivPlacePin?.hideLongPressPill?.();
+      targetWindow.olivPlacePin?.exitReticleMode?.();
+    } catch {
+      /* non-fatal */
+    }
+    try {
+      targetWindow.olivMultiHit?.closePopover?.();
+    } catch {
+      /* non-fatal */
+    }
+    try {
+      targetWindow.olivH3Vault?.closeDossier?.();
+      targetWindow.olivH3Vault?.closeDrawer?.();
+    } catch {
+      /* non-fatal */
+    }
+    const modalIdsToHide = [
+      'oliv-pins-manager-drawer',
+      'oliv-waypoint-popover',
+      'oliv-omni-probe-drawer',
+      'oliv-pin-coord-modal',
+      'oliv-pin-longpress-pill',
+      'oliv-pin-longpress-target',
+      'oliv-multihit-popover',
+      'oliv-h3-dossier-card',
+      'oliv-h3-vault-drawer',
+      'oliv-crest-menu',
+    ];
+    for (const mid of modalIdsToHide) {
+      const node = doc.getElementById(mid);
+      if (node) node.hidden = true;
+    }
+  };
+
   let lastPinnedCoordinates = null;
-  const openWithCoordinates = async ({ lat, lon, label = '' } = {}) => {
-    if (Number.isFinite(lat) && Number.isFinite(lon)) {
-      lastPinnedCoordinates = {
-        lat: Math.round(lat * 1e6) / 1e6,
-        lon: Math.round(lon * 1e6) / 1e6,
-        label: String(label || '').trim(),
+  let pinLoadSeq = 0;
+
+  const openWithCoordinates = async (payload = {}) => {
+    const seq = ++pinLoadSeq;
+    const rawLat = Number(payload?.lat ?? payload?.latitude);
+    const rawLon = Number(payload?.lon ?? payload?.longitude);
+    const hasCoords = Number.isFinite(rawLat) && Number.isFinite(rawLon);
+
+    // 1. Deterministically dismiss every competing modal / popover / drawer FIRST
+    closeAllCompetingModals();
+
+    let target = null;
+    if (hasCoords) {
+      const cleanLat = Math.round(rawLat * 1e6) / 1e6;
+      const cleanLon = Math.round(rawLon * 1e6) / 1e6;
+      const h3Pair = resolveH3Pair(cleanLat, cleanLon);
+      const cleanLabel =
+        String(
+          payload?.label || payload?.name || payload?.title || '',
+        ).trim() || `Pin ${cleanLat.toFixed(4)}, ${cleanLon.toFixed(4)}`;
+      const probe =
+        payload?.probePayload && typeof payload.probePayload === 'object'
+          ? payload.probePayload
+          : null;
+      const rawEventDate = String(
+        payload?.eventDate ||
+          payload?.eventDateIso ||
+          payload?.displayDate ||
+          (typeof payload?.createdAt === 'string'
+            ? payload.createdAt.slice(0, 10)
+            : ''),
+      ).trim();
+
+      target = {
+        lat: cleanLat,
+        lon: cleanLon,
+        label: cleanLabel,
+        h3Res4: h3Pair.res4,
+        h3Res7: h3Pair.res7,
+        eventDate: /^\d{4}-\d{2}-\d{2}$/.test(rawEventDate)
+          ? rawEventDate
+          : new Date().toISOString().slice(0, 10),
+        source: String(payload?.source || 'geodetic_pin'),
+        nearestArchiveNode:
+          payload?.archiveNode || payload?.nearestArchiveNode || null,
+        nearestInfraAsset:
+          payload?.nearestInfraAsset ||
+          probe?.infrastructure?.nearestAsset ||
+          null,
+        nearestCsepCell:
+          payload?.nearestCsepCell || probe?.tectonic?.nearestCell || null,
         receivedAt: new Date().toISOString(),
       };
+      lastPinnedCoordinates = target;
     }
-    await open('radar');
-    if (lastPinnedCoordinates) {
+
+    // 2. Ensure DOM & render ACTIVE GEODETIC PIN TARGET synchronously BEFORE
+    //    any async manifest/vault hydration so cold-open clicks show it at 0 ms.
+    const root = ensureRootDom();
+    isOpen = true;
+    root.hidden = false;
+    doc.body?.classList?.add('oliv-mobile-chronos-open');
+    switchTab('ophis');
+    if (target) {
+      refs.renderGeodeticPinTarget?.(target);
+    }
+    if (refs.body) refs.body.scrollTop = 0;
+    if (refs.root) refs.root.scrollTop = 0;
+
+    // 3. Hydrate persisted vault & manifest asynchronously, re-asserting Tab 1 + top scroll
+    await open('ophis');
+    switchTab('ophis');
+    if (target) {
+      refs.renderGeodeticPinTarget?.({
+        ...target,
+        populateContainerName: false,
+      });
+    }
+    if (refs.body) refs.body.scrollTop = 0;
+    if (refs.root) refs.root.scrollTop = 0;
+
+    if (target) {
       showOlivHudToast(
         doc,
-        `CHRONOS TARGET: ${lastPinnedCoordinates.label || `${lastPinnedCoordinates.lat.toFixed(4)}, ${lastPinnedCoordinates.lon.toFixed(4)}`}`,
+        `CHRONOS TARGET: ${target.label} (${target.lat.toFixed(4)}, ${target.lon.toFixed(4)})`,
         { durationMs: 2600, tone: 'gold' },
       );
+
+      // 3. Hydrate nearest H3 Archive catalog node + Omni-Probe infra/CSEP asynchronously
+      const hydrateTasks = [];
+      if (!target.nearestArchiveNode) {
+        hydrateTasks.push(
+          fetchChronosJson(
+            targetWindow,
+            `/api/oliv/archives/nearest?lat=${encodeURIComponent(String(target.lat))}&lon=${encodeURIComponent(String(target.lon))}`,
+          )
+            .then((res) => {
+              if (seq !== pinLoadSeq || !res?.ok) return;
+              if (res.nearestArchiveNode) {
+                target = {
+                  ...target,
+                  nearestArchiveNode: res.nearestArchiveNode,
+                  populateContainerName: false,
+                };
+                lastPinnedCoordinates = target;
+                refs.renderGeodeticPinTarget?.(target);
+              }
+            })
+            .catch(() => {
+              /* offline graceful fallback */
+            }),
+        );
+      }
+      if (!target.nearestInfraAsset || !target.nearestCsepCell) {
+        hydrateTasks.push(
+          fetchChronosJson(
+            targetWindow,
+            `/api/oliv/omni-probe?lat=${encodeURIComponent(String(target.lat))}&lon=${encodeURIComponent(String(target.lon))}`,
+          )
+            .then((res) => {
+              if (seq !== pinLoadSeq || !res) return;
+              target = {
+                ...target,
+                nearestInfraAsset:
+                  target.nearestInfraAsset ||
+                  res.infrastructure?.nearestAsset ||
+                  null,
+                nearestCsepCell:
+                  target.nearestCsepCell || res.tectonic?.nearestCell || null,
+                populateContainerName: false,
+              };
+              lastPinnedCoordinates = target;
+              refs.renderGeodeticPinTarget?.(target);
+            })
+            .catch(() => {
+              /* offline graceful fallback */
+            }),
+        );
+      }
+      if (hydrateTasks.length > 0) {
+        await Promise.allSettled(hydrateTasks);
+      }
     }
     return lastPinnedCoordinates;
   };
 
+  const onChronosLoadPin = (ev) => {
+    const detail = ev?.detail;
+    if (detail && typeof detail === 'object') {
+      void openWithCoordinates(detail);
+    }
+  };
+  targetWindow.addEventListener?.('oliv:chronos-load-pin', onChronosLoadPin);
+
   const controller = {
     open,
     openWithCoordinates,
+    openChronosWithPin: openWithCoordinates,
     getLastPinnedCoordinates: () =>
       lastPinnedCoordinates ? { ...lastPinnedCoordinates } : null,
+    getActiveGeodeticMeta: () => refs.getActiveGeodeticMeta?.() || null,
     close,
     toggle,
     switchTab,
     isOpen: () => isOpen,
+    getActiveTab: () => activeTab,
     refreshManifest,
     flyToStressCell,
     openStressDossier,
@@ -3838,6 +4567,10 @@ export function installChronosStudio(
         'oliv:chronos-cell-picked',
         onChronosCellPicked,
       );
+      targetWindow.removeEventListener?.(
+        'oliv:chronos-load-pin',
+        onChronosLoadPin,
+      );
       doc.getElementById(DOSSIER_ID)?.remove?.();
       doc.getElementById(ROOT_ID)?.remove?.();
       doc.getElementById(STYLE_ID)?.remove?.();
@@ -3845,10 +4578,14 @@ export function installChronosStudio(
       if (targetWindow.olivChronosStudio === controller) {
         delete targetWindow.olivChronosStudio;
       }
+      if (targetWindow.__olivOpenChronosWithPin === openWithCoordinates) {
+        delete targetWindow.__olivOpenChronosWithPin;
+      }
     },
   };
 
   targetWindow[STUDIO_SYMBOL] = controller;
   targetWindow.olivChronosStudio = controller;
+  targetWindow.__olivOpenChronosWithPin = openWithCoordinates;
   return controller;
 }

@@ -1411,7 +1411,7 @@ test('Stage 3.0.8 Gate 6: Unified OpenSky OAuth2 (trim + 502 retry + 404 empty +
   });
 
   assert.equal(mobileAudit.studioClosedOnBoot, true);
-  assert.match(mobileAudit.studioBadgeText, /^STAGE 3\.(?:0\.(?:[89]|\d{2,})|[1-9]\d*(?:\.\d+)?) · 8 ENGINES$/);
+  assert.match(mobileAudit.studioBadgeText, /^(?:STAGE 3\.(?:0\.(?:[89]|\d{2,})|[1-9]\d*(?:\.\d+)?)|PHASE 3B\.\d+(?:\.\d+)?) · 8 ENGINES$/);
   assert.equal(mobileAudit.overflowX, false);
 
   if (mobileAudit.bridgeAudit) {
@@ -1455,6 +1455,6 @@ test('Stage 3.0.8 Gate 6: Unified OpenSky OAuth2 (trim + 502 retry + 404 empty +
       overflowX: document.documentElement.scrollWidth > window.innerWidth,
     };
   });
-  assert.match(desktopAudit.badge, /^STAGE 3\.(?:0\.(?:[89]|\d{2,})|[1-9]\d*(?:\.\d+)?) · 8 ENGINES$/);
+  assert.match(desktopAudit.badge, /^(?:STAGE 3\.(?:0\.(?:[89]|\d{2,})|[1-9]\d*(?:\.\d+)?)|PHASE 3B\.\d+(?:\.\d+)?) · 8 ENGINES$/);
   assert.equal(desktopAudit.overflowX, false);
 });

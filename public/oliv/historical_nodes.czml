@@ -1,0 +1,2108 @@
+[
+  {
+    "id": "document",
+    "name": "O.L.I.V. Phase 3B.1 H3 Historical & Geophysical Reference Vault",
+    "version": "1.0",
+    "description": "Primary Antiquarian & 6 Multi-Millennial H3-Indexed Reference Catalogs with strict epistemic tagging."
+  },
+  {
+    "id": "ant-whiston-1696",
+    "name": "William Whiston (1696) — A New Theory of the Earth",
+    "description": "[COMPETING_HYPOTHESIS] 1696 CE · H3 R4 841efffc900073f · Early Royal Society mathematical treatise linking ancient 360-day calendar records to close cometary orbital perturbations. (Whiston, W. (1696), London — Cometary Flood & 360-Day Orbital Shift Hypothesis)",
+    "position": {
+      "cartographicDegrees": [
+        -0.1278,
+        51.5074,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          212,
+          175,
+          55,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "antiquarian_sidereal",
+      "year": 1696,
+      "displayDate": "1696 CE",
+      "eventDateIso": "1696-06-01",
+      "h3Res4": "841efffc900073f",
+      "h3Res7": "871effbe100851f",
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "Whiston, W. (1696), London — Cometary Flood & 360-Day Orbital Shift Hypothesis"
+    }
+  },
+  {
+    "id": "ant-newton-1728",
+    "name": "Isaac Newton (1728) — Chronology of Ancient Kingdoms Amended",
+    "description": "[VERIFIED_ARITHMETIC_IDENTITY] 1728 CE · H3 R4 841efffc90006ff · Posthumous astronomical chronology anchoring ancient Mediterranean dynasties via Hipparchus and Eudoxus equinoctial precession. (Newton, I. (1728), London — Precessional Equinoctial Colure Chronology)",
+    "position": {
+      "cartographicDegrees": [
+        0.1218,
+        52.2053,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          212,
+          175,
+          55,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "antiquarian_sidereal",
+      "year": 1728,
+      "displayDate": "1728 CE",
+      "eventDateIso": "1728-01-01",
+      "h3Res4": "841efffc90006ff",
+      "h3Res7": "871effbfb007fdf",
+      "epistemicBadge": "VERIFIED_ARITHMETIC_IDENTITY",
+      "primarySource": "Newton, I. (1728), London — Precessional Equinoctial Colure Chronology"
+    }
+  },
+  {
+    "id": "ant-jackson-1752",
+    "name": "John Jackson (1752) — Chronological Antiquities",
+    "description": "[COMPETING_HYPOTHESIS] 1752 CE · H3 R4 841efffcf0006df · Three-volume antiquarian collation comparing Egyptian Sothic, Chaldean, and Septuagint historical epoch lengths. (Jackson, J. (1752), London — Synchronized Chaldean, Egyptian & Phoenician Annals)",
+    "position": {
+      "cartographicDegrees": [
+        -1.1398,
+        52.6369,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          212,
+          175,
+          55,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "antiquarian_sidereal",
+      "year": 1752,
+      "displayDate": "1752 CE",
+      "eventDateIso": "1752-09-14",
+      "h3Res4": "841efffcf0006df",
+      "h3Res7": "871effc67007c9f",
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "Jackson, J. (1752), London — Synchronized Chaldean, Egyptian & Phoenician Annals"
+    }
+  },
+  {
+    "id": "ant-greswell-1852",
+    "name": "Edward Greswell (1852) — Fasti Temporis Catholici",
+    "description": "[VERIFIED_ARITHMETIC_IDENTITY] 1852 CE · H3 R4 841efffcd00073f · Exhaustive Oxford calendrical tables tracing primitive 360-day and 365-day luni-solar intercalation cycles across antiquity. (Greswell, E. (1852), Oxford University Press — Origines Kalendariae)",
+    "position": {
+      "cartographicDegrees": [
+        -1.2577,
+        51.752,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          212,
+          175,
+          55,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "antiquarian_sidereal",
+      "year": 1852,
+      "displayDate": "1852 CE",
+      "eventDateIso": "1852-03-21",
+      "h3Res4": "841efffcd00073f",
+      "h3Res7": "871effc3b00833f",
+      "epistemicBadge": "VERIFIED_ARITHMETIC_IDENTITY",
+      "primarySource": "Greswell, E. (1852), Oxford University Press — Origines Kalendariae"
+    }
+  },
+  {
+    "id": "ant-proctor-1883",
+    "name": "Richard A. Proctor — 360-Day Year & Catastrophic Geology Archives",
+    "description": "[COMPETING_HYPOTHESIS] 1870–1888 CE · H3 R4 841efffc900073f · Victorian astronomical and geodetic archive examining 360-day civil year traditions, Great Pyramid meridian alignment, and catastrophic geology. (Proctor, R. A. (1870–1888), London — The Great Pyramid & Ancient Calendars)",
+    "position": {
+      "cartographicDegrees": [
+        -0.1419,
+        51.5155,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          212,
+          175,
+          55,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "antiquarian_sidereal",
+      "year": 1883,
+      "displayDate": "1870–1888 CE",
+      "eventDateIso": "1883-01-01",
+      "h3Res4": "841efffc900073f",
+      "h3Res7": "871effbe30084ff",
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "Proctor, R. A. (1870–1888), London — The Great Pyramid & Ancient Calendars"
+    }
+  },
+  {
+    "id": "ant-miller-1933",
+    "name": "Dayton C. Miller (1925/1933) — Mount Wilson Sidereal Apex (~208 km/s)",
+    "description": "[COMPETING_HYPOTHESIS] 1925 / 1933 CE · H3 R4 84210004f00003f · 200,000+ interferometer readings at Mount Wilson reporting ~208 km/s cosmic drift toward Dorado/Mensa apex RA 4h 54m, Dec -70° 33′ (thermally debated vs modern CMB dipole). (Miller, D. C. (1933), Rev. Mod. Phys. 5(3), 203–242 — Mount Wilson Interferometer)",
+    "position": {
+      "cartographicDegrees": [
+        -118.0572,
+        34.2258,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          212,
+          175,
+          55,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "antiquarian_sidereal",
+      "year": 1933,
+      "displayDate": "1925 / 1933 CE",
+      "eventDateIso": "1933-07-01",
+      "h3Res4": "84210004f00003f",
+      "h3Res7": "8721005af00013f",
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "Miller, D. C. (1933), Rev. Mod. Phys. 5(3), 203–242 — Mount Wilson Interferometer"
+    }
+  },
+  {
+    "id": "ant-aharonov-bohm-1959",
+    "name": "Aharonov–Bohm (1959) — Electromagnetic Potential Phase Action",
+    "description": "[VERIFIED_TELEMETRY] 1959 CE · H3 R4 841efffd100073f · Experimentally verified quantum phase shift produced by electromagnetic vector/scalar potentials A and phi in regions of zero E and B field. (Aharonov, Y. & Bohm, D. (1959), Phys. Rev. 115, 485 — University of Bristol)",
+    "position": {
+      "cartographicDegrees": [
+        -2.5879,
+        51.4545,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          212,
+          175,
+          55,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "antiquarian_sidereal",
+      "year": 1959,
+      "displayDate": "1959 CE",
+      "eventDateIso": "1959-08-01",
+      "h3Res4": "841efffd100073f",
+      "h3Res7": "871effc8300853f",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Aharonov, Y. & Bohm, D. (1959), Phys. Rev. 115, 485 — University of Bristol"
+    }
+  },
+  {
+    "id": "evolv-1628bce-thera",
+    "name": "eVolv2k Holocene Spike — Late Bronze Age Bipolar Sulfate (~1628 BCE)",
+    "description": "[VERIFIED_TELEMETRY] 1628 BCE · H3 R4 840afff9f00013f · Major second-millennium BCE bipolar stratospheric sulfur loading correlated with Aniakchak II / Thera tephra debates. (Toohey & Sigl (2017), eVolv2k v3 / GISP2 & EDC Bipolar Ice Cores)",
+    "position": {
+      "cartographicDegrees": [
+        25.396,
+        36.404,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          249,
+          115,
+          22,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "evolv2k_sulfate",
+      "year": -1627,
+      "displayDate": "1628 BCE",
+      "eventDateIso": "-1627-06-15",
+      "h3Res4": "840afff9f00013f",
+      "h3Res7": "870aff8f10014bf",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Toohey & Sigl (2017), eVolv2k v3 / GISP2 & EDC Bipolar Ice Cores"
+    }
+  },
+  {
+    "id": "evolv-43bce-okmok",
+    "name": "eVolv2k 43 BCE — Okmok II Caldera Bipolar Dust Veil",
+    "description": "[VERIFIED_TELEMETRY] 43 BCE · H3 R4 840d0005afff9ff · Massive Aleutian caldera eruption causing multi-year Mediterranean cooling and Roman Republic crop failures. (McConnell et al. (2020), PNAS / eVolv2k Bipolar Sulfate Record)",
+    "position": {
+      "cartographicDegrees": [
+        -168.13,
+        53.43,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          249,
+          115,
+          22,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "evolv2k_sulfate",
+      "year": -42,
+      "displayDate": "43 BCE",
+      "eventDateIso": "-0042-02-01",
+      "h3Res4": "840d0005afff9ff",
+      "h3Res7": "870d00676ff8e9f",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "McConnell et al. (2020), PNAS / eVolv2k Bipolar Sulfate Record"
+    }
+  },
+  {
+    "id": "evolv-536-540ce",
+    "name": "eVolv2k 536–540 CE — Late Antique Little Ice Age Double Dust Veil",
+    "description": "[VERIFIED_TELEMETRY] 536–540 CE · H3 R4 841f000210001bf · Twin stratospheric volcanic sulfate injections (536 CE NH + 540 CE tropical bipolar) triggering 18 months of dimmed sunlight across Eurasia. (Sigl et al. (2015), Nature 523 / eVolv2k Bipolar Ice-Core Composite)",
+    "position": {
+      "cartographicDegrees": [
+        -18.23,
+        64.06,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          249,
+          115,
+          22,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "evolv2k_sulfate",
+      "year": 536,
+      "displayDate": "536–540 CE",
+      "eventDateIso": "0536-03-24",
+      "h3Res4": "841f000210001bf",
+      "h3Res7": "871f00251001d7f",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Sigl et al. (2015), Nature 523 / eVolv2k Bipolar Ice-Core Composite"
+    }
+  },
+  {
+    "id": "evolv-1257-samalas",
+    "name": "eVolv2k 1257 CE — Mount Samalas (Rinjani) VEI 7 Bipolar Peak",
+    "description": "[VERIFIED_TELEMETRY] 1257 CE · H3 R4 84050007100047f · Largest volcanic stratospheric sulfur injection of the Common Era (~59 Tg S), marking onset of Little Ice Age cooling. (Lavigne et al. (2013), PNAS / eVolv2k v3 (#1 Common Era Sulfate Spike))",
+    "position": {
+      "cartographicDegrees": [
+        116.46,
+        -8.41,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          249,
+          115,
+          22,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "evolv2k_sulfate",
+      "year": 1257,
+      "displayDate": "1257 CE",
+      "eventDateIso": "1257-09-01",
+      "h3Res4": "84050007100047f",
+      "h3Res7": "87050083100509f",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Lavigne et al. (2013), PNAS / eVolv2k v3 (#1 Common Era Sulfate Spike)"
+    }
+  },
+  {
+    "id": "evolv-1458-kuwae",
+    "name": "eVolv2k 1453/1458 CE — Bipolar Tropical Sulfate Spike (Kuwae Era)",
+    "description": "[VERIFIED_TELEMETRY] 1458 CE · H3 R4 84090006afff93f · Major mid-15th century tropical bipolar sulfate anomaly preserved in both Greenland NEEM and Antarctic WAIS Divide cores. (Toohey & Sigl (2017), eVolv2k v3 — Second Largest Common Era Bipolar Spike)",
+    "position": {
+      "cartographicDegrees": [
+        168.54,
+        -16.83,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          249,
+          115,
+          22,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "evolv2k_sulfate",
+      "year": 1458,
+      "displayDate": "1458 CE",
+      "eventDateIso": "1458-01-01",
+      "h3Res4": "84090006afff93f",
+      "h3Res7": "8709007beff805f",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Toohey & Sigl (2017), eVolv2k v3 — Second Largest Common Era Bipolar Spike"
+    }
+  },
+  {
+    "id": "evolv-1783-laki",
+    "name": "eVolv2k 1783 CE — Laki / Grímsvötn Fissure Dry Fog",
+    "description": "[VERIFIED_TELEMETRY] 1783 CE · H3 R4 841f000210001bf · Eight-month Icelandic flood basalt eruption releasing ~122 Mt SO2 across Europe and anchoring the 1783 -> 1914.5 -> 2046 CE midpoint triple. (eVolv2k v3 / Thordarson & Self (2003), JGR)",
+    "position": {
+      "cartographicDegrees": [
+        -18.226,
+        64.065,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          249,
+          115,
+          22,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "evolv2k_sulfate",
+      "year": 1783,
+      "displayDate": "1783 CE",
+      "eventDateIso": "1783-06-08",
+      "h3Res4": "841f000210001bf",
+      "h3Res7": "871f00251001d7f",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "eVolv2k v3 / Thordarson & Self (2003), JGR"
+    }
+  },
+  {
+    "id": "evolv-1815-tambora",
+    "name": "eVolv2k 1815 CE — Mount Tambora VEI 7 (Year Without a Summer)",
+    "description": "[VERIFIED_TELEMETRY] 1815 CE · H3 R4 84050007b00047f · Cataclysmic Sumbawa caldera collapse injecting ~28 Tg S into the stratosphere and depressing 1816 Northern Hemisphere summer temperatures. (Toohey & Sigl (2017), eVolv2k v3 / Smithsonian GVP)",
+    "position": {
+      "cartographicDegrees": [
+        118,
+        -8.25,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          249,
+          115,
+          22,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "evolv2k_sulfate",
+      "year": 1815,
+      "displayDate": "1815 CE",
+      "eventDateIso": "1815-04-10",
+      "h3Res4": "84050007b00047f",
+      "h3Res7": "8705008d300501f",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Toohey & Sigl (2017), eVolv2k v3 / Smithsonian GVP"
+    }
+  },
+  {
+    "id": "evolv-1883-krakatoa",
+    "name": "eVolv2k 1883 CE — Krakatoa Paroxysmal Eruption & Global Barometric Wave",
+    "description": "[VERIFIED_TELEMETRY] 1883 CE · H3 R4 84050002b0005df · VEI 6 Sunda Strait caldera eruption generating global Lamb acoustic waves recorded 7 times around Earth and multi-year twilight dust veils. (Royal Society Krakatoa Committee (1888) / eVolv2k v3)",
+    "position": {
+      "cartographicDegrees": [
+        105.423,
+        -6.102,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          249,
+          115,
+          22,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "evolv2k_sulfate",
+      "year": 1883,
+      "displayDate": "1883 CE",
+      "eventDateIso": "1883-08-27",
+      "h3Res4": "84050002b0005df",
+      "h3Res7": "8705002fb006b7f",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Royal Society Krakatoa Committee (1888) / eVolv2k v3"
+    }
+  },
+  {
+    "id": "evolv-1902-pelee-santamaria",
+    "name": "eVolv2k 1902 CE — Mount Pelée & Santa María Twin Sulfate Pulse",
+    "description": "[VERIFIED_TELEMETRY] 1902 CE · H3 R4 8414fffe6fff83f · Caribbean and Central American 1902 volcanic cluster (Pelée, La Soufrière, Santa María VEI 6) producing sharp bipolar ice-core sulfate markers. (eVolv2k v3 / Smithsonian GVP (Pelée May 1902 & Santa María Oct 1902 VEI 6))",
+    "position": {
+      "cartographicDegrees": [
+        -61.17,
+        14.81,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          249,
+          115,
+          22,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "evolv2k_sulfate",
+      "year": 1902,
+      "displayDate": "1902 CE",
+      "eventDateIso": "1902-05-08",
+      "h3Res4": "8414fffe6fff83f",
+      "h3Res7": "8714ffe10ff6e3f",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "eVolv2k v3 / Smithsonian GVP (Pelée May 1902 & Santa María Oct 1902 VEI 6)"
+    }
+  },
+  {
+    "id": "miyake-5259bce",
+    "name": "Miyake Event 5259 BCE — Global Tree-Ring 14C Excursion",
+    "description": "[VERIFIED_TELEMETRY] 5259 BCE · H3 R4 841efff9900091f · Rapid ~15–20 per-mil annual atmospheric radiocarbon surge recorded synchronously in European and North American Holocene dendrochronologies. (Brehm et al. (2022), Nature Geoscience — Alpine Larch & Bristlecone 14C)",
+    "position": {
+      "cartographicDegrees": [
+        7.98,
+        46.55,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          168,
+          85,
+          247,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "miyake_cosmogenic",
+      "year": -5258,
+      "displayDate": "5259 BCE",
+      "eventDateIso": "-5258-06-01",
+      "h3Res4": "841efff9900091f",
+      "h3Res7": "871eff87b00a77f",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Brehm et al. (2022), Nature Geoscience — Alpine Larch & Bristlecone 14C"
+    }
+  },
+  {
+    "id": "miyake-663bce",
+    "name": "Miyake Event 663 BCE — Bipolar 10Be / 36Cl / 14C Super-SEP",
+    "description": "[VERIFIED_TELEMETRY] 663 BCE · H3 R4 841f00054fffd3f · Extreme solar energetic particle (SEP) bombardment roughly 10x larger than the 1956 GLE, preserved simultaneously in polar ice and global tree rings. (O’Hare et al. (2019), PNAS — Greenland GRIP/NGRIP 10Be & 36Cl)",
+    "position": {
+      "cartographicDegrees": [
+        -38.48,
+        72.58,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          168,
+          85,
+          247,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "miyake_cosmogenic",
+      "year": -662,
+      "displayDate": "663 BCE",
+      "eventDateIso": "-0662-06-01",
+      "h3Res4": "841f00054fffd3f",
+      "h3Res7": "871f00614ffcadf",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "O’Hare et al. (2019), PNAS — Greenland GRIP/NGRIP 10Be & 36Cl"
+    }
+  },
+  {
+    "id": "miyake-774ce",
+    "name": "Miyake Event 774 CE — Archetypal Global 14C / 10Be Spike",
+    "description": "[VERIFIED_TELEMETRY] 774 CE · H3 R4 8400ffffafffe1f · Sharp +12 per-mil single-year 14C jump corroborated worldwide and in Antarctic/Greenland 10Be ice layers. (Miyake et al. (2012), Nature 486 — Yakushima Cedar & Global Tree Rings)",
+    "position": {
+      "cartographicDegrees": [
+        130.52,
+        30.34,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          168,
+          85,
+          247,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "miyake_cosmogenic",
+      "year": 774,
+      "displayDate": "774 CE",
+      "eventDateIso": "0774-06-01",
+      "h3Res4": "8400ffffafffe1f",
+      "h3Res7": "8700fff90ffdb5f",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Miyake et al. (2012), Nature 486 — Yakushima Cedar & Global Tree Rings"
+    }
+  },
+  {
+    "id": "miyake-993ce",
+    "name": "Miyake Event 993 CE — Bipolar Cosmogenic Radiation Spike",
+    "description": "[VERIFIED_TELEMETRY] 993 CE · H3 R4 84110001f00053f · Confirmed global annual 14C & 10Be spike providing an exact single-year radiocarbon tie-point for Viking-era chronology. (Miyake et al. (2013), Nature Communications / Dome C 10Be)",
+    "position": {
+      "cartographicDegrees": [
+        123.35,
+        -75.1,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          168,
+          85,
+          247,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "miyake_cosmogenic",
+      "year": 993,
+      "displayDate": "993 CE",
+      "eventDateIso": "0993-06-01",
+      "h3Res4": "84110001f00053f",
+      "h3Res7": "871100231005dbf",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Miyake et al. (2013), Nature Communications / Dome C 10Be"
+    }
+  },
+  {
+    "id": "miyake-1054ce",
+    "name": "1054 CE — SN 1054 Crab Supernova & Cosmogenic Benchmark",
+    "description": "[VERIFIED_TELEMETRY] 1054 CE · H3 R4 8400fff9d00009f · Historical naked-eye galactic supernova benchmark used to calibrate 11th-century annual tree-ring 14C sensitivity against solar proton spikes. (Song Dynasty Astronomical Records (Kaifeng) & IntCal20 14C Benchmark)",
+    "position": {
+      "cartographicDegrees": [
+        114.307,
+        34.797,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          168,
+          85,
+          247,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "miyake_cosmogenic",
+      "year": 1054,
+      "displayDate": "1054 CE",
+      "eventDateIso": "1054-07-04",
+      "h3Res4": "8400fff9d00009f",
+      "h3Res7": "8700ff8c90009ff",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Song Dynasty Astronomical Records (Kaifeng) & IntCal20 14C Benchmark"
+    }
+  },
+  {
+    "id": "gvp-mazama-5677bce",
+    "name": "Smithsonian GVP — Mount Mazama / Crater Lake (VEI 7, ~5677 BCE)",
+    "description": "[VERIFIED_TELEMETRY] 5677 BCE · H3 R4 84210001b00037f · Cataclysmic Cascade Arc caldera collapse ejecting ~150 km3 of tephra across western North America. (Smithsonian Global Volcanism Program (GVP #322160))",
+    "position": {
+      "cartographicDegrees": [
+        -122.109,
+        42.944,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          239,
+          68,
+          68,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "gvp_holocene",
+      "year": -5676,
+      "displayDate": "5677 BCE",
+      "eventDateIso": "-5676-06-01",
+      "h3Res4": "84210001b00037f",
+      "h3Res7": "8721001e7003f3f",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Smithsonian Global Volcanism Program (GVP #322160)"
+    }
+  },
+  {
+    "id": "gvp-kikai-5300bce",
+    "name": "Smithsonian GVP — Kikai Caldera Akahoya Eruption (VEI 7, ~5300 BCE)",
+    "description": "[VERIFIED_TELEMETRY] 5300 BCE · H3 R4 8400ffff8fffe5f · Submarine Ryukyu Arc super-eruption (~170 km3 DRE) blanketing southern Japan in Akahoya ash. (Smithsonian Global Volcanism Program (GVP #282060))",
+    "position": {
+      "cartographicDegrees": [
+        130.305,
+        30.793,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          239,
+          68,
+          68,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "gvp_holocene",
+      "year": -5299,
+      "displayDate": "5300 BCE",
+      "eventDateIso": "-5299-06-01",
+      "h3Res4": "8400ffff8fffe5f",
+      "h3Res7": "8700fff62ffdedf",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Smithsonian Global Volcanism Program (GVP #282060)"
+    }
+  },
+  {
+    "id": "gvp-vesuvius-79ce",
+    "name": "Smithsonian GVP — Mount Vesuvius Plinian Eruption (VEI 5, 79 CE)",
+    "description": "[VERIFIED_TELEMETRY] 79 CE · H3 R4 840afff630003df · Archetypal Plinian column and pyroclastic density currents burying Pompeii and Herculaneum. (Smithsonian GVP (#211020) & Pliny the Younger Epistulae VI.16)",
+    "position": {
+      "cartographicDegrees": [
+        14.426,
+        40.821,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          239,
+          68,
+          68,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "gvp_holocene",
+      "year": 79,
+      "displayDate": "79 CE",
+      "eventDateIso": "0079-08-24",
+      "h3Res4": "840afff630003df",
+      "h3Res7": "870aff48900463f",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Smithsonian GVP (#211020) & Pliny the Younger Epistulae VI.16"
+    }
+  },
+  {
+    "id": "gvp-taupo-232ce",
+    "name": "Smithsonian GVP — Taupo Hatepe Caldera Eruption (VEI 7, 232 CE)",
+    "description": "[VERIFIED_TELEMETRY] 232 CE · H3 R4 841100074fff3df · Most violent eruption globally of the last 5,000 years (~120 km3 tephra) across New Zealand’s North Island. (Smithsonian GVP (#241070) — Hogg et al. Tree-Ring Radiocarbon Date)",
+    "position": {
+      "cartographicDegrees": [
+        175.98,
+        -38.82,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          239,
+          68,
+          68,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "gvp_holocene",
+      "year": 232,
+      "displayDate": "232 CE",
+      "eventDateIso": "0232-04-01",
+      "h3Res4": "841100074fff3df",
+      "h3Res7": "871100868ff1dbf",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Smithsonian GVP (#241070) — Hogg et al. Tree-Ring Radiocarbon Date"
+    }
+  },
+  {
+    "id": "gvp-paektu-946ce",
+    "name": "Smithsonian GVP — Mount Paektu Millennium Eruption (VEI 7, 946 CE)",
+    "description": "[VERIFIED_TELEMETRY] 946 CE · H3 R4 8400fffcd0002ff · Late-autumn 946 CE caldera eruption anchored to exact calendar year via the 774 CE Miyake 14C tree-ring marker. (Smithsonian GVP (#305060) / Oppenheimer et al. (2017) 774-CE Tree-Ring Lock)",
+    "position": {
+      "cartographicDegrees": [
+        128.055,
+        42.006,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          239,
+          68,
+          68,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "gvp_holocene",
+      "year": 946,
+      "displayDate": "946 CE",
+      "eventDateIso": "0946-11-01",
+      "h3Res4": "8400fffcd0002ff",
+      "h3Res7": "8700ffc3d0034bf",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Smithsonian GVP (#305060) / Oppenheimer et al. (2017) 774-CE Tree-Ring Lock"
+    }
+  },
+  {
+    "id": "gvp-pinatubo-1991ce",
+    "name": "Smithsonian GVP — Mount Pinatubo Climactic Eruption (VEI 6, 1991 CE)",
+    "description": "[VERIFIED_TELEMETRY] 1991 CE · H3 R4 8400fffeefff83f · Best-instrumented VEI 6 stratospheric sulfur injection (~17 Mt SO2), cooling global troposphere by ~0.5°C in 1992–1993. (Smithsonian GVP (#273083) / USGS Instrumental Benchmark)",
+    "position": {
+      "cartographicDegrees": [
+        120.35,
+        15.13,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          239,
+          68,
+          68,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "gvp_holocene",
+      "year": 1991,
+      "displayDate": "1991 CE",
+      "eventDateIso": "1991-06-15",
+      "h3Res4": "8400fffeefff83f",
+      "h3Res7": "8700ffea8ff6f1f",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Smithsonian GVP (#273083) / USGS Instrumental Benchmark"
+    }
+  },
+  {
+    "id": "gvp-hunga-2022ce",
+    "name": "Smithsonian GVP — Hunga Tonga–Hunga Haʻapai (VEI 5–6, 2022 CE)",
+    "description": "[VERIFIED_TELEMETRY] 2022 CE · H3 R4 840efffecfff79f · Submarine caldera explosion reaching 57 km mesospheric altitude, injecting ~146 Tg H2O vapor and global ionospheric Lamb waves. (Smithsonian GVP (#243040) / Himawari-8 & Ionospheric TEC Telemetry)",
+    "position": {
+      "cartographicDegrees": [
+        -175.382,
+        -20.536,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          239,
+          68,
+          68,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "gvp_holocene",
+      "year": 2022,
+      "displayDate": "2022 CE",
+      "eventDateIso": "2022-01-15",
+      "h3Res4": "840efffecfff79f",
+      "h3Res7": "870effe8cff637f",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Smithsonian GVP (#243040) / Himawari-8 & Ionospheric TEC Telemetry"
+    }
+  },
+  {
+    "id": "noaa-2150bce-jordan",
+    "name": "NOAA NCEI — 2150 BCE Jordan Valley Early Historical Earthquake Anchor",
+    "description": "[VERIFIED_TELEMETRY] 2150 BCE · H3 R4 840afffdcfffedf · Opening chronological anchor of the NOAA NCEI global significant earthquake catalog along the Dead Sea Transform fault. (NOAA NCEI Significant Earthquake Database (Earliest Catalog Entry, 2150 BCE))",
+    "position": {
+      "cartographicDegrees": [
+        35.5,
+        31.8,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          6,
+          182,
+          212,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "noaa_megathrust",
+      "year": -2149,
+      "displayDate": "2150 BCE",
+      "eventDateIso": "-2149-01-01",
+      "h3Res4": "840afffdcfffedf",
+      "h3Res7": "870affd6cffe8bf",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "NOAA NCEI Significant Earthquake Database (Earliest Catalog Entry, 2150 BCE)"
+    }
+  },
+  {
+    "id": "noaa-365ce-crete",
+    "name": "NOAA NCEI — 365 CE Crete Hellenic Arc Megathrust & Alexandria Tsunami",
+    "description": "[VERIFIED_TELEMETRY] 365 CE · H3 R4 840afff990000df · M8.5+ Hellenic subduction rupture lifting western Crete up to 9 m and devastating Alexandria across the Eastern Mediterranean. (NOAA NCEI Tsunami & Earthquake Catalog / Ammianus Marcellinus)",
+    "position": {
+      "cartographicDegrees": [
+        23.6,
+        35.2,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          6,
+          182,
+          212,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "noaa_megathrust",
+      "year": 365,
+      "displayDate": "365 CE",
+      "eventDateIso": "0365-07-21",
+      "h3Res4": "840afff990000df",
+      "h3Res7": "870aff879000ddf",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "NOAA NCEI Tsunami & Earthquake Catalog / Ammianus Marcellinus"
+    }
+  },
+  {
+    "id": "noaa-1700ce-cascadia",
+    "name": "NOAA NCEI — 1700 CE Cascadia Megathrust & Japanese Orphan Tsunami",
+    "description": "[VERIFIED_TELEMETRY] 1700 CE · H3 R4 84210000900043f · Full-margin M9.0 Cascadia subduction zone rupture timed to the hour by Japanese coastal tsunami records. (NOAA NCEI / Satake et al. (1996), Nature — 26 Jan 1700 21:00 PST Lock)",
+    "position": {
+      "cartographicDegrees": [
+        -125,
+        45,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          6,
+          182,
+          212,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "noaa_megathrust",
+      "year": 1700,
+      "displayDate": "1700 CE",
+      "eventDateIso": "1700-01-26",
+      "h3Res4": "84210000900043f",
+      "h3Res7": "872100083004cdf",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "NOAA NCEI / Satake et al. (1996), Nature — 26 Jan 1700 21:00 PST Lock"
+    }
+  },
+  {
+    "id": "noaa-1755ce-lisbon",
+    "name": "NOAA NCEI — 1755 CE Great Lisbon Earthquake & Atlantic Tsunami",
+    "description": "[VERIFIED_TELEMETRY] 1755 CE · H3 R4 84150008700025f · M8.5–9.0 Azores–Gibraltar transform rupture generating trans-Atlantic tsunami waves reaching Brazil and the Caribbean. (NOAA NCEI Significant Earthquake & Tsunami Database)",
+    "position": {
+      "cartographicDegrees": [
+        -11,
+        36,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          6,
+          182,
+          212,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "noaa_megathrust",
+      "year": 1755,
+      "displayDate": "1755 CE",
+      "eventDateIso": "1755-11-01",
+      "h3Res4": "84150008700025f",
+      "h3Res7": "8715009ad00299f",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "NOAA NCEI Significant Earthquake & Tsunami Database"
+    }
+  },
+  {
+    "id": "noaa-1811-newmadrid",
+    "name": "NOAA NCEI — 1811–1812 CE New Madrid Intraplate Sequence",
+    "description": "[VERIFIED_TELEMETRY] 1811–1812 CE · H3 R4 8416fffd100067f · Series of M7.5–8.1 continental intraplate ruptures along the Reelfoot Rift felt over 2.5 million km2. (NOAA NCEI / USGS Intraplate Seismic Sequence Benchmark)",
+    "position": {
+      "cartographicDegrees": [
+        -89.53,
+        36.59,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          6,
+          182,
+          212,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "noaa_megathrust",
+      "year": 1811,
+      "displayDate": "1811–1812 CE",
+      "eventDateIso": "1811-12-16",
+      "h3Res4": "8416fffd100067f",
+      "h3Res7": "8716ffc730076df",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "NOAA NCEI / USGS Intraplate Seismic Sequence Benchmark"
+    }
+  },
+  {
+    "id": "noaa-1960-valdivia",
+    "name": "NOAA NCEI — 1960 CE Valdivia Chile Megathrust (Mw 9.5)",
+    "description": "[VERIFIED_TELEMETRY] 1960 CE · H3 R4 841900086fff8bf · Largest instrumentally recorded earthquake (Mw 9.5), triggering a Pacific-wide tsunami hitting Hawaii, Japan, and Australia. (NOAA NCEI / USGS Instrumental Record (Largest Recorded Mw 9.5))",
+    "position": {
+      "cartographicDegrees": [
+        -73.407,
+        -38.143,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          6,
+          182,
+          212,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "noaa_megathrust",
+      "year": 1960,
+      "displayDate": "1960 CE",
+      "eventDateIso": "1960-05-22",
+      "h3Res4": "841900086fff8bf",
+      "h3Res7": "8719009a8ff777f",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "NOAA NCEI / USGS Instrumental Record (Largest Recorded Mw 9.5)"
+    }
+  },
+  {
+    "id": "noaa-2004-sumatra",
+    "name": "NOAA NCEI — 2004 CE Sumatra–Andaman Megathrust (Mw 9.1–9.3)",
+    "description": "[VERIFIED_TELEMETRY] 2004 CE · H3 R4 84030005cfff8ff · 1,300 km Indian Ocean subduction rupture generating trans-oceanic tsunami and measurable Earth length-of-day shift. (NOAA NCEI / USGS / Global CMT)",
+    "position": {
+      "cartographicDegrees": [
+        95.982,
+        3.295,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          6,
+          182,
+          212,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "noaa_megathrust",
+      "year": 2004,
+      "displayDate": "2004 CE",
+      "eventDateIso": "2004-12-26",
+      "h3Res4": "84030005cfff8ff",
+      "h3Res7": "8703006a0ff7b9f",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "NOAA NCEI / USGS / Global CMT"
+    }
+  },
+  {
+    "id": "noaa-2011-tohoku",
+    "name": "NOAA NCEI — 2011 CE Tōhoku Japan Megathrust (Mw 9.1)",
+    "description": "[VERIFIED_TELEMETRY] 2011 CE · H3 R4 84010001700017f · Japan Trench Mw 9.1 megathrust with pre-rupture b-value drop telemetry benchmarked in CSEP-532 ENG_07. (NOAA NCEI / USGS / JMA)",
+    "position": {
+      "cartographicDegrees": [
+        142.373,
+        38.297,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          6,
+          182,
+          212,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "noaa_megathrust",
+      "year": 2011,
+      "displayDate": "2011 CE",
+      "eventDateIso": "2011-03-11",
+      "h3Res4": "84010001700017f",
+      "h3Res7": "87010019b0018df",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "NOAA NCEI / USGS / JMA"
+    }
+  },
+  {
+    "id": "eclipse-1135bce-darkening",
+    "name": "1135 BCE — Chronicled Non-Lunar Solar Darkening vs NASA Canon",
+    "description": "[COMPETING_HYPOTHESIS] 1135 BCE · H3 R4 840afff930001ff · Chronicled Mediterranean horizon dimming outside local lunar-shadow totality tracks, flagged for atmospheric aerosol vs occultation review. (NASA Five Millennium Canon (Espenak & Meeus) vs Antiquarian Darkening Logs)",
+    "position": {
+      "cartographicDegrees": [
+        23.7275,
+        37.9838,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          250,
+          204,
+          21,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "nasa_eclipse_darkenings",
+      "year": -1134,
+      "displayDate": "1135 BCE",
+      "eventDateIso": "-1134-06-01",
+      "h3Res4": "840afff930001ff",
+      "h3Res7": "870aff81d00229f",
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "NASA Five Millennium Canon (Espenak & Meeus) vs Antiquarian Darkening Logs"
+    }
+  },
+  {
+    "id": "eclipse-721bce-babylon",
+    "name": "721 BCE — Babylonian Lunar Eclipse Canon Anchor (March 19, 721 BCE)",
+    "description": "[VERIFIED_ARITHMETIC_IDENTITY] 721 BCE · H3 R4 840b00006fffeff · Earliest precisely timed total lunar eclipse recorded at Babylon (Marduk-apla-iddina II Year 1), fixing ancient Delta-T ephemerides. (NASA JPL Five Millennium Lunar Eclipse Canon / Ptolemy Almagest IV.6)",
+    "position": {
+      "cartographicDegrees": [
+        44.4208,
+        32.5364,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          250,
+          204,
+          21,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "nasa_eclipse_darkenings",
+      "year": -720,
+      "displayDate": "721 BCE",
+      "eventDateIso": "-0720-03-19",
+      "h3Res4": "840b00006fffeff",
+      "h3Res7": "870b00072ffeb5f",
+      "epistemicBadge": "VERIFIED_ARITHMETIC_IDENTITY",
+      "primarySource": "NASA JPL Five Millennium Lunar Eclipse Canon / Ptolemy Almagest IV.6"
+    }
+  },
+  {
+    "id": "eclipse-583bce-darkening",
+    "name": "583 BCE — Non-Lunar Darkening Contrast vs 585 BCE Thales Eclipse",
+    "description": "[COMPETING_HYPOTHESIS] 583 BCE · H3 R4 840afffc300023f · Compares the NASA May 28, 585 BCE Anatolian totality corridor with 583 BCE non-lunar darkening citations. (NASA Five Millennium Solar Eclipse Canon vs Archaix / Antiquarian Chronology)",
+    "position": {
+      "cartographicDegrees": [
+        34.8,
+        40.1,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          250,
+          204,
+          21,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "nasa_eclipse_darkenings",
+      "year": -582,
+      "displayDate": "583 BCE",
+      "eventDateIso": "-0582-05-28",
+      "h3Res4": "840afffc300023f",
+      "h3Res7": "870affb8f0027ff",
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "NASA Five Millennium Solar Eclipse Canon vs Archaix / Antiquarian Chronology"
+    }
+  },
+  {
+    "id": "eclipse-540ce-procopius",
+    "name": "540 CE — Procopius Prolonged Solar Dimming (Non-Lunar Dust Veil)",
+    "description": "[VERIFIED_TELEMETRY] 540 CE · H3 R4 840afffa70002df · Constantinople multi-month solar dimming explicitly distinguished from brief lunar-shadow eclipses and corroborated by eVolv2k 536–540 CE sulfate. (Procopius (Wars IV.14) / NASA Eclipse Canon (Jun 20 540 CE + Aerosol Dimming))",
+    "position": {
+      "cartographicDegrees": [
+        28.9784,
+        41.0082,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          250,
+          204,
+          21,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "nasa_eclipse_darkenings",
+      "year": 540,
+      "displayDate": "540 CE",
+      "eventDateIso": "0540-06-20",
+      "h3Res4": "840afffa70002df",
+      "h3Res7": "870aff97700335f",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Procopius (Wars IV.14) / NASA Eclipse Canon (Jun 20 540 CE + Aerosol Dimming)"
+    }
+  },
+  {
+    "id": "eclipse-1314ce-darkening",
+    "name": "1314 CE — Medieval Solar Darkening Outside Totality Corridor",
+    "description": "[COMPETING_HYPOTHESIS] 1314 CE · H3 R4 841efffb700085f · Chronicled European solar obscuration preceding the 1315–1317 Great Famine contrasted against NASA Saros shadow geometry. (NASA Five Millennium Canon vs 14th-Century European Annalistic Darkenings)",
+    "position": {
+      "cartographicDegrees": [
+        2.3522,
+        48.8566,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          250,
+          204,
+          21,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "nasa_eclipse_darkenings",
+      "year": 1314,
+      "displayDate": "1314 CE",
+      "eventDateIso": "1314-04-15",
+      "h3Res4": "841efffb700085f",
+      "h3Res7": "871effa970098bf",
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "NASA Five Millennium Canon vs 14th-Century European Annalistic Darkenings"
+    }
+  },
+  {
+    "id": "eclipse-1764ce-annular",
+    "name": "1764 CE — Annular Solar Eclipse of April 1, 1764 (Western Europe)",
+    "description": "[VERIFIED_ARITHMETIC_IDENTITY] 1764 CE · H3 R4 841efffb700085f · High-precision instrumental European eclipse crossing Lisbon, Paris, and London; serves as a benchmark against 18th-century anomalous sky logs. (NASA JPL Five Millennium Solar Eclipse Canon (Saros 128, 1764-04-01))",
+    "position": {
+      "cartographicDegrees": [
+        2.3522,
+        48.8566,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          250,
+          204,
+          21,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "nasa_eclipse_darkenings",
+      "year": 1764,
+      "displayDate": "1764 CE",
+      "eventDateIso": "1764-04-01",
+      "h3Res4": "841efffb700085f",
+      "h3Res7": "871effa970098bf",
+      "epistemicBadge": "VERIFIED_ARITHMETIC_IDENTITY",
+      "primarySource": "NASA JPL Five Millennium Solar Eclipse Canon (Saros 128, 1764-04-01)"
+    }
+  },
+  {
+    "id": "fortean-1561-nuremberg",
+    "name": "1561 CE — Nuremberg Celestial Phenomenon (Hans Glaser Broadsheet)",
+    "description": "[COMPETING_HYPOTHESIS] April 14, 1561 CE · H3 R4 841efff990007df · Dawn sky phenomenon over Nuremberg describing cylindrical, spherical, and cross-shaped luminous forms (parhelia vs anomalous aerial event). (Glaser, H. (1561), Nuremberg Woodcut Broadsheet (Zentralbibliothek Zürich))",
+    "position": {
+      "cartographicDegrees": [
+        11.0767,
+        49.4521,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          56,
+          189,
+          248,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "fortean_antiquarian",
+      "year": 1561,
+      "displayDate": "April 14, 1561 CE",
+      "eventDateIso": "1561-04-14",
+      "h3Res4": "841efff990007df",
+      "h3Res7": "871eff887008fbf",
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "Glaser, H. (1561), Nuremberg Woodcut Broadsheet (Zentralbibliothek Zürich)"
+    }
+  },
+  {
+    "id": "fortean-1665-stralsund",
+    "name": "1665 CE — Stralsund Baltic Aerial Phenomenon",
+    "description": "[COMPETING_HYPOTHESIS] April 8, 1665 CE · H3 R4 841efffa70005df · Fishermen off Stralsund reported dark disc-like sky forms hovering over St. Nicholas Church followed by physiological malaise. (Erasmus Francisci (1689) / 1665 Pomeranian Broadsheet Archives)",
+    "position": {
+      "cartographicDegrees": [
+        13.0818,
+        54.3091,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          56,
+          189,
+          248,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "fortean_antiquarian",
+      "year": 1665,
+      "displayDate": "April 8, 1665 CE",
+      "eventDateIso": "1665-04-08",
+      "h3Res4": "841efffa70005df",
+      "h3Res7": "871eff98f0069ff",
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "Erasmus Francisci (1689) / 1665 Pomeranian Broadsheet Archives"
+    }
+  },
+  {
+    "id": "fortean-1752-reform-logs",
+    "name": "1752 CE — British Calendar Reform & Antiquarian Atmospheric Fallout Logs",
+    "description": "[COMPETING_HYPOTHESIS] 1752 CE · H3 R4 841efffc900073f · 11-day Julian-to-Gregorian calendar step accompanied by recorded anomalous bolide, electrical storm, and dry-fog observations. (Philosophical Transactions of the Royal Society (1752) / Gentleman’s Magazine)",
+    "position": {
+      "cartographicDegrees": [
+        -0.1278,
+        51.5074,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          56,
+          189,
+          248,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "fortean_antiquarian",
+      "year": 1752,
+      "displayDate": "1752 CE",
+      "eventDateIso": "1752-09-14",
+      "h3Res4": "841efffc900073f",
+      "h3Res7": "871effbe100851f",
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "Philosophical Transactions of the Royal Society (1752) / Gentleman’s Magazine"
+    }
+  },
+  {
+    "id": "fortean-1808-skanninge",
+    "name": "1808 CE — Skänninge Sweden Aerial Phenomenon (K. G. Wettermark)",
+    "description": "[COMPETING_HYPOTHESIS] May 16, 1808 CE · H3 R4 841efffb500041f · Documented afternoon solar dimming and dark globular objects descending and dissolving over Östergötland leaving soapy residue. (Transactions of the Royal Swedish Academy of Sciences (1808))",
+    "position": {
+      "cartographicDegrees": [
+        15.0856,
+        58.3951,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          56,
+          189,
+          248,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "fortean_antiquarian",
+      "year": 1808,
+      "displayDate": "May 16, 1808 CE",
+      "eventDateIso": "1808-05-16",
+      "h3Res4": "841efffb500041f",
+      "h3Res7": "871effa770049ff",
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "Transactions of the Royal Swedish Academy of Sciences (1808)"
+    }
+  },
+  {
+    "id": "fortean-1859-carrington",
+    "name": "1859 CE — Carrington Geomagnetic Superstorm (Sept 1–2, 1859)",
+    "description": "[VERIFIED_TELEMETRY] Sept 1–2, 1859 CE · H3 R4 841efffc700075f · White-light solar flare and extreme CME (Dst ~ -1760 nT) igniting telegraph offices and producing equatorial aurorae. (Carrington, R. C. (1859), MNRAS 20 / Kew & Colaba Magnetograms)",
+    "position": {
+      "cartographicDegrees": [
+        -0.205,
+        51.239,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          56,
+          189,
+          248,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "fortean_antiquarian",
+      "year": 1859,
+      "displayDate": "Sept 1–2, 1859 CE",
+      "eventDateIso": "1859-09-01",
+      "h3Res4": "841efffc700075f",
+      "h3Res7": "871effbd700871f",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Carrington, R. C. (1859), MNRAS 20 / Kew & Colaba Magnetograms"
+    }
+  },
+  {
+    "id": "fortean-1890-fallout",
+    "name": "1890 CE — Late-19th-Century Fortean Fallout & Bolide Cluster",
+    "description": "[COMPETING_HYPOTHESIS] 1890 CE · H3 R4 8414fff690003bf · Documented 1890 anomalous precipitation, metallic/organic atmospheric fallout, and bright daylight fireball cluster across North America and Europe. (Fort, C. (1919), The Book of the Damned / Monthly Weather Review (1890))",
+    "position": {
+      "cartographicDegrees": [
+        -74.006,
+        40.7128,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          56,
+          189,
+          248,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "fortean_antiquarian",
+      "year": 1890,
+      "displayDate": "1890 CE",
+      "eventDateIso": "1890-05-02",
+      "h3Res4": "8414fff690003bf",
+      "h3Res7": "8714ff51700429f",
+      "epistemicBadge": "COMPETING_HYPOTHESIS",
+      "primarySource": "Fort, C. (1919), The Book of the Damned / Monthly Weather Review (1890)"
+    }
+  },
+  {
+    "id": "fortean-1908-tunguska",
+    "name": "1908 CE — Tunguska Atmospheric Airburst (June 30, 1908)",
+    "description": "[VERIFIED_TELEMETRY] June 30, 1908 CE · H3 R4 840cfff3500057f · ~10–15 Mt atmospheric airburst over Podkamennaya Tunguska flattening ~2,150 km2 of Siberian taiga and triggering Eurasian bright nights. (Kulik Expeditions / Irkutsk Seismogram & UK Microbarograph Networks (1908))",
+    "position": {
+      "cartographicDegrees": [
+        101.894,
+        60.886,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          56,
+          189,
+          248,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "fortean_antiquarian",
+      "year": 1908,
+      "displayDate": "June 30, 1908 CE",
+      "eventDateIso": "1908-06-30",
+      "h3Res4": "840cfff3500057f",
+      "h3Res7": "870cff14700629f",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Kulik Expeditions / Irkutsk Seismogram & UK Microbarograph Networks (1908)"
+    }
+  },
+  {
+    "id": "fortean-1913-meteor-procession",
+    "name": "1913 CE — Great Meteor Procession of February 9, 1913",
+    "description": "[VERIFIED_TELEMETRY] Feb 9, 1913 CE · H3 R4 8416fffe300097f · Slow-moving horizontal earth-grazing procession of dozens of luminous fireballs tracked across ~11,000 km from Canada past Bermuda to the South Atlantic. (Chant, C. A. (1913), JRASC 7 — Saskatchewan to Bermuda Grazing Bolide Train)",
+    "position": {
+      "cartographicDegrees": [
+        -79.3832,
+        43.6532,
+        0
+      ]
+    },
+    "point": {
+      "pixelSize": 9,
+      "color": {
+        "rgba": [
+          56,
+          189,
+          248,
+          235
+        ]
+      },
+      "outlineColor": {
+        "rgba": [
+          8,
+          12,
+          20,
+          255
+        ]
+      },
+      "outlineWidth": 2
+    },
+    "properties": {
+      "catalogId": "fortean_antiquarian",
+      "year": 1913,
+      "displayDate": "Feb 9, 1913 CE",
+      "eventDateIso": "1913-02-09",
+      "h3Res4": "8416fffe300097f",
+      "h3Res7": "8716ffdc700ae1f",
+      "epistemicBadge": "VERIFIED_TELEMETRY",
+      "primarySource": "Chant, C. A. (1913), JRASC 7 — Saskatchewan to Bermuda Grazing Bolide Train"
+    }
+  }
+]
