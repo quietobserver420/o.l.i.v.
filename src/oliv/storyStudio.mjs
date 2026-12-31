@@ -158,8 +158,8 @@ const STORY_CSS = `
   background: rgba(6, 10, 18, 0.95);
   color: #f8fafc;
   font: inherit;
-  font-size: 10.5px;
-  padding: 5px 8px;
+  font-size: 13px;
+  padding: 6px 8px;
 }
 #${DRAWER_ID} .oss4-slider {
   width: 100%;
@@ -181,7 +181,11 @@ const STORY_CSS = `
     left: 8px;
     right: 8px;
     width: auto;
-    max-height: min(68dvh, 540px);
+    bottom: 60px;
+    max-height: calc(100dvh - 168px);
+    overflow-y: auto;
+    padding-bottom: 16px;
+    overscroll-behavior: contain;
   }
 }
 `;
@@ -596,7 +600,7 @@ export function installStoryStudio(targetWindow = globalThis) {
         className: 'oss4-kicker',
         // i18n-ignore: O.L.I.V. 4D Stories kicker
         textContent:
-          'PHASE 3B.2 · T-30M..T+60M BLACK-BOX · 60FPS GOVERNOR-SAFE',
+          'PHASE 3B.3 · T-30M..T+60M BLACK-BOX · 60FPS GOVERNOR-SAFE',
       }),
     );
     titleWrap.appendChild(
@@ -606,6 +610,17 @@ export function installStoryStudio(targetWindow = globalThis) {
         textContent: '4D Black-Box Stories & 3D Triangulation',
       }),
     );
+    const headActions = createOlivNode(doc, 'div', { className: 'oss4-row' });
+    const guideBtn = createOlivNode(doc, 'button', {
+      id: 'oliv-story-guide-btn',
+      type: 'button',
+      className: 'oss4-btn',
+      // i18n-ignore: O.L.I.V. quick guide button
+      textContent: '? Guide',
+    });
+    guideBtn.addEventListener('click', () => {
+      void targetWindow.olivQuickGuide?.open?.('blackbox');
+    });
     const closeBtn = createOlivNode(doc, 'button', {
       id: 'oliv-story-close',
       type: 'button',
@@ -614,7 +629,8 @@ export function installStoryStudio(targetWindow = globalThis) {
       textContent: 'Close',
     });
     closeBtn.addEventListener('click', () => close());
-    head.append(titleWrap, closeBtn);
+    headActions.append(guideBtn, closeBtn);
+    head.append(titleWrap, headActions);
     root.appendChild(head);
 
     const body = createOlivNode(doc, 'div', { className: 'oss4-body' });
@@ -717,6 +733,16 @@ export function installStoryStudio(targetWindow = globalThis) {
           textContent: `Rings: ${(activeStory.wavefrontRings || []).map((r) => `${r.kind} (${r.radiusKm} km)`).join(' · ')}`,
         }),
       );
+      if (activeStory.tsunamiStatus?.displayText) {
+        storyCard.appendChild(
+          createOlivNode(doc, 'div', {
+            id: 'oliv-story-tsunami-status',
+            style: 'color:#94a3b8;font-size:10px;margin-top:2px;',
+            // i18n-ignore: O.L.I.V. inland tsunami applicability status
+            textContent: activeStory.tsunamiStatus.displayText,
+          }),
+        );
+      }
 
       const capInput = createOlivNode(doc, 'input', {
         id: 'oliv-story-caption-input',

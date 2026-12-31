@@ -955,6 +955,77 @@ export function buildOlivRenderBridgeSnippet() {
         }
         return totalClipped;
       };
+      const OLIV_VESSEL_WAKE_MIN_CLEARANCE_M = 3.5;
+      const olivVesselSegmentRecords = [];
+      // Phase 3B.3 (1A): Closed-form 0.9995 WGS84 globe-horizon ray clipping for
+      // maritime wakes so translucent depthFailMaterial clears coastal 3D tiles
+      // without EVER allowing far-side wakes to bleed through Earth.
+      const olivIsVesselWakeVertexVisible = (camPos, ptEcef) => {
+        if (!camPos || !ptEcef || !Number.isFinite(camPos.x)) return true;
+        if (olivIsWgs84EllipsoidOccluded(camPos, ptEcef)) return false;
+        const cx = camPos.x * OLIV_INV_WGS84_SIL_A;
+        const cy = camPos.y * OLIV_INV_WGS84_SIL_A;
+        const cz = camPos.z * OLIV_INV_WGS84_SIL_B;
+        const px = ptEcef.x * OLIV_INV_WGS84_SIL_A;
+        const py = ptEcef.y * OLIV_INV_WGS84_SIL_A;
+        const pz = ptEcef.z * OLIV_INV_WGS84_SIL_B;
+        const dx = px - cx;
+        const dy = py - cy;
+        const dz = pz - cz;
+        const A = dx * dx + dy * dy + dz * dz;
+        if (A <= 1e-18) return true;
+        const B = 2 * (cx * dx + cy * dy + cz * dz);
+        const C0 = cx * cx + cy * cy + cz * cz - 1;
+        const delta = B * B - 4 * A * C0;
+        if (delta >= 0 && B < 0) {
+          const t1 = (-B - Math.sqrt(delta)) / (2 * A);
+          if (t1 > 0 && t1 < 1.0) return false;
+        }
+        return true;
+      };
+      const olivUpdateVesselWakeHorizonClip = (camOverride = null) => {
+        if (!olivVesselSegmentRecords.length) return 0;
+        const camPos =
+          camOverride || viewer?.camera?.positionWC || viewer?.camera?.position;
+        let totalClipped = 0;
+        for (let r = 0; r < olivVesselSegmentRecords.length; r += 1) {
+          const rec = olivVesselSegmentRecords[r];
+          if (!rec || !Array.isArray(rec.fullPositions)) continue;
+          const full = rec.fullPositions;
+          const vis = rec.visiblePositions;
+          let outLen = 0;
+          let clippedHere = 0;
+          for (let i = 0; i < full.length; i += 1) {
+            const p = full[i];
+            if (!camPos || !Number.isFinite(camPos.x) || olivIsVesselWakeVertexVisible(camPos, p)) {
+              vis[outLen] = p;
+              outLen += 1;
+            } else {
+              clippedHere += 1;
+            }
+          }
+          vis.length = outLen >= 2 ? outLen : 0;
+          totalClipped += clippedHere;
+          const shouldShow = vis.length >= 2;
+          if (rec.entity && rec.entity.show !== shouldShow) {
+            rec.entity.show = shouldShow;
+          }
+          if (rec.underwakeEntity && rec.underwakeEntity.show !== shouldShow) {
+            rec.underwakeEntity.show = shouldShow;
+          }
+          if (typeof Cesium.CallbackProperty !== 'function' && shouldShow) {
+            if (rec.entity?.polyline) rec.entity.polyline.positions = vis;
+            if (rec.underwakeEntity?.polyline) {
+              rec.underwakeEntity.polyline.positions = vis;
+            }
+          }
+        }
+        const st = olivCraftBackfillState.vessel;
+        if (st) {
+          st.wakeHorizonClippedVertexCount = totalClipped;
+        }
+        return totalClipped;
+      };
       const olivGetViewportWidthPx = () => {
         const cw = viewer?.scene?.canvas?.clientWidth || viewer?.canvas?.clientWidth;
         if (Number.isFinite(cw) && cw > 0) return cw;
@@ -1509,6 +1580,50 @@ export function buildOlivRenderBridgeSnippet() {
       const olivH3LabelScratch2d =
         typeof Cesium.Cartesian2 === 'function' ? new Cesium.Cartesian2() : { x: 0, y: 0 };
       const olivH3PlacedBoxes = new Float64Array(256 * 4);
+      let olivLastH3DeclutterMs = 0;
+      let olivLastH3DeclutterResult = { shown: 0, hidden: 0 };
+      const olivLiveClockWorldScratch =
+        typeof Cesium.Cartesian3 === 'function' ? new Cesium.Cartesian3() : { x: 0, y: 0, z: 0 };
+      const olivLiveClockScreenScratch =
+        typeof Cesium.Cartesian2 === 'function' ? new Cesium.Cartesian2() : { x: 0, y: 0 };
+      globalThis.__OLIV_IS_IN_LIVE_CLOCK_ZONE__ = (lat, lon) => {
+        if (!olivBridge.isReady() || !viewer?.scene) return false;
+        const toWin =
+          Cesium.SceneTransforms?.worldToWindowCoordinates ||
+          Cesium.SceneTransforms?.wgs84ToWindowCoordinates;
+        if (typeof toWin !== 'function' || typeof Cesium.Cartesian3?.fromDegrees !== 'function') {
+          return false;
+        }
+        try {
+          const wp = Cesium.Cartesian3.fromDegrees(
+            lon,
+            lat,
+            0,
+            undefined,
+            olivLiveClockWorldScratch,
+          );
+          const sp = toWin(viewer.scene, wp, olivLiveClockScreenScratch);
+          if (!sp || !Number.isFinite(sp.x) || !Number.isFinite(sp.y)) return false;
+          const canvasEl = viewer.scene?.canvas || viewer.canvas;
+          const vw = Number(canvasEl?.clientWidth) || Number(globalThis.innerWidth) || 1440;
+          const vh = Number(canvasEl?.clientHeight) || Number(globalThis.innerHeight) || 900;
+          return (
+            sp.x >= vw * 0.5 - 122 &&
+            sp.x <= vw * 0.5 + 122 &&
+            sp.y >= vh - 112 &&
+            sp.y <= vh
+          );
+        } catch {
+          return false;
+        }
+      };
+      const olivOntologyEntityIds = new Set();
+      let olivOntologyGlobeStats = {
+        active: false,
+        arcCount: 0,
+        nodeCount: 0,
+        entityCount: 0,
+      };
       const olivAnomalyEntityIds = new Set();
       const olivAnomalyRecords = new Map();
       const olivStoryEntityIds = new Set();
@@ -3448,7 +3563,37 @@ export function buildOlivRenderBridgeSnippet() {
                 meshHeadLon = Cesium.Math.toDegrees(vCarto.longitude);
               }
             }
+            // Phase 3B.3 (1A): Coastal 3D Tile Water Depth-Occlusion Fix (DA HUA SHAN / YAMPU):
+            // Elevate maritime wake vertices to Math.max(h_vessel_scene, 3.5) m while preserving
+            // exact 0.0 m mesh weld for high-waterline ships (e.g. LS CYAN PHOENIX at +28 m).
+            const hVesselWake = Math.max(
+              Number.isFinite(hVesselScene) ? hVesselScene : 0,
+              OLIV_VESSEL_WAKE_MIN_CLEARANCE_M,
+            );
+            const useElevatedWakeTip =
+              hasMeshHead && hVesselScene < OLIV_VESSEL_WAKE_MIN_CLEARANCE_M;
+            let wakeHeadX = meshHeadX;
+            let wakeHeadY = meshHeadY;
+            let wakeHeadZ = meshHeadZ;
+            if (
+              useElevatedWakeTip &&
+              Number.isFinite(meshHeadLat) &&
+              Number.isFinite(meshHeadLon) &&
+              typeof Cesium.Cartesian3?.fromDegrees === 'function'
+            ) {
+              const liftedHead = Cesium.Cartesian3.fromDegrees(
+                meshHeadLon,
+                meshHeadLat,
+                hVesselWake,
+              );
+              if (liftedHead && Number.isFinite(liftedHead.x)) {
+                wakeHeadX = liftedHead.x;
+                wakeHeadY = liftedHead.y;
+                wakeHeadZ = liftedHead.z;
+              }
+            }
 
+            olivVesselSegmentRecords.length = 0;
             const validSegments = [];
             let firstLat = null;
             let firstLon = null;
@@ -3478,11 +3623,11 @@ export function buildOlivRenderBridgeSnippet() {
                     ? Cesium.Cartesian3.fromDegrees(
                         pt.lon,
                         pt.lat,
-                        hVesselScene,
+                        hVesselWake,
                         undefined,
                         existing,
                       )
-                    : Cesium.Cartesian3.fromDegrees(pt.lon, pt.lat, hVesselScene);
+                    : Cesium.Cartesian3.fromDegrees(pt.lon, pt.lat, hVesselWake);
                 olivVesselScratch[scratchOffset] = pos;
                 scratchOffset += 1;
                 if (firstLat === null) {
@@ -3527,7 +3672,7 @@ export function buildOlivRenderBridgeSnippet() {
             }
             if (activeHeadSegIdx < 0) activeHeadSegIdx = validSegments.length - 1;
 
-            // Weld live wake head dead-center into P_vessel_mesh (0.0 m vertical & horizontal gap)
+            // Weld live wake head dead-center into P_vessel_mesh (or lifted 3.5 m clearance tip)
             if (hasMeshHead && validSegments[activeHeadSegIdx]) {
               const headPositions = validSegments[activeHeadSegIdx].positions;
               const lastV = headPositions[headPositions.length - 1];
@@ -3539,9 +3684,9 @@ export function buildOlivRenderBridgeSnippet() {
                   ? olivHaversineM(lastLat, lastLon, meshHeadLat, meshHeadLon)
                   : 0;
               if (headDistM <= 500 && lastV) {
-                lastV.x = meshHeadX;
-                lastV.y = meshHeadY;
-                lastV.z = meshHeadZ;
+                lastV.x = wakeHeadX;
+                lastV.y = wakeHeadY;
+                lastV.z = wakeHeadZ;
                 lastPosRef = lastV;
               } else if (scratchOffset < OLIV_MAX_TRAIL_POINTS) {
                 const slot =
@@ -3549,18 +3694,18 @@ export function buildOlivRenderBridgeSnippet() {
                   (typeof Cesium.Cartesian3 === 'function'
                     ? new Cesium.Cartesian3()
                     : { x: 0, y: 0, z: 0 });
-                slot.x = meshHeadX;
-                slot.y = meshHeadY;
-                slot.z = meshHeadZ;
+                slot.x = wakeHeadX;
+                slot.y = wakeHeadY;
+                slot.z = wakeHeadZ;
                 olivVesselScratch[scratchOffset] = slot;
                 scratchOffset += 1;
                 headPositions.push(slot);
                 totalRenderedPoints += 1;
                 lastPosRef = slot;
               } else if (lastV) {
-                lastV.x = meshHeadX;
-                lastV.y = meshHeadY;
-                lastV.z = meshHeadZ;
+                lastV.x = wakeHeadX;
+                lastV.y = wakeHeadY;
+                lastV.z = wakeHeadZ;
                 lastPosRef = lastV;
               }
               if (Number.isFinite(meshHeadLat)) lastLat = meshHeadLat;
@@ -3570,6 +3715,8 @@ export function buildOlivRenderBridgeSnippet() {
             let lastSegId = lineId;
             let lastSegPositions = null;
             let lastSegDynamic = false;
+            const camPosNow =
+              viewer?.camera?.positionWC || viewer?.camera?.position || null;
             for (let s = 0; s < validSegments.length; s += 1) {
               const seg = validSegments[s];
               const segId = s === 0 ? lineId : lineId + '-seg-' + s;
@@ -3581,6 +3728,12 @@ export function buildOlivRenderBridgeSnippet() {
               const segColor = isDimPreReversal
                 ? olivCssColor('#94A3B8', 0.22)
                 : olivCssColor(isEstimated ? '#38BDF8' : trailHex, isEstimated ? 0.82 : 1.0);
+              const segDepthFailMat = isDimPreReversal
+                ? olivCssColor('#94A3B8', 0.14)
+                : olivCssColor(
+                    isEstimated ? '#38BDF8' : trailHex,
+                    isEstimated ? 0.48 : 0.62,
+                  );
               const segMaterial =
                 isEstimated && typeof Cesium.PolylineDashMaterialProperty === 'function'
                   ? new Cesium.PolylineDashMaterialProperty({
@@ -3588,22 +3741,39 @@ export function buildOlivRenderBridgeSnippet() {
                       dashLength: 14,
                     })
                   : segColor;
+              // Pre-clip vertices against the 0.9995 WGS84 globe horizon BEFORE geometry emission
+              const visiblePositions = [];
+              for (let vi = 0; vi < seg.positions.length; vi += 1) {
+                const vp = seg.positions[vi];
+                if (
+                  !camPosNow ||
+                  !Number.isFinite(camPosNow.x) ||
+                  olivIsVesselWakeVertexVisible(camPosNow, vp)
+                ) {
+                  visiblePositions.push(vp);
+                }
+              }
+              if (visiblePositions.length < 2) {
+                visiblePositions.length = 0;
+              }
               const useDynamicPos =
-                s === activeHeadSegIdx &&
                 typeof Cesium.CallbackProperty === 'function';
               const segPosProp = useDynamicPos
-                ? new Cesium.CallbackProperty(() => seg.positions, false)
-                : seg.positions;
-              // Phase 3B.1: subtle concentric slate under-wake beneath O.L.I.V. smoothed cyan wake
+                ? new Cesium.CallbackProperty(() => visiblePositions, false)
+                : visiblePositions;
+              let underwakeEnt = null;
+              // Phase 3B.1 / 3B.3: subtle concentric slate under-wake with translucent depthFailMaterial
               if (!isEstimated && !isDimPreReversal) {
                 const underwakeId = segId + '-underwake';
-                viewer.entities.add({
+                underwakeEnt = viewer.entities.add({
                   id: underwakeId,
                   name: 'Vessel Under-Wake ' + String(id || ''),
+                  show: visiblePositions.length >= 2,
                   polyline: {
                     positions: segPosProp,
                     width: 5.6,
                     material: olivCssColor('#334155', 0.42),
+                    depthFailMaterial: olivCssColor('#334155', 0.22),
                     clampToGround: false,
                     ...(Cesium.ArcType?.GEODESIC !== undefined
                       ? { arcType: Cesium.ArcType.GEODESIC }
@@ -3613,13 +3783,15 @@ export function buildOlivRenderBridgeSnippet() {
                 olivVesselSegmentEntityIds.add(underwakeId);
                 underwakeSegmentCount += 1;
               }
-              viewer.entities.add({
+              const mainSegEnt = viewer.entities.add({
                 id: segId,
                 name: \`Vessel \${isEstimated ? 'Estimated Fairway' : isDimPreReversal ? 'Pre-Turn Wake' : 'Departure Wake'} \${id}\`.trim(),
+                show: visiblePositions.length >= 2,
                 polyline: {
                   positions: segPosProp,
                   width: isDimPreReversal ? 1.8 : isEstimated ? 2.4 : 2.6,
                   material: segMaterial,
+                  depthFailMaterial: segDepthFailMat,
                   clampToGround: false,
                   ...(Cesium.ArcType?.GEODESIC !== undefined
                     ? { arcType: Cesium.ArcType.GEODESIC }
@@ -3628,6 +3800,12 @@ export function buildOlivRenderBridgeSnippet() {
               });
               olivVesselSegmentEntityIds.add(segId);
               segmentEntityIds.push(segId);
+              olivVesselSegmentRecords.push({
+                entity: mainSegEnt,
+                underwakeEntity: underwakeEnt,
+                fullPositions: seg.positions,
+                visiblePositions,
+              });
               if (s === activeHeadSegIdx) {
                 lastSegId = segId;
                 lastSegPositions = seg.positions;
@@ -3646,7 +3824,7 @@ export function buildOlivRenderBridgeSnippet() {
                 positions: lastSegPositions,
                 allSegments: validSegments,
                 dynamicProperty: lastSegDynamic,
-                waterlineHeightM: hVesselScene,
+                waterlineHeightM: hVesselWake,
                 hadLiveLayerSelection,
                 lastX: Number(finalVesselVert?.x) || 0,
                 lastY: Number(finalVesselVert?.y) || 0,
@@ -3701,7 +3879,7 @@ export function buildOlivRenderBridgeSnippet() {
               const depPos = Cesium.Cartesian3.fromDegrees(
                 firstLon,
                 firstLat,
-                hVesselScene,
+                hVesselWake,
                 undefined,
                 olivTakeoffPillWorldPos,
               );
@@ -3739,6 +3917,7 @@ export function buildOlivRenderBridgeSnippet() {
               olivTakeoffPillOffY = offY;
               olivSyncOriginPillOcclusionRect();
             }
+            const clippedWakeCount = olivUpdateVesselWakeHorizonClip();
             olivCraftBackfillState.vessel = {
               kind: 'vessel',
               id: String(id || ''),
@@ -3771,8 +3950,11 @@ export function buildOlivRenderBridgeSnippet() {
               hasAnchoredBillboard: false,
               statusBadge: String(statusBadge || ''),
               clampToGround: false,
-              waterlineHeightM: Math.round(hVesselScene * 100) / 100,
-              finalVertexAltM: Math.round(hVesselScene * 100) / 100,
+              waterlineHeightM: Math.round(hVesselWake * 100) / 100,
+              wakeWaterClearanceM: OLIV_VESSEL_WAKE_MIN_CLEARANCE_M,
+              hasDepthFailMaterial: true,
+              wakeHorizonClippedVertexCount: clippedWakeCount,
+              finalVertexAltM: Math.round(hVesselWake * 100) / 100,
               finalVertexLat: lastLat,
               finalVertexLon: lastLon,
               finalVertexCartesian: finalVesselVert
@@ -4802,6 +4984,9 @@ export function buildOlivRenderBridgeSnippet() {
         updateAircraftTrailSilhouetteClip(camOverride = null) {
           return olivUpdateAircraftTrailSilhouetteClip(camOverride);
         },
+        updateVesselWakeHorizonClip(camOverride = null) {
+          return olivUpdateVesselWakeHorizonClip(camOverride);
+        },
         pickScreenLatLon(clientX, clientY) {
           if (!olivBridge.isReady() || !viewer?.scene || !viewer?.camera) return null;
           if (!Number.isFinite(clientX) || !Number.isFinite(clientY)) return null;
@@ -5163,6 +5348,9 @@ export function buildOlivRenderBridgeSnippet() {
             olivTakeoffPillActive = false;
             olivTakeoffPillLabel = '';
             globalThis.__OLIV_CLEAR_CUSTOM_TRAIL_PILL_RECT__?.(isVessel ? 1 : -1);
+            if (isVessel) {
+              olivVesselSegmentRecords.length = 0;
+            }
             if (!isVessel) {
               olivAircraftBandRecords.length = 0;
               olivHideLiveTailBandEntities();
@@ -5301,10 +5489,26 @@ export function buildOlivRenderBridgeSnippet() {
           }
           return removed;
         },
-        declutterH3VaultLabels({ selectedNodeId = null, hoveredNodeId = null } = {}) {
+        declutterH3VaultLabels({
+          selectedNodeId = null,
+          hoveredNodeId = null,
+          force = false,
+          externalBoxes = null,
+        } = {}) {
           if (!olivBridge.isReady() || olivH3VaultNodeEntities.length === 0) {
             return { shown: 0, hidden: 0 };
           }
+          const nowMs = Date.now();
+          if (
+            !force &&
+            !selectedNodeId &&
+            !hoveredNodeId &&
+            nowMs - olivLastH3DeclutterMs < 250
+          ) {
+            return olivLastH3DeclutterResult;
+          }
+          olivLastH3DeclutterMs = nowMs;
+
           const camH = Number(
             viewer.camera?.positionCartographic?.height ??
               globalThis.__OLIV_CAMERA_ALTITUDE_M__ ??
@@ -5313,11 +5517,83 @@ export function buildOlivRenderBridgeSnippet() {
           const isOrbital = Number.isFinite(camH) && camH > 6_500_000;
           const scene = viewer.scene;
           const toWin = Cesium.SceneTransforms?.worldToWindowCoordinates;
-          const selId = selectedNodeId ? 'oliv-h3-node-' + String(selectedNodeId) : null;
-          const hovId = hoveredNodeId ? 'oliv-h3-node-' + String(hoveredNodeId) : null;
+          const canvasEl = viewer.scene?.canvas || viewer.canvas;
+          const vw =
+            Number(canvasEl?.clientWidth) ||
+            Number(globalThis.innerWidth) ||
+            1440;
+          const vh =
+            Number(canvasEl?.clientHeight) ||
+            Number(globalThis.innerHeight) ||
+            900;
+          const liveClockMinX = vw * 0.5 - 122;
+          const liveClockMaxX = vw * 0.5 + 122;
+          const liveClockMinY = vh - 112;
+          const selId = selectedNodeId
+            ? 'oliv-h3-node-' + String(selectedNodeId)
+            : null;
+          const hovId = hoveredNodeId
+            ? 'oliv-h3-node-' + String(hoveredNodeId)
+            : null;
           let placed = 0;
           let shown = 0;
           let hidden = 0;
+
+          // Phase 3B.3 (1G): Seed occupied screen rectangles from visible DOM
+          // aircraft/vessel/quake pills and optional explicit external boxes.
+          if (Array.isArray(externalBoxes)) {
+            for (let e = 0; e < externalBoxes.length && placed < 256; e += 1) {
+              const bx = externalBoxes[e];
+              if (!bx) continue;
+              const l = Number(bx.left ?? bx.minX ?? bx[0]);
+              const t = Number(bx.top ?? bx.minY ?? bx[1]);
+              const r = Number(bx.right ?? bx.maxX ?? bx[2]);
+              const b = Number(bx.bottom ?? bx.maxY ?? bx[3]);
+              if (
+                Number.isFinite(l) &&
+                Number.isFinite(t) &&
+                Number.isFinite(r) &&
+                Number.isFinite(b) &&
+                r > l &&
+                b > t
+              ) {
+                const base = placed * 4;
+                olivH3PlacedBoxes[base] = l - 4;
+                olivH3PlacedBoxes[base + 1] = t - 4;
+                olivH3PlacedBoxes[base + 2] = r + 4;
+                olivH3PlacedBoxes[base + 3] = b + 4;
+                placed += 1;
+              }
+            }
+          }
+          if (typeof document !== 'undefined' && placed < 220) {
+            const domPills = document.querySelectorAll?.(
+              '[class*="pill"]:not([hidden]), .cesium-widget [class*="label"]:not([hidden]), .cesium-widget [class*="badge"]:not([hidden])',
+            );
+            if (domPills && domPills.length > 0) {
+              for (let p = 0; p < domPills.length && placed < 220; p += 1) {
+                const el = domPills[p];
+                if (!el || el.closest?.('[hidden]')) continue;
+                const rect = el.getBoundingClientRect?.();
+                if (
+                  !rect ||
+                  rect.width < 12 ||
+                  rect.height < 10 ||
+                  rect.width > vw * 0.6 ||
+                  rect.height > vh * 0.35
+                ) {
+                  continue;
+                }
+                const base = placed * 4;
+                olivH3PlacedBoxes[base] = rect.left - 4;
+                olivH3PlacedBoxes[base + 1] = rect.top - 4;
+                olivH3PlacedBoxes[base + 2] = rect.right + 4;
+                olivH3PlacedBoxes[base + 3] = rect.bottom + 4;
+                placed += 1;
+              }
+            }
+          }
+
           for (let pass = 0; pass < 2; pass += 1) {
             for (let i = 0; i < olivH3VaultNodeEntities.length; i += 1) {
               const entry = olivH3VaultNodeEntities[i];
@@ -5370,7 +5646,18 @@ export function buildOlivRenderBridgeSnippet() {
               const minY = wy - 30;
               const maxX = wx + halfW;
               const maxY = wy - 6;
-              if ((wx < 330 && wy < 125) || (minX < 330 && maxX > 0 && minY < 125 && maxY > 0)) {
+              if (
+                minX < 12 ||
+                maxX > vw - 12 ||
+                minY < 108 ||
+                maxY > vh - 110 ||
+                (minX < liveClockMaxX &&
+                  maxX > liveClockMinX &&
+                  maxY > liveClockMinY &&
+                  minY < vh) ||
+                (wx < 330 && wy < 125) ||
+                (minX < 330 && maxX > 0 && minY < 125 && maxY > 0)
+              ) {
                 entry.entity.label.show = false;
                 hidden += 1;
                 continue;
@@ -5405,7 +5692,8 @@ export function buildOlivRenderBridgeSnippet() {
               }
             }
           }
-          return { shown, hidden };
+          olivLastH3DeclutterResult = { shown, hidden };
+          return olivLastH3DeclutterResult;
         },
         syncH3VaultOverlays({
           nodes = [],
@@ -5518,7 +5806,11 @@ export function buildOlivRenderBridgeSnippet() {
               highlighted: isHighlighted,
             });
           }
-          olivBridge.declutterH3VaultLabels({ selectedNodeId, hoveredNodeId });
+          olivBridge.declutterH3VaultLabels({
+            selectedNodeId,
+            hoveredNodeId,
+            force: true,
+          });
           olivRequestRender('oliv-h3-vault-sync');
           return olivH3VaultEntityIds.size;
         },
@@ -5834,6 +6126,186 @@ export function buildOlivRenderBridgeSnippet() {
           olivRequestRender('oliv-story-sync');
           return olivStoryEntityIds.size;
         },
+        clearOntologyGlobeArcs() {
+          if (!viewer?.entities) {
+            olivOntologyEntityIds.clear();
+            olivOntologyGlobeStats = {
+              active: false,
+              arcCount: 0,
+              nodeCount: 0,
+              entityCount: 0,
+            };
+            return 0;
+          }
+          const removed = olivOntologyEntityIds.size;
+          for (const prevId of olivOntologyEntityIds) {
+            viewer.entities.removeById(prevId);
+          }
+          olivOntologyEntityIds.clear();
+          olivOntologyGlobeStats = {
+            active: false,
+            arcCount: 0,
+            nodeCount: 0,
+            entityCount: 0,
+          };
+          if (removed > 0) {
+            olivRequestRender('oliv-ontology-arcs-clear');
+          }
+          return removed;
+        },
+        syncOntologyGlobeArcs({
+          anchor = null,
+          nodes = [],
+          links = [],
+          highlightedPathNodeIds = null,
+        } = {}) {
+          if (!olivBridge.isReady() || !viewer.entities) return 0;
+          for (const prevId of olivOntologyEntityIds) {
+            viewer.entities.removeById(prevId);
+          }
+          olivOntologyEntityIds.clear();
+
+          const pathSet =
+            highlightedPathNodeIds instanceof Set
+              ? highlightedPathNodeIds
+              : Array.isArray(highlightedPathNodeIds)
+                ? new Set(highlightedPathNodeIds.map(String))
+                : null;
+          const classColors = {
+            H3_CELL: '#00E5FF',
+            INFRASTRUCTURE_ASSET: '#38BDF8',
+            HISTORICAL_CHRONICLE: '#D4AF37',
+            CHRONOS_MIRROR_EPOCH: '#A855F7',
+            LIVE_SENSOR_ANOMALY: '#F97316',
+            SCRIPTORIUM_FORECAST: '#10B981',
+          };
+
+          const geoNodeById = new Map();
+          const listNodes = Array.isArray(nodes) ? nodes : [];
+          let renderedNodeCount = 0;
+          for (let i = 0; i < listNodes.length && renderedNodeCount < 64; i += 1) {
+            const n = listNodes[i];
+            if (!n || !Number.isFinite(Number(n.lat)) || !Number.isFinite(Number(n.lon))) {
+              continue;
+            }
+            const lat = Number(n.lat);
+            const lon = Number(n.lon);
+            const nid = String(n.key || n.id || i);
+            geoNodeById.set(nid, { ...n, lat, lon });
+            const isAnchor = Boolean(
+              anchor && String(anchor.key || anchor.id || '') === nid,
+            );
+            const inPath = Boolean(pathSet && pathSet.has(nid));
+            const hexCol = inPath
+              ? '#FACC15'
+              : n.color || classColors[n.nodeClass] || '#00E5FF';
+            const entId = 'oliv-onto-node-' + nid;
+            if (olivOntologyEntityIds.has(entId)) continue;
+            viewer.entities.add({
+              id: entId,
+              name: String(n.label || nid),
+              position: Cesium.Cartesian3.fromDegrees(
+                lon,
+                lat,
+                isAnchor ? 4800 : 3200,
+              ),
+              point: {
+                pixelSize: isAnchor ? 13 : inPath ? 11 : 8,
+                color: olivCssColor(hexCol, 0.96),
+                outlineColor: olivCssColor(inPath ? '#FFFFFF' : '#080C14', 1),
+                outlineWidth: isAnchor || inPath ? 2.5 : 1.5,
+                disableDepthTestDistance: Number.POSITIVE_INFINITY,
+              },
+            });
+            olivOntologyEntityIds.add(entId);
+            renderedNodeCount += 1;
+          }
+
+          const anchorLat = Number(anchor?.lat);
+          const anchorLon = Number(anchor?.lon);
+          const hasAnchor = Number.isFinite(anchorLat) && Number.isFinite(anchorLon);
+          const listLinks = Array.isArray(links) ? links : [];
+          let arcCount = 0;
+
+          const buildArcPositions = (latA, lonA, latB, lonB, steps = 20) => {
+            const distM = olivHaversineM(latA, lonA, latB, lonB);
+            if (!Number.isFinite(distM) || distM < 500) return null;
+            const apexM = Math.max(
+              18_000,
+              Math.min(680_000, distM * 0.14),
+            );
+            const dLon = olivShortestDeltaLon(lonA, lonB);
+            const out = [];
+            for (let s = 0; s <= steps; s += 1) {
+              const u = s / steps;
+              const pLat = latA + (latB - latA) * u;
+              const pLon = olivWrapLon180(lonA + dLon * u);
+              const altM = 3200 + Math.sin(Math.PI * u) * apexM;
+              out.push(Cesium.Cartesian3.fromDegrees(pLon, pLat, altM));
+            }
+            return out;
+          };
+
+          for (let i = 0; i < listLinks.length && arcCount < 48; i += 1) {
+            const lnk = listLinks[i];
+            if (!lnk) continue;
+            const src = geoNodeById.get(String(lnk.source || ''));
+            const tgt = geoNodeById.get(String(lnk.target || ''));
+            const fromLat = src ? src.lat : hasAnchor ? anchorLat : NaN;
+            const fromLon = src ? src.lon : hasAnchor ? anchorLon : NaN;
+            const toLat = tgt ? tgt.lat : NaN;
+            const toLon = tgt ? tgt.lon : NaN;
+            if (
+              !Number.isFinite(fromLat) ||
+              !Number.isFinite(fromLon) ||
+              !Number.isFinite(toLat) ||
+              !Number.isFinite(toLon)
+            ) {
+              continue;
+            }
+            const arcPts = buildArcPositions(fromLat, fromLon, toLat, toLon, 18);
+            if (!arcPts) continue;
+            const isPathEdge = Boolean(
+              pathSet &&
+                pathSet.has(String(lnk.source || '')) &&
+                pathSet.has(String(lnk.target || '')),
+            );
+            const arcColor = isPathEdge
+              ? '#FACC15'
+              : lnk.color ||
+                classColors[tgt?.nodeClass] ||
+                '#00E5FF';
+            const arcId = 'oliv-onto-arc-' + String(lnk.key || i);
+            if (olivOntologyEntityIds.has(arcId)) continue;
+            viewer.entities.add({
+              id: arcId,
+              name: String(lnk.relation || 'ONTOLOGY_LINK'),
+              polyline: {
+                positions: arcPts,
+                width: isPathEdge ? 3.2 : 1.9,
+                material: olivCssColor(arcColor, isPathEdge ? 0.96 : 0.72),
+                clampToGround: false,
+                ...(Cesium.ArcType?.NONE !== undefined
+                  ? { arcType: Cesium.ArcType.NONE }
+                  : {}),
+              },
+            });
+            olivOntologyEntityIds.add(arcId);
+            arcCount += 1;
+          }
+
+          olivOntologyGlobeStats = {
+            active: olivOntologyEntityIds.size > 0,
+            arcCount,
+            nodeCount: renderedNodeCount,
+            entityCount: olivOntologyEntityIds.size,
+          };
+          olivRequestRender('oliv-ontology-arcs');
+          return olivOntologyEntityIds.size;
+        },
+        getOntologyGlobeStats() {
+          return { ...olivOntologyGlobeStats };
+        },
         dispose() {
           try {
             viewer.scene?.preRender?.removeEventListener?.(
@@ -5842,6 +6314,17 @@ export function buildOlivRenderBridgeSnippet() {
           } catch {
             /* ignore listener teardown errors */
           }
+          delete globalThis.__OLIV_IS_IN_LIVE_CLOCK_ZONE__;
+          for (const prevId of olivOntologyEntityIds) {
+            viewer.entities?.removeById?.(prevId);
+          }
+          olivOntologyEntityIds.clear();
+          olivOntologyGlobeStats = {
+            active: false,
+            arcCount: 0,
+            nodeCount: 0,
+            entityCount: 0,
+          };
           for (const prevId of olivH3VaultEntityIds) {
             viewer.entities?.removeById?.(prevId);
           }
@@ -5884,6 +6367,7 @@ export function buildOlivRenderBridgeSnippet() {
             viewer.entities?.removeById?.(prevId);
           }
           olivVesselSegmentEntityIds.clear();
+          olivVesselSegmentRecords.length = 0;
           viewer.entities?.removeById?.('oliv-craft-backfill-aircraft');
           viewer.entities?.removeById?.('oliv-craft-backfill-aircraft-live-tail');
           viewer.entities?.removeById?.('oliv-craft-backfill-aircraft-origin');
@@ -6125,7 +6609,10 @@ export function buildOlivRenderBridgeSnippet() {
                     olivLiveCartoScratch,
                   );
                   if (headCarto && Number.isFinite(headCarto.height)) {
-                    const nextH = headCarto.height;
+                    const nextH = Math.max(
+                      headCarto.height,
+                      OLIV_VESSEL_WAKE_MIN_CLEARANCE_M,
+                    );
                     const prevH = Number.isFinite(vesRef.waterlineHeightM)
                       ? vesRef.waterlineHeightM
                       : 0;
@@ -6170,6 +6657,7 @@ export function buildOlivRenderBridgeSnippet() {
                 vesRef.lastX = p.x;
                 vesRef.lastY = p.y;
                 vesRef.lastZ = p.z;
+                olivUpdateVesselWakeHorizonClip();
                 if (!vesRef.dynamicProperty) {
                   const ent = viewer.entities?.getById?.(vesRef.entityId);
                   if (ent?.polyline) ent.polyline.positions = vesRef.positions;
@@ -6237,6 +6725,7 @@ export function buildOlivRenderBridgeSnippet() {
         olivUpdateDepHorizonVisibility();
         olivUpdateOriginArcHorizonClip();
         olivUpdateAircraftTrailSilhouetteClip();
+        olivUpdateVesselWakeHorizonClip();
         olivUpdatePickupDotVisibility();
         if (olivH3VaultNodeEntities.length > 0) {
           olivBridge.declutterH3VaultLabels();

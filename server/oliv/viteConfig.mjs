@@ -58,6 +58,7 @@ import {
   createOpenAiHudSummaryFallbackMiddleware,
 } from './geminiHudSummary.mjs';
 import { createOpenAqBridgeMiddleware } from './openAqBridge.mjs';
+import { createObjectOntologyMiddleware } from './ontology/objectOntologyGraph.mjs';
 import { createOmniProbeMiddleware } from './omniProbeRoutes.mjs';
 import {
   createHostCooldownBreaker,
@@ -353,6 +354,11 @@ export function olivServerPlugin(options = {}) {
     ...cacheOpt,
     anomalyScanner: anomalyHunter.scanner,
   });
+  const ontologyRoutes = createObjectOntologyMiddleware({
+    env,
+    anomalyScanner: anomalyHunter.scanner,
+    regionalHazardsScanner: regionalHazards.scanner,
+  });
   const archiveRoutes = createArchiveRoutesMiddleware({ env });
   const chronosChatEnrichment = createChronosChatEnrichmentMiddleware();
   const capabilities = createOlivCapabilitiesHandler({ env });
@@ -399,6 +405,7 @@ export function olivServerPlugin(options = {}) {
     server.middlewares.use('/api/oliv/archives', archiveRoutes);
     server.middlewares.use('/api/oliv/omni-probe', omniProbe);
     server.middlewares.use('/api/oliv/stream/deltas', sseDeltaStream);
+    server.middlewares.use('/api/oliv/ontology', ontologyRoutes);
     server.middlewares.use('/api/oliv/chronos', chronosRoutes);
     server.middlewares.use('/api/oliv/tracks', craftTracks);
     server.middlewares.use('/api/oliv/diagnostics', diagnostics);

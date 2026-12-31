@@ -512,7 +512,11 @@ export function createAnomalyHunterScanner({
       timeoutMs,
     });
 
-  const safeFetchJson = async (url, headers = {}) => {
+  const safeFetchJson = async (
+    url,
+    headers = {},
+    perReqTimeoutMs = timeoutMs,
+  ) => {
     if (typeof fetchImpl !== 'function') return null;
     try {
       const resp = await fetchImpl(url, {
@@ -521,7 +525,7 @@ export function createAnomalyHunterScanner({
           Accept: 'application/json',
           ...headers,
         },
-        signal: AbortSignal.timeout(timeoutMs),
+        signal: AbortSignal.timeout(perReqTimeoutMs),
       });
       if (!resp?.ok) return null;
       return await resp.json();
@@ -572,8 +576,9 @@ export function createAnomalyHunterScanner({
 
     const openAqKey = sanitizeEnvSecret(currentEnv.OPENAQ_API_KEY);
     const firmsKey = sanitizeEnvSecret(currentEnv.FIRMS_MAP_KEY);
+    const resilientFeedTimeoutMs = Math.max(timeoutMs, 3_800);
 
-    // Concurrent bounded 2,800 ms network probes via Promise.allSettled
+    // Concurrent bounded network probes via Promise.allSettled
     const [
       cneosRes,
       eonetRes,
@@ -581,6 +586,7 @@ export function createAnomalyHunterScanner({
       meteoQnhRes,
       safecastRes,
       openAqRes,
+      openMeteoAqRes,
       hazardsRes,
     ] = await Promise.allSettled([
       statelessOffline
@@ -611,6 +617,14 @@ export function createAnomalyHunterScanner({
         : safeFetchJson(
             `https://api.openaq.org/v3/locations?coordinates=${observerLat},${observerLon}&radius=25000&limit=10`,
             { 'X-API-Key': openAqKey },
+            resilientFeedTimeoutMs,
+          ),
+      statelessOffline
+        ? Promise.resolve(null)
+        : safeFetchJson(
+            `https://air-quality-api.open-meteo.com/v1/air-quality?latitude=${observerLat}&longitude=${observerLon}&current=sulphur_dioxide,aerosol_optical_depth,pm2_5`,
+            {},
+            resilientFeedTimeoutMs,
           ),
       hazardsScanner.scan({ forceRefresh }),
     ]);
@@ -625,6 +639,8 @@ export function createAnomalyHunterScanner({
       safecastRes.status === 'fulfilled' ? safecastRes.value : null;
     const openAqJson =
       openAqRes.status === 'fulfilled' ? openAqRes.value : null;
+    const openMeteoAqJson =
+      openMeteoAqRes.status === 'fulfilled' ? openMeteoAqRes.value : null;
     const hazards = hazardsRes.status === 'fulfilled' ? hazardsRes.value : null;
 
     const liveQnhHpa =
@@ -747,6 +763,7 @@ export function createAnomalyHunterScanner({
       qnhHpa: liveQnhHpa,
     });
     const obsH3 = resolveH3Pair(observerLat, observerLon);
+    const baroCoeffPctStr = (NMDB_BAROMETRIC_COEFF_PER_HPA * 100).toFixed(2);
     const feed03 = {
       id: 'feed_03_nmdb_cosmic_rays',
       feedNumber: 3,
@@ -757,7 +774,7 @@ export function createAnomalyHunterScanner({
         ? PROVENANCE.LIVE_REMOTE_200
         : PROVENANCE.REFERENCE_BASELINE,
       epistemicBadge: 'VERIFIED_TELEMETRY',
-      filterGate: `QNH=${nmdbGate.qnhHpa} hPa barometric correction (${NMDB_BAROMETRIC_COEFF_PER_HPA * 100}%/hPa)`,
+      filterGate: `QNH=${nmdbGate.qnhHpa} hPa barometric correction (${baroCoeffPctStr}%/hPa)`,
       barometricGate: nmdbGate,
       anomalyActive: nmdbGate.genuineCosmicAnomaly,
       events: [
@@ -771,19 +788,53 @@ export function createAnomalyHunterScanner({
       ],
     };
 
-    const openAqEvents =
-      Array.isArray(openAqJson?.results) && openAqJson.results.length > 0
-        ? openAqJson.results.slice(0, 5).map((loc, idx) => {
-            const lat = Number(loc.coordinates?.latitude ?? observerLat);
-            const lon = Number(loc.coordinates?.longitude ?? observerLon);
-            return {
-              id: `f04-openaq-${idx}`,
-              lat,
-              lon,
-              ...resolveH3Pair(lat, lon),
-              label: `OpenAQ ${loc.name || 'Station'} (non-volcanic SO2/aerosol)`,
-            };
-          })
+    const hasOpenAqLive =
+      Array.isArray(openAqJson?.results) && openAqJson.results.length > 0;
+    const meteoAqCurr =
+      openMeteoAqJson?.current && typeof openMeteoAqJson.current === 'object'
+        ? openMeteoAqJson.current
+        : null;
+    const hasOpenMeteoAqLive = Boolean(
+      meteoAqCurr &&
+      (Number.isFinite(Number(meteoAqCurr.sulphur_dioxide)) ||
+        Number.isFinite(Number(meteoAqCurr.aerosol_optical_depth)) ||
+        Number.isFinite(Number(meteoAqCurr.pm2_5))),
+    );
+    const openAqEvents = hasOpenAqLive
+      ? openAqJson.results.slice(0, 5).map((loc, idx) => {
+          const lat = Number(loc.coordinates?.latitude ?? observerLat);
+          const lon = Number(loc.coordinates?.longitude ?? observerLon);
+          return {
+            id: `f04-openaq-${idx}`,
+            lat,
+            lon,
+            ...resolveH3Pair(lat, lon),
+            source: 'openaq_v3',
+            label: `OpenAQ ${loc.name || 'Station'} (non-volcanic SO2/aerosol)`,
+          };
+        })
+      : hasOpenMeteoAqLive
+        ? [
+            {
+              id: 'f04-openmeteo-aq-obs',
+              lat: observerLat,
+              lon: observerLon,
+              ...obsH3,
+              source: 'open_meteo_air_quality',
+              so2UgM3: Number.isFinite(Number(meteoAqCurr.sulphur_dioxide))
+                ? Number(meteoAqCurr.sulphur_dioxide)
+                : null,
+              aerosolOpticalDepth: Number.isFinite(
+                Number(meteoAqCurr.aerosol_optical_depth),
+              )
+                ? Number(meteoAqCurr.aerosol_optical_depth)
+                : null,
+              pm25UgM3: Number.isFinite(Number(meteoAqCurr.pm2_5))
+                ? Number(meteoAqCurr.pm2_5)
+                : null,
+              label: `Open-Meteo Air Quality: SO2=${Number(meteoAqCurr.sulphur_dioxide ?? 0).toFixed(2)} ug/m3 · AOD=${Number(meteoAqCurr.aerosol_optical_depth ?? 0).toFixed(2)} · PM2.5=${Number(meteoAqCurr.pm2_5 ?? 0).toFixed(1)}`,
+            },
+          ]
         : [
             {
               id: 'f04-ref-tropomi-sa',
@@ -799,14 +850,21 @@ export function createAnomalyHunterScanner({
       feedNumber: 4,
       domain: 1,
       domainLabel: 'Atmospheric, Ionospheric & Radiation',
-      name: 'Sentinel-5P TROPOMI / OpenAQ Non-Volcanic SO2 & Aerosol',
+      name: 'Sentinel-5P TROPOMI / OpenAQ + Open-Meteo Non-Volcanic SO2 & Aerosol',
       provenance:
-        Array.isArray(openAqJson?.results) && openAqJson.results.length > 0
+        hasOpenAqLive || hasOpenMeteoAqLive
           ? PROVENANCE.LIVE_REMOTE_200
           : PROVENANCE.REFERENCE_BASELINE,
       epistemicBadge: 'VERIFIED_TELEMETRY',
-      filterGate: 'Volcanic plume mask & OPENAQ_API_KEY capability check',
-      anomalyActive: false,
+      filterGate: hasOpenAqLive
+        ? 'Volcanic plume mask & OpenAQ v3 live station telemetry'
+        : hasOpenMeteoAqLive
+          ? 'Volcanic plume mask & Open-Meteo keyless SO2/AOD/PM2.5 telemetry'
+          : 'Volcanic plume mask & OPENAQ_API_KEY / Open-Meteo fallback check',
+      anomalyActive:
+        hasOpenMeteoAqLive &&
+        (Number(meteoAqCurr?.sulphur_dioxide) >= 40 ||
+          Number(meteoAqCurr?.aerosol_optical_depth) >= 0.8),
       events: openAqEvents,
     };
 

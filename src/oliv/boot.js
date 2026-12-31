@@ -42,8 +42,10 @@ import {
   installMyLocationBeacon,
 } from './myLocation.mjs';
 import { installOmniProbe } from './omniProbe.mjs';
+import { installOntologyDrawer } from './ontologyDrawer.mjs';
 import { installOverlayStabilizer } from './overlayStabilizer.mjs';
 import { installPlacePinAnywhere } from './placePinAnywhere.mjs';
+import { installQuickGuideModal } from './quickGuideModal.mjs';
 import { installSimulacrumScrubber } from './simulacrumScrubber.mjs';
 import { installSseDeltaClient } from './sseDeltaClient.mjs';
 import { installSovereignVault } from './storageVault.mjs';
@@ -62,8 +64,10 @@ export {
   installMyLocationBeacon,
   installOlivBrandMotion,
   installOmniProbe,
+  installOntologyDrawer,
   installOverlayStabilizer,
   installPlacePinAnywhere,
+  installQuickGuideModal,
   installSimulacrumScrubber,
   installSovereignVault,
   installSseDeltaClient,
@@ -1696,6 +1700,36 @@ export function installCrestQuickMenu(
       storyBadge,
     );
 
+    const ontologyBadge = doc.createElement('span');
+    ontologyBadge.className = 'oliv-menu-badge';
+    ontologyBadge.setAttribute('data-active', 'true');
+    ontologyBadge.textContent = 'LINK'; // i18n-ignore: O.L.I.V. Object Ontology Graph badge
+    // i18n-ignore: O.L.I.V. Object Ontology Graph menu launcher
+    addItem(
+      'oliv-menu-ontology-graph',
+      'Object Ontology Graph',
+      async () => {
+        close();
+        await targetWindow.olivOntologyGraph?.open?.();
+      },
+      ontologyBadge,
+    );
+
+    const guideBadge = doc.createElement('span');
+    guideBadge.className = 'oliv-menu-badge';
+    guideBadge.setAttribute('data-active', 'true');
+    guideBadge.textContent = '? DEMO'; // i18n-ignore: O.L.I.V. Quick Guide badge
+    // i18n-ignore: O.L.I.V. Quick Guide & Demo Presets menu launcher
+    addItem(
+      'oliv-menu-quick-guide',
+      'Quick Guide & Demo Presets',
+      () => {
+        close();
+        targetWindow.olivQuickGuide?.open?.('overview');
+      },
+      guideBadge,
+    );
+
     const pinsVisBadge = doc.createElement('span');
     pinsVisBadge.id = 'oliv-menu-pins-vis-badge';
     pinsVisBadge.className = 'oliv-menu-badge';
@@ -2015,6 +2049,8 @@ export function bootOliv(targetWindow = globalThis) {
   const simulacrumScrubber = installSimulacrumScrubber(targetWindow);
   const anomalyLayer = installAnomalyLayer(targetWindow);
   const storyStudio = installStoryStudio(targetWindow);
+  const ontologyDrawer = installOntologyDrawer(targetWindow);
+  const quickGuideModal = installQuickGuideModal(targetWindow);
   const sseDeltaClient = installSseDeltaClient(targetWindow);
   const diagnosticsModal = installDiagnosticsModal(targetWindow);
   const chronosStudio = installChronosStudio(targetWindow, { vault });
@@ -2078,6 +2114,8 @@ export function bootOliv(targetWindow = globalThis) {
     simulacrumScrubber,
     anomalyLayer,
     storyStudio,
+    ontologyDrawer,
+    quickGuideModal,
     sseDeltaClient,
     diagnosticsModal,
     chronosStudio,
@@ -2088,6 +2126,8 @@ export function bootOliv(targetWindow = globalThis) {
       chronosStudio?.disconnect();
       diagnosticsModal?.disconnect();
       sseDeltaClient?.disconnect();
+      quickGuideModal?.disconnect();
+      ontologyDrawer?.disconnect();
       storyStudio?.disconnect();
       anomalyLayer?.disconnect();
       simulacrumScrubber?.disconnect();

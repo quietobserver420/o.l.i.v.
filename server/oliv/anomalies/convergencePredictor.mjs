@@ -211,9 +211,9 @@ export async function evaluateH3MultiDomainConvergence({
   });
 
   const nowIso = new Date(nowUtcMs).toISOString();
-  const targetWindowStart = new Date(nowUtcMs + 6 * 3_600_000).toISOString();
+  const targetWindowStart = new Date(nowUtcMs + 5 * 60_000).toISOString();
   const targetWindowEnd = new Date(
-    nowUtcMs + (6 + dtDays * 24) * 3_600_000,
+    nowUtcMs + dtDays * 86_400_000,
   ).toISOString();
 
   return {
@@ -272,6 +272,8 @@ export async function evaluateH3MultiDomainConvergence({
     },
     scriptoriumProposal: {
       engineId: 'EXPERIMENTAL_OPT_IN',
+      domainKind: 'H3_CONVERGENCE',
+      windowDays: dtDays,
       targetLabel: `H3 Convergence ${label || h3.res4} (${dtDays}d, p0=${villeStep.pMkt} -> p=${villeStep.pModel})`,
       createdAt: nowIso,
       targetWindowStart,

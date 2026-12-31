@@ -22,9 +22,14 @@ import { resolveH3Pair } from '../h3PlanetaryGrid.mjs';
 
 export const GA_FDSN_QUERY_URL =
   'https://earthquakes.ga.gov.au/fdsnws/event/1/query?format=text&minmagnitude=1.5&limit=80';
+export const USGS_AU_FDSN_QUERY_URL =
+  'https://earthquake.usgs.gov/fdsnws/event/1/query?format=geojson&minlatitude=-45&maxlatitude=-10&minlongitude=110&maxlongitude=156&minmagnitude=2.0&limit=40';
+export const IRIS_AU_FDSN_QUERY_URL =
+  'https://service.iris.edu/fdsnws/event/1/query?format=text&minlat=-45&maxlat=-10&minlon=110&maxlon=156&minmag=2.0&limit=40';
 export const SA_CFS_INCIDENTS_URL =
   'https://data.eso.sa.gov.au/prod/cfs/criimson/cfs_current_incidents.json';
 export const REGIONAL_HAZARDS_TIMEOUT_MS = 2_800;
+export const FDSN_RESILIENT_TIMEOUT_MS = 3_800;
 export const REGIONAL_HAZARDS_CACHE_TTL_MS = 6 * 60_000; // 6 minutes (5-10m budget)
 
 export const PROVENANCE = Object.freeze({
@@ -337,9 +342,52 @@ export function classifyEmergencyContact(contact = {}) {
   };
 }
 
+const FDSN_USER_AGENT = 'OLIV-Planetary-Engine/3.0';
+
 /**
- * Fetch & cache Geoscience Australia FDSN + SA CFS/AlertSA + Emergency Aviation
- * procedural markers (`2,800 ms` timeout, `6 min` TTL cache, explicit provenance).
+ * Parse USGS GeoJSON Australia-box earthquake FeatureCollection into the same
+ * canonical H3-tagged seismic event schema as GA FDSN.
+ */
+export function parseUsgsGeoJsonEarthquakes(rawJson) {
+  const features = Array.isArray(rawJson?.features) ? rawJson.features : [];
+  const events = [];
+  for (let i = 0; i < features.length && events.length < 40; i += 1) {
+    const f = features[i];
+    const coords = f?.geometry?.coordinates;
+    const props = f?.properties || {};
+    if (!Array.isArray(coords) || coords.length < 2) continue;
+    const lon = Number(coords[0]);
+    const lat = Number(coords[1]);
+    const depthKm = Number(coords[2]);
+    const magnitude = Number(props.mag);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) continue;
+    const h3 = resolveH3Pair(lat, lon);
+    events.push({
+      id: `usgs-${String(f.id || i)}`,
+      timeUtc: Number.isFinite(Number(props.time))
+        ? new Date(Number(props.time)).toISOString()
+        : new Date().toISOString(),
+      lat: Math.round(lat * 1e4) / 1e4,
+      lon: Math.round(lon * 1e4) / 1e4,
+      depthKm: Number.isFinite(depthKm) ? Math.round(depthKm * 10) / 10 : 10,
+      magnitude: Number.isFinite(magnitude)
+        ? Math.round(magnitude * 10) / 10
+        : 2.0,
+      magType: String(props.magType || 'ML'),
+      region: String(props.place || 'Australia (USGS)'),
+      h3Res4: h3.res4,
+      h3Res7: h3.res7,
+      source: 'usgs_au_fdsn',
+      provenance: PROVENANCE.LIVE_REMOTE_200,
+      epistemicBadge: 'VERIFIED_TELEMETRY',
+    });
+  }
+  return events;
+}
+
+/**
+ * Fetch & cache Geoscience Australia FDSN + USGS Australia-box + EarthScope
+ * IRIS FDSN + SA CFS/AlertSA + Emergency Aviation procedural markers.
  */
 export function createRegionalHazardsScanner({
   env = () => process.env,
@@ -372,17 +420,33 @@ export function createRegionalHazardsScanner({
 
     let gaEvents = [];
     let gaProvenance = PROVENANCE.REFERENCE_BASELINE;
+    let gaSourceEndpoint = 'reference_baseline';
     let cfsIncidents = [];
     let cfsProvenance = PROVENANCE.REFERENCE_BASELINE;
+    const fdsnTimeoutMs = Math.max(timeoutMs, FDSN_RESILIENT_TIMEOUT_MS);
 
     if (!statelessOffline && typeof fetchImpl === 'function') {
-      const [gaRes, cfsRes] = await Promise.allSettled([
+      const [gaRes, usgsRes, irisRes, cfsRes] = await Promise.allSettled([
         fetchImpl(GA_FDSN_QUERY_URL, {
           headers: {
-            'User-Agent': OLIV_PLANETARY_USER_AGENT,
+            'User-Agent': FDSN_USER_AGENT,
             Accept: 'text/plain',
           },
-          signal: AbortSignal.timeout(timeoutMs),
+          signal: AbortSignal.timeout(fdsnTimeoutMs),
+        }),
+        fetchImpl(USGS_AU_FDSN_QUERY_URL, {
+          headers: {
+            'User-Agent': FDSN_USER_AGENT,
+            Accept: 'application/json',
+          },
+          signal: AbortSignal.timeout(fdsnTimeoutMs),
+        }),
+        fetchImpl(IRIS_AU_FDSN_QUERY_URL, {
+          headers: {
+            'User-Agent': FDSN_USER_AGENT,
+            Accept: 'text/plain',
+          },
+          signal: AbortSignal.timeout(fdsnTimeoutMs),
         }),
         fetchImpl(SA_CFS_INCIDENTS_URL, {
           headers: {
@@ -400,6 +464,43 @@ export function createRegionalHazardsScanner({
           if (parsed.length > 0) {
             gaEvents = parsed;
             gaProvenance = PROVENANCE.LIVE_REMOTE_200;
+            gaSourceEndpoint = 'ga_fdsn';
+          }
+        } catch {
+          /* try USGS / IRIS fallback */
+        }
+      }
+
+      if (
+        gaEvents.length === 0 &&
+        usgsRes.status === 'fulfilled' &&
+        usgsRes.value?.ok
+      ) {
+        try {
+          const json = await usgsRes.value.json();
+          const parsed = parseUsgsGeoJsonEarthquakes(json);
+          if (parsed.length > 0) {
+            gaEvents = parsed;
+            gaProvenance = PROVENANCE.LIVE_REMOTE_200;
+            gaSourceEndpoint = 'usgs_au_fdsn';
+          }
+        } catch {
+          /* try IRIS fallback */
+        }
+      }
+
+      if (
+        gaEvents.length === 0 &&
+        irisRes.status === 'fulfilled' &&
+        irisRes.value?.ok
+      ) {
+        try {
+          const txt = await irisRes.value.text();
+          const parsed = parseGaFdsnText(txt);
+          if (parsed.length > 0) {
+            gaEvents = parsed.map((ev) => ({ ...ev, source: 'iris_au_fdsn' }));
+            gaProvenance = PROVENANCE.LIVE_REMOTE_200;
+            gaSourceEndpoint = 'iris_au_fdsn';
           }
         } catch {
           /* fall back to SA Flinders baseline */
@@ -491,6 +592,7 @@ export function createRegionalHazardsScanner({
       scannedAtUtc: new Date(nowMs).toISOString(),
       cacheStatus: 'MISS',
       gaSeismicProvenance: gaProvenance,
+      gaSourceEndpoint,
       saEmergencyProvenance: cfsProvenance,
       gaSeismicCount: gaEvents.length,
       saEmergencyCount: cfsIncidents.length,

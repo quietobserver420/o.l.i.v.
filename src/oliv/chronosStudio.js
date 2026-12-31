@@ -1033,6 +1033,9 @@ export function normalizeTelemetrySnapshot(rec = {}) {
     sha256: rec?.sha256 || null,
     createdAt: rec?.createdAt || null,
     targetWindowStart: rec?.targetWindowStart || null,
+    targetWindowEnd: rec?.targetWindowEnd || snap.targetWindowEnd || null,
+    windowDays: finiteOrNull(rec?.windowDays) ?? finiteOrNull(snap.windowDays),
+    domainKind: rec?.domainKind || snap.domainKind || null,
     outcome: rec?.outcome || 'PENDING',
   };
 }
@@ -1305,7 +1308,18 @@ export function installChronosStudio(
     const statusBadge = el(doc, 'span', {
       id: 'oliv-chronos-status-badge',
       className: 'ocs-badge ocs-badge-cyan',
-      textContent: 'PHASE 3B.2 · 8 ENGINES',
+      textContent: 'PHASE 3B.3 · 8 ENGINES',
+    });
+
+    const guideBtn = el(doc, 'button', {
+      id: 'oliv-chronos-guide-btn',
+      type: 'button',
+      className: 'ocs-btn ocs-btn-ghost',
+      'aria-label': 'Open Chronos Studio Quick Guide', // i18n-ignore: O.L.I.V. quick guide button
+      textContent: '? Guide', // i18n-ignore: O.L.I.V. quick guide button
+    });
+    guideBtn.addEventListener('click', () => {
+      void targetWindow.olivQuickGuide?.open?.('chronos');
     });
 
     const header = el(doc, 'header', { className: 'ocs-header' }, [
@@ -1322,6 +1336,7 @@ export function installChronosStudio(
       ]),
       el(doc, 'div', { className: 'ocs-header-actions' }, [
         statusBadge,
+        guideBtn,
         closeBtn,
       ]),
     ]);
@@ -1623,128 +1638,265 @@ export function installChronosStudio(
         return;
       }
 
-      const caution = res.smallMsrfCaution;
-      const topHit = res.topHits?.[0] || null;
-      const isYearUnit = res.unitScale === 'YEAR_UNIT';
-      const lockFwdBtn = el(doc, 'button', {
-        id: 'oliv-oph-lock-forward',
-        type: 'button',
-        className: 'ocs-btn ocs-btn-gold',
-        dataset: { lockScriptorium: 'ophis-forward' },
-        textContent: 'Lock to Scriptorium (SHA-256)',
-      });
-      lockFwdBtn.addEventListener('click', async () => {
-        const targetWindowStart = deriveFutureWindowIso(
-          isYearUnit ? null : topHit?.date,
-          24,
-        );
-        await registerForecast({
-          engineId: 'EXPERIMENTAL_OPT_IN',
-          targetLabel: `.oph ${res.name || nameInput.value.trim() || 'Projection'} -> ${topHit?.date || targetWindowStart.slice(0, 10)} (Score ${topHit?.score ?? 0})`,
-          targetWindowStart,
-          pMkt: 0.5,
-          deltaEta: 0.2,
-          killCriterion: `Layer ${res.layer} · ${isYearUnit ? 'YEAR_UNIT' : res.vortexToleranceMode} · Ville M_t <= 0.05 quarantine`,
-          telemetrySnapshot: {
-            ophisScore: Number(topHit?.score ?? 0),
-            hurst126d: macroData?.macroDca?.hurst126?.h ?? null,
-          },
-        });
-        switchTab('scriptorium');
-      });
+      let activeZHorizon = 'AFTER_LATEST_X';
+      let lastForwardOphisRes = null;
 
-      outputBox.appendChild(
-        el(doc, 'div', { className: 'ocs-item' }, [
-          el(doc, 'div', { className: 'ocs-row' }, [
-            el(doc, 'span', {
-              className: badgeClass(res.epistemicBadge),
-              textContent: res.epistemicBadge,
-            }),
-            el(doc, 'span', {
-              className: 'ocs-badge ocs-badge-cyan',
-              textContent: isYearUnit
-                ? '1 AXIAL ROTATION = 1 YEAR'
-                : `${res.vortexToleranceMode}`,
-            }),
-            !isYearUnit
-              ? el(doc, 'span', {
-                  className: caution?.cautionActive
-                    ? 'ocs-badge ocs-badge-exp'
-                    : 'ocs-badge ocs-badge-core',
-                  textContent: caution?.cautionActive
-                    ? `SMALL-MSRF <=45 LIVE-WIRE 0.5x [${caution.opposingSmallMsrfNumbers.join(',')}]`
-                    : 'SMALL-MSRF CLEAR (1.0x)',
-                })
-              : el(doc, 'span', {
-                  className: 'ocs-badge ocs-badge-exp',
-                  textContent: 'FRACTAL YEAR SCALE · 63-PAIR HOLO', // i18n-ignore: O.L.I.V. year unit badge
-                }),
-            lockFwdBtn,
-          ]),
-          el(doc, 'div', {
-            className: 'ocs-mono',
-            textContent: isYearUnit
-              ? `Scale=1 Axial Rotation = 1 Year · X=${res.xCount} years · Projected=${res.totalProjectedDates} Z-years · ${res.latencyMs}ms`
-              : `Layer=${res.layer} · X=${res.xCount} · Projected=${res.totalProjectedDates} dates · ${res.latencyMs}ms`,
-          }),
-        ]),
-      );
-      for (const hit of (res.topHits || []).slice(0, 8)) {
-        const tagLabels = (hit.sixFilterTags || [])
-          .map(
-            (t) =>
-              `${t.number}[${(t.matchedFamilies || []).join('/') || 'STD'}]`,
-          )
-          .join(', ');
-        const holoLabels = Array.isArray(hit.holoflectiveHits)
-          ? hit.holoflectiveHits
-              .slice(0, 4)
-              .map(
-                (h) => `${h.value}(${h.pair?.join('/') || h.classification})`,
-              )
-              .join(', ')
-          : '';
-        const macroLabels = Array.isArray(hit.macroAnchors)
-          ? hit.macroAnchors.join(', ')
-          : '';
+      const filterOphisTopHits = (res, horizon) => {
+        const list = Array.isArray(res?.topHits) ? res.topHits : [];
+        const isYr = res?.unitScale === 'YEAR_UNIT';
+        const nowYear = new Date().getUTCFullYear();
+        const todayIso = new Date().toISOString().slice(0, 10);
+        const xLatestYr = Number.isFinite(Number(res?.xLatestYear))
+          ? Number(res.xLatestYear)
+          : null;
+        const xLatestIso =
+          typeof res?.xLatestDate === 'string' && res.xLatestDate
+            ? res.xLatestDate
+            : null;
+        return list.filter((hit) => {
+          if (horizon === 'ALL') return true;
+          if (isYr) {
+            const yr = Number(hit.projectedYear);
+            if (!Number.isFinite(yr)) return true;
+            if (horizon === 'FUTURE_ONLY') return yr >= nowYear;
+            // Default: After Latest X (Z > X_last)
+            return xLatestYr === null ? true : yr > xLatestYr;
+          }
+          const dStr = String(hit.date || '').slice(0, 10);
+          if (horizon === 'FUTURE_ONLY') return dStr >= todayIso;
+          if (hit.afterLatestX !== undefined) return Boolean(hit.afterLatestX);
+          return xLatestIso === null ? true : dStr > xLatestIso;
+        });
+      };
+
+      const zHorizonModes = [
+        {
+          id: 'AFTER_LATEST_X',
+          btnId: 'oliv-oph-zfilter-after-x',
+          label: 'After Latest X (Z > X_last)', // i18n-ignore: O.L.I.V. Z-horizon filter pill
+        },
+        {
+          id: 'FUTURE_ONLY',
+          btnId: 'oliv-oph-zfilter-future',
+          label: 'Future Only (Z >= Current Year/Date)', // i18n-ignore: O.L.I.V. Z-horizon filter pill
+        },
+        {
+          id: 'ALL',
+          btnId: 'oliv-oph-zfilter-all',
+          label: 'All (Retro + Future)', // i18n-ignore: O.L.I.V. Z-horizon filter pill
+        },
+      ];
+
+      const renderFilteredForwardHits = (res) => {
+        outputBox.replaceChildren();
+        const caution = res.smallMsrfCaution;
+        const isYearUnit = res.unitScale === 'YEAR_UNIT';
+        const filteredHits = filterOphisTopHits(res, activeZHorizon);
+        const topHit = filteredHits[0] || res.topHits?.[0] || null;
+        const nowYear = new Date().getUTCFullYear();
+        const todayIso = new Date().toISOString().slice(0, 10);
+
+        const lockFwdBtn = el(doc, 'button', {
+          id: 'oliv-oph-lock-forward',
+          type: 'button',
+          className: 'ocs-btn ocs-btn-gold',
+          dataset: { lockScriptorium: 'ophis-forward' },
+          textContent: 'Lock to Scriptorium (SHA-256)',
+        });
+        lockFwdBtn.addEventListener('click', async () => {
+          const targetWindowStart = deriveFutureWindowIso(
+            isYearUnit ? null : topHit?.date,
+            24,
+          );
+          await registerForecast({
+            engineId: 'EXPERIMENTAL_OPT_IN',
+            domainKind: 'OBJECTIVE_EVENT',
+            targetLabel: `.oph ${res.name || nameInput.value.trim() || 'Projection'} -> ${topHit?.date || targetWindowStart.slice(0, 10)} (Score ${topHit?.score ?? 0})`,
+            targetWindowStart,
+            pMkt: 0.5,
+            deltaEta: 0.2,
+            killCriterion: `Layer ${res.layer} · ${isYearUnit ? 'YEAR_UNIT' : res.vortexToleranceMode} · Ville M_t <= 0.05 quarantine`,
+            telemetrySnapshot: {
+              ophisScore: Number(topHit?.score ?? 0),
+              hurst126d: macroData?.macroDca?.hurst126?.h ?? null,
+            },
+          });
+          switchTab('scriptorium');
+        });
+
+        const zFilterBar = el(doc, 'div', {
+          id: 'oliv-oph-zhorizon-bar',
+          className: 'ocs-row',
+          style: 'margin-top:4px;',
+        });
+        for (const zm of zHorizonModes) {
+          const zBtn = el(doc, 'button', {
+            id: zm.btnId,
+            type: 'button',
+            className: 'ocs-mp-chip',
+            dataset: { zHorizon: zm.id },
+            'aria-pressed': String(activeZHorizon === zm.id),
+            textContent: zm.label,
+          });
+          zBtn.addEventListener('click', () => {
+            activeZHorizon = zm.id;
+            if (lastForwardOphisRes) {
+              renderFilteredForwardHits(lastForwardOphisRes);
+            }
+          });
+          zFilterBar.appendChild(zBtn);
+        }
+
         outputBox.appendChild(
           el(doc, 'div', { className: 'ocs-item' }, [
             el(doc, 'div', { className: 'ocs-row' }, [
-              el(doc, 'strong', {
-                textContent: `${hit.date} · Score ${hit.score}`,
+              el(doc, 'span', {
+                className: badgeClass(res.epistemicBadge),
+                textContent: res.epistemicBadge,
               }),
               el(doc, 'span', {
                 className: 'ocs-badge ocs-badge-cyan',
-                textContent: `Hits ${hit.hitCount} · MSRF ${hit.msrfHits}`,
+                textContent: isYearUnit
+                  ? '1 AXIAL ROTATION = 1 YEAR'
+                  : `${res.vortexToleranceMode}`,
               }),
-              hit.hasTierVIIApex
+              !isYearUnit
                 ? el(doc, 'span', {
+                    className: caution?.cautionActive
+                      ? 'ocs-badge ocs-badge-exp'
+                      : 'ocs-badge ocs-badge-core',
+                    textContent: caution?.cautionActive
+                      ? `SMALL-MSRF <=45 LIVE-WIRE 0.5x [${caution.opposingSmallMsrfNumbers.join(',')}]`
+                      : 'SMALL-MSRF CLEAR (1.0x)',
+                  })
+                : el(doc, 'span', {
                     className: 'ocs-badge ocs-badge-exp',
-                    textContent: 'TIER VII APEX',
-                  })
-                : null,
-              macroLabels
-                ? el(doc, 'span', {
-                    className: 'ocs-badge ocs-badge-gold',
-                    textContent: `MACRO ${macroLabels}`, // i18n-ignore: O.L.I.V. macro anchor tag
-                  })
-                : null,
+                    textContent: 'FRACTAL YEAR SCALE · 63-PAIR HOLO', // i18n-ignore: O.L.I.V. year unit badge
+                  }),
+              lockFwdBtn,
             ]),
-            tagLabels
-              ? el(doc, 'div', {
-                  className: 'ocs-mono',
-                  textContent: `631-MSRF 6-Filter: ${tagLabels}`,
-                })
-              : null,
-            holoLabels
-              ? el(doc, 'div', {
-                  className: 'ocs-mono',
-                  textContent: `Holoflective Sums/Projections: ${holoLabels}`, // i18n-ignore: O.L.I.V. holoflective readout
-                })
-              : null,
+            el(doc, 'div', {
+              className: 'ocs-mono',
+              textContent: isYearUnit
+                ? `Scale=1 Axial Rotation = 1 Year · X=${res.xCount} years (X_last=${res.xLatestYear ?? '--'}) · Showing ${Math.min(12, filteredHits.length)}/${filteredHits.length} matching Z-years · ${res.latencyMs}ms`
+                : `Layer=${res.layer} · X=${res.xCount} (X_last=${res.xLatestDate ?? '--'}) · Showing ${Math.min(12, filteredHits.length)}/${filteredHits.length} matching dates · ${res.latencyMs}ms`,
+            }),
+            zFilterBar,
           ]),
         );
-      }
+
+        if (filteredHits.length === 0) {
+          outputBox.appendChild(
+            el(doc, 'div', {
+              className: 'ocs-item ocs-mono',
+              // i18n-ignore: O.L.I.V. empty filtered Z-horizon message
+              textContent:
+                'No projected Z-dates fall inside this Z-Horizon filter. Switch to "After Latest X" or "All (Retro + Future)".',
+            }),
+          );
+          return;
+        }
+
+        for (const hit of filteredHits.slice(0, 12)) {
+          const isForwardTarget = isYearUnit
+            ? Number(hit.projectedYear) >= nowYear
+            : String(hit.date || '').slice(0, 10) >= todayIso;
+          const isHalfYear = Boolean(
+            isYearUnit &&
+            (hit.isHalfYearFractal ||
+              (Number.isFinite(Number(hit.projectedYear)) &&
+                !Number.isInteger(Number(hit.projectedYear)))),
+          );
+          const tagLabels = (hit.sixFilterTags || [])
+            .map(
+              (t) =>
+                `${t.number}[${(t.matchedFamilies || []).join('/') || 'STD'}]`,
+            )
+            .join(', ');
+          const rawHoloTags = Array.isArray(hit.holoflectiveHits)
+            ? hit.holoflectiveHits.map(
+                (h) => `${h.value}(${h.pair?.join('/') || h.classification})`,
+              )
+            : [];
+          const holoLabels = [...new Set(rawHoloTags)].slice(0, 6).join(', ');
+          const macroLabels = Array.isArray(hit.macroAnchors)
+            ? hit.macroAnchors.join(', ')
+            : '';
+          const provLines = Array.isArray(hit.formulaProvenance)
+            ? hit.formulaProvenance.slice(0, 2)
+            : hit.primaryProvenance
+              ? [hit.primaryProvenance]
+              : [];
+
+          outputBox.appendChild(
+            el(
+              doc,
+              'div',
+              {
+                className: 'ocs-item',
+                dataset: {
+                  ophHitDate: String(hit.date || ''),
+                  ophForwardTarget: String(isForwardTarget),
+                },
+              },
+              [
+                el(doc, 'div', { className: 'ocs-row' }, [
+                  el(doc, 'strong', {
+                    textContent: `${hit.date}${isHalfYear ? ' (~Mid-Year)' : ''} · Score ${hit.score}`,
+                  }),
+                  el(doc, 'span', {
+                    className: isForwardTarget
+                      ? 'ocs-badge ocs-badge-core'
+                      : 'ocs-badge ocs-badge-exp',
+                    // i18n-ignore: O.L.I.V. forward vs retrodiction badge
+                    textContent: isForwardTarget
+                      ? '[FORWARD TARGET]'
+                      : '[RETRODICTION]',
+                  }),
+                  el(doc, 'span', {
+                    className: 'ocs-badge ocs-badge-cyan',
+                    textContent: `Hits ${hit.hitCount} · MSRF ${hit.msrfHits}`,
+                  }),
+                  hit.hasTierVIIApex
+                    ? el(doc, 'span', {
+                        className: 'ocs-badge ocs-badge-exp',
+                        textContent: 'TIER VII APEX',
+                      })
+                    : null,
+                  macroLabels
+                    ? el(doc, 'span', {
+                        className: 'ocs-badge ocs-badge-gold',
+                        textContent: `MACRO ${macroLabels}`, // i18n-ignore: O.L.I.V. macro anchor tag
+                      })
+                    : null,
+                ]),
+                provLines.length > 0
+                  ? el(doc, 'div', {
+                      className: 'ocs-mono ocs-formula-prov',
+                      style: 'color:#cbd5e1;',
+                      textContent: provLines.join(' · '),
+                    })
+                  : null,
+                tagLabels
+                  ? el(doc, 'div', {
+                      className: 'ocs-mono',
+                      textContent: `631-MSRF 6-Filter: ${tagLabels}`,
+                    })
+                  : null,
+                holoLabels
+                  ? el(doc, 'div', {
+                      className: 'ocs-mono',
+                      textContent: `Holoflective Sums/Projections: ${holoLabels}`, // i18n-ignore: O.L.I.V. holoflective readout
+                    })
+                  : null,
+              ],
+            ),
+          );
+        }
+      };
+
+      lastForwardOphisRes = res;
+      renderFilteredForwardHits(res);
     };
 
     let yearUnitScaleEnabled = false;
@@ -1759,8 +1911,8 @@ export function installChronosStudio(
       htmlFor: 'oliv-oph-dates',
       textContent: 'Historical X-Dates (YYYY-MM-DD, 8–15 recommended)',
     });
-    yearUnitToggleBtn.addEventListener('click', () => {
-      yearUnitScaleEnabled = !yearUnitScaleEnabled;
+    const setYearUnitScale = (enabled) => {
+      yearUnitScaleEnabled = Boolean(enabled);
       yearUnitToggleBtn.setAttribute(
         'aria-pressed',
         String(yearUnitScaleEnabled),
@@ -1773,6 +1925,9 @@ export function installChronosStudio(
       datesFieldLabel.textContent = yearUnitScaleEnabled
         ? 'Historical Years or Dates (e.g. 522, 1561, 1656.5, 2239 BCE, 1971 CE)'
         : 'Historical X-Dates (YYYY-MM-DD, 8–15 recommended)';
+    };
+    yearUnitToggleBtn.addEventListener('click', () => {
+      setYearUnitScale(!yearUnitScaleEnabled);
     });
 
     const executeForward = async () => {
@@ -1810,6 +1965,66 @@ export function installChronosStudio(
         renderOphisResult({ ok: false, error: err.message });
       }
     };
+
+    const tab1Presets = [
+      {
+        id: 'phoenix_1833_1908',
+        btnId: 'oliv-oph-preset-phoenix',
+        label: 'Preset: Phoenix Sky 1833–1908 (1d=1yr)', // i18n-ignore: O.L.I.V. Tab 1 preset chip
+        name: 'Phoenix Sky 1833–1908 (1d=1yr)',
+        yearUnit: true,
+        dates: '1833\n1859\n1902\n1908',
+      },
+      {
+        id: 'lisbon_1551_1755',
+        btnId: 'oliv-oph-preset-lisbon',
+        label: 'Preset: 1551–1755 Lisbon/Nuremberg (1d=1yr)', // i18n-ignore: O.L.I.V. Tab 1 preset chip
+        name: '1551–1755 Lisbon/Nuremberg (1d=1yr)',
+        yearUnit: true,
+        dates: '1551\n1561\n1656.5\n1752\n1755',
+      },
+      {
+        id: 'daily_8_sample',
+        btnId: 'oliv-oph-preset-daily',
+        label: 'Preset: Daily 8-Date Sample', // i18n-ignore: O.L.I.V. Tab 1 preset chip
+        name: 'Daily 8-Date Equinox/Solstice',
+        yearUnit: false,
+        dates:
+          '2024-03-14\n2024-06-21\n2024-09-22\n2024-12-21\n2025-03-20\n2025-06-21\n2025-09-22\n2025-12-21',
+      },
+    ];
+    const applyTab1Preset = async (presetId) => {
+      const p = tab1Presets.find((item) => item.id === presetId);
+      if (!p) return null;
+      nameInput.value = p.name;
+      datesArea.value = p.dates;
+      setYearUnitScale(p.yearUnit);
+      await executeForward();
+      return p;
+    };
+    const presetChipsRow = el(
+      doc,
+      'div',
+      {
+        id: 'oliv-oph-presets-row',
+        className: 'ocs-row',
+        style: 'margin-bottom:4px;',
+      },
+      tab1Presets.map((p) => {
+        const chip = el(doc, 'button', {
+          id: p.btnId,
+          type: 'button',
+          className: 'ocs-mp-chip',
+          dataset: { ophPreset: p.id },
+          textContent: p.label,
+        });
+        chip.addEventListener('click', () => {
+          void applyTab1Preset(p.id);
+        });
+        return chip;
+      }),
+    );
+    refs.applyTab1Preset = applyTab1Preset;
 
     const executeZInversion = async () => {
       try {
@@ -1887,6 +2102,12 @@ export function installChronosStudio(
       className: 'ocs-btn',
       textContent: 'View Cell in Tab 3', // i18n-ignore: O.L.I.V. Chronos pin target
     });
+    const pinOpenOntologyBtn = el(doc, 'button', {
+      id: 'oliv-chronos-pin-open-ontology',
+      type: 'button',
+      className: 'ocs-btn',
+      textContent: 'Open Ontology', // i18n-ignore: O.L.I.V. Chronos pin ontology bridge
+    });
     const pinDismissBtn = el(doc, 'button', {
       id: 'oliv-chronos-pin-dismiss',
       type: 'button',
@@ -1955,12 +2176,24 @@ export function installChronosStudio(
         el(doc, 'div', { className: 'ocs-row' }, [
           pinAppendDateBtn,
           pinViewCsepBtn,
+          pinOpenOntologyBtn,
         ]),
       ],
     );
 
     pinDismissBtn.addEventListener('click', () => {
       pinTargetCard.hidden = true;
+    });
+    pinOpenOntologyBtn.addEventListener('click', () => {
+      if (!activeGeodeticMeta) return;
+      const meta = { ...activeGeodeticMeta };
+      close();
+      void targetWindow.olivOntologyGraph?.open?.({
+        lat: meta.lat,
+        lon: meta.lon,
+        label: meta.label,
+        h3Res4: meta.h3Res4,
+      });
     });
     pinAppendDateBtn.addEventListener('click', () => {
       const candidate =
@@ -2359,6 +2592,7 @@ export function installChronosStudio(
           ]),
           el(doc, 'div', { className: 'ocs-field' }, [
             datesFieldLabel,
+            presetChipsRow,
             datesArea,
           ]),
           el(doc, 'div', { className: 'ocs-row' }, [yearUnitToggleBtn]),
@@ -3386,6 +3620,9 @@ export function installChronosStudio(
     engineId,
     targetLabel,
     targetWindowStart,
+    targetWindowEnd = null,
+    windowDays = null,
+    domainKind = null,
     pMkt = 0.5,
     deltaEta = 0.25,
     killCriterion = 'Wald M_t <= 0.05 decay quarantine',
@@ -3399,11 +3636,25 @@ export function installChronosStudio(
         'Strict pre-registration rule: createdAt must be strictly earlier than targetWindowStart.',
       );
     }
+    const endMs = targetWindowEnd ? Date.parse(targetWindowEnd) : Number.NaN;
+    const canonicalWindowEnd =
+      Number.isFinite(endMs) && endMs > startMs
+        ? new Date(endMs).toISOString()
+        : null;
+    const resolvedWindowDays =
+      Number.isFinite(Number(windowDays)) && Number(windowDays) > 0
+        ? Math.round(Number(windowDays))
+        : canonicalWindowEnd
+          ? Math.max(1, Math.round((endMs - startMs) / 86_400_000))
+          : null;
     const corePayload = {
       engineId: String(engineId || 'ENG_01_AFLW_CONSENSUS_HAWKES_ML'),
       targetLabel: String(targetLabel || 'Forward Planetary Forecast').trim(),
       createdAt,
       targetWindowStart: new Date(startMs).toISOString(),
+      ...(canonicalWindowEnd ? { targetWindowEnd: canonicalWindowEnd } : {}),
+      ...(resolvedWindowDays ? { windowDays: resolvedWindowDays } : {}),
+      ...(domainKind ? { domainKind: String(domainKind) } : {}),
       pMkt: clampProb(Number(pMkt)),
       deltaEta: Number.isFinite(Number(deltaEta)) ? Number(deltaEta) : 0.25,
       killCriterion: String(killCriterion || '').trim(),
@@ -3437,6 +3688,9 @@ export function installChronosStudio(
   const gradeForecast = async (recordId, outcome, clvOrOpts = null) => {
     const rec = scriptoriumRecords.find((r) => r.id === recordId);
     if (!rec) return null;
+    if (String(rec.outcome || 'PENDING').toUpperCase() !== 'PENDING') {
+      return rec;
+    }
     rec.outcome = String(outcome || 'PENDING').toUpperCase();
     rec.gradedAt = new Date().toISOString();
     const snap = normalizeTelemetrySnapshot(rec);
@@ -3820,53 +4074,84 @@ export function installChronosStudio(
       const nowMs = Date.now();
       for (const rec of scriptoriumRecords.slice(0, 40)) {
         const snap = normalizeTelemetrySnapshot(rec);
-        const closeOddsIn = el(doc, 'input', {
-          type: 'number',
-          step: '0.01',
-          className: 'ocs-grade-input',
-          placeholder: 'Close Odds', // i18n-ignore: O.L.I.V. Chronos Studio grading input
-          value: snap.closeOdds !== null ? String(snap.closeOdds) : '',
-          dataset: { closeOddsFor: rec.id },
-        });
-        const closeLineIn = el(doc, 'input', {
-          type: 'number',
-          step: '0.5',
-          className: 'ocs-grade-input',
-          placeholder: 'Close Line', // i18n-ignore: O.L.I.V. Chronos Studio grading input
-          value: snap.closeLine !== null ? String(snap.closeLine) : '',
-          dataset: { closeLineFor: rec.id },
-        });
+        const recStatus = String(rec.outcome || 'PENDING').toUpperCase();
+        const isLockedStatus = recStatus !== 'PENDING';
+        const domainKind = String(
+          rec.domainKind || snap.domainKind || '',
+        ).toUpperCase();
+        const engIdUpper = String(rec.engineId || '').toUpperCase();
+        const isSportsCard =
+          /^ENG_0[1-6]\b/.test(engIdUpper) &&
+          domainKind !== 'H3_CONVERGENCE' &&
+          domainKind !== 'OBJECTIVE_EVENT';
+
+        const closeOddsIn = isSportsCard
+          ? el(doc, 'input', {
+              type: 'number',
+              step: '0.01',
+              className: 'ocs-grade-input',
+              placeholder: 'Close Odds', // i18n-ignore: O.L.I.V. Chronos Studio grading input
+              value: snap.closeOdds !== null ? String(snap.closeOdds) : '',
+              disabled: isLockedStatus,
+              dataset: { closeOddsFor: rec.id },
+            })
+          : null;
+        const closeLineIn = isSportsCard
+          ? el(doc, 'input', {
+              type: 'number',
+              step: '0.5',
+              className: 'ocs-grade-input',
+              placeholder: 'Close Line', // i18n-ignore: O.L.I.V. Chronos Studio grading input
+              value: snap.closeLine !== null ? String(snap.closeLine) : '',
+              disabled: isLockedStatus,
+              dataset: { closeLineFor: rec.id },
+            })
+          : null;
         const collectGradeOpts = () => ({
-          closeOdds: closeOddsIn.value.trim()
-            ? Number(closeOddsIn.value)
-            : null,
-          closeLine: closeLineIn.value.trim()
-            ? Number(closeLineIn.value)
-            : null,
+          closeOdds:
+            closeOddsIn && closeOddsIn.value.trim()
+              ? Number(closeOddsIn.value)
+              : null,
+          closeLine:
+            closeLineIn && closeLineIn.value.trim()
+              ? Number(closeLineIn.value)
+              : null,
         });
+        const lockedBtnStyle = isLockedStatus
+          ? 'opacity:0.42;pointer-events:none;'
+          : null;
         const hitBtn = el(doc, 'button', {
           type: 'button',
           className: 'ocs-btn',
+          disabled: isLockedStatus,
+          ...(lockedBtnStyle ? { style: lockedBtnStyle } : {}),
           dataset: { gradeId: rec.id, gradeOutcome: 'HIT' },
           textContent: 'HIT',
         });
         const missBtn = el(doc, 'button', {
           type: 'button',
           className: 'ocs-btn ocs-btn-danger',
+          disabled: isLockedStatus,
+          ...(lockedBtnStyle ? { style: lockedBtnStyle } : {}),
           dataset: { gradeId: rec.id, gradeOutcome: 'MISS' },
           textContent: 'MISS',
         });
         const pushBtn = el(doc, 'button', {
           type: 'button',
           className: 'ocs-btn ocs-btn-ghost',
+          disabled: isLockedStatus,
+          ...(lockedBtnStyle ? { style: lockedBtnStyle } : {}),
           dataset: { gradeId: rec.id, gradeOutcome: 'PUSH' },
           textContent: 'PUSH',
         });
-        const voidAllowed = canVoidForecast(rec, nowMs);
+        const voidAllowed = !isLockedStatus && canVoidForecast(rec, nowMs);
         const voidBtn = el(doc, 'button', {
           type: 'button',
           className: 'ocs-btn ocs-btn-ghost',
           disabled: !voidAllowed,
+          ...(!voidAllowed
+            ? { style: 'opacity:0.42;pointer-events:none;' }
+            : {}),
           // i18n-ignore: O.L.I.V. Scriptorium void guard tooltip
           title: voidAllowed
             ? 'Void pending prediction before targetWindowStart'
@@ -3874,20 +4159,20 @@ export function installChronosStudio(
           dataset: { voidId: rec.id, voidAllowed: String(voidAllowed) },
           textContent: 'Void Pending',
         });
-        hitBtn.addEventListener(
-          'click',
-          () => void gradeForecast(rec.id, 'HIT', collectGradeOpts()),
-        );
-        missBtn.addEventListener(
-          'click',
-          () => void gradeForecast(rec.id, 'MISS', collectGradeOpts()),
-        );
-        pushBtn.addEventListener(
-          'click',
-          () => void gradeForecast(rec.id, 'PUSH', collectGradeOpts()),
-        );
+        hitBtn.addEventListener('click', () => {
+          if (isLockedStatus) return;
+          void gradeForecast(rec.id, 'HIT', collectGradeOpts());
+        });
+        missBtn.addEventListener('click', () => {
+          if (isLockedStatus) return;
+          void gradeForecast(rec.id, 'MISS', collectGradeOpts());
+        });
+        pushBtn.addEventListener('click', () => {
+          if (isLockedStatus) return;
+          void gradeForecast(rec.id, 'PUSH', collectGradeOpts());
+        });
         voidBtn.addEventListener('click', () => {
-          if (canVoidForecast(rec, Date.now())) {
+          if (!isLockedStatus && canVoidForecast(rec, Date.now())) {
             void voidForecast(rec.id);
           }
         });
@@ -3896,12 +4181,24 @@ export function installChronosStudio(
           snap.lineAdjustedClv !== null
             ? ` · CLV=${snap.lineAdjustedClv}%`
             : '';
+        const winEnd = rec.targetWindowEnd || snap.targetWindowEnd || null;
+        const winDays = rec.windowDays || snap.windowDays || null;
+        const windowDisplay = winEnd
+          ? `Created ${rec.createdAt} < ${rec.targetWindowStart} → ${winEnd}${winDays ? ` (${winDays}d)` : ''}`
+          : `Created ${rec.createdAt} < Window ${rec.targetWindowStart}`;
 
         ledgerList.appendChild(
           el(
             doc,
             'div',
-            { className: 'ocs-item', dataset: { recordId: rec.id } },
+            {
+              className: 'ocs-item',
+              dataset: {
+                recordId: rec.id,
+                recordStatus: recStatus,
+                sportsCard: String(isSportsCard),
+              },
+            },
             [
               el(doc, 'div', { className: 'ocs-row' }, [
                 el(doc, 'strong', { textContent: rec.targetLabel }),
@@ -3916,16 +4213,21 @@ export function installChronosStudio(
               ]),
               el(doc, 'div', {
                 className: 'ocs-mono',
-                textContent: `SHA-256: ${rec.sha256} · pMkt=${rec.pMkt}${clvNote} · Created ${rec.createdAt} < Window ${rec.targetWindowStart}`,
+                textContent: `SHA-256: ${rec.sha256} · pMkt=${rec.pMkt}${clvNote} · ${windowDisplay}`,
               }),
-              el(doc, 'div', { className: 'ocs-row' }, [
-                closeOddsIn,
-                closeLineIn,
-                hitBtn,
-                missBtn,
-                pushBtn,
-                voidBtn,
-              ]),
+              el(
+                doc,
+                'div',
+                { className: 'ocs-row' },
+                [
+                  closeOddsIn,
+                  closeLineIn,
+                  hitBtn,
+                  missBtn,
+                  pushBtn,
+                  voidBtn,
+                ].filter(Boolean),
+              ),
             ],
           ),
         );
@@ -4443,6 +4745,8 @@ export function installChronosStudio(
       targetWindow.olivSimulacrumScrubber?.close?.();
       targetWindow.olivAnomalyHunter?.close?.();
       targetWindow.olivStoryStudio?.close?.();
+      targetWindow.olivOntologyGraph?.close?.();
+      targetWindow.olivQuickGuide?.close?.();
     } catch {
       /* non-fatal */
     }
@@ -4459,6 +4763,8 @@ export function installChronosStudio(
       'oliv-simulacrum-scrubber',
       'oliv-anomaly-hunter-drawer',
       'oliv-story-studio-drawer',
+      'oliv-ontology-drawer',
+      'oliv-quick-guide-modal',
       'oliv-crest-menu',
     ];
     for (const mid of modalIdsToHide) {
@@ -4648,6 +4954,10 @@ export function installChronosStudio(
     getVilleSummary: () => computeClientVilleEProcess(scriptoriumRecords),
     getLastSportsScan: () => lastSportsScan,
     getScriptoriumRecords: () => [...scriptoriumRecords],
+    runTab1Preset: async (presetId) => {
+      await open('ophis');
+      return refs.applyTab1Preset?.(presetId) || null;
+    },
     disconnect() {
       if (disposed) return;
       disposed = true;

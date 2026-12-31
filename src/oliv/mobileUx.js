@@ -985,13 +985,13 @@ body[data-oliv-toast-active='true'] #global-loading-status {
     justify-content: space-between;
     gap: 8px;
     width: 100%;
-    margin: 6px 0 6px;
-    padding: 9px 11px;
-    border-radius: 10px;
+    margin: 4px 0 5px;
+    padding: 7px 10px;
+    border-radius: 9px;
     border: 1px solid rgba(212, 175, 55, 0.56);
     background: linear-gradient(135deg, rgba(10, 18, 32, 0.96), rgba(0, 229, 255, 0.16));
     color: #f8fafc;
-    font: 700 11.5px/1.2 var(--font-mono, ui-monospace, monospace);
+    font: 700 11px/1.2 var(--font-mono, ui-monospace, monospace);
     letter-spacing: 0.04em;
     cursor: pointer;
     box-sizing: border-box;
@@ -1000,9 +1000,9 @@ body[data-oliv-toast-active='true'] #global-loading-status {
   body.mobile-shell[data-mobile-sheet='layers'][data-oliv-tools-tab='true'] #left-panel-stack > #oliv-tools-secondary-grid {
     display: grid !important;
     grid-template-columns: repeat(2, minmax(0, 1fr));
-    gap: 6px;
+    gap: 5px;
     width: 100%;
-    margin: 0 0 8px;
+    margin: 0 0 6px;
     box-sizing: border-box;
   }
   #oliv-tools-secondary-grid > button {
@@ -1012,12 +1012,12 @@ body[data-oliv-toast-active='true'] #global-loading-status {
     gap: 4px;
     width: 100%;
     min-width: 0;
-    padding: 7px 8px;
-    border-radius: 9px;
+    padding: 6px 7px;
+    border-radius: 8px;
     border: 1px solid rgba(0, 229, 255, 0.34);
     background: rgba(10, 18, 32, 0.94);
     color: #f8fafc;
-    font: 700 10px/1.2 var(--font-mono, ui-monospace, monospace);
+    font: 700 9.5px/1.18 var(--font-mono, ui-monospace, monospace);
     letter-spacing: 0.02em;
     cursor: pointer;
     box-sizing: border-box;
@@ -2087,6 +2087,8 @@ export function installOlivMobileUx(targetWindow = globalThis) {
         'oliv-story-studio-drawer',
         () => targetWindow.olivStoryStudio?.close?.(),
       ],
+      ['oliv-ontology-drawer', () => targetWindow.olivOntologyGraph?.close?.()],
+      ['oliv-quick-guide-modal', () => targetWindow.olivQuickGuide?.close?.()],
       ['oliv-omni-probe-drawer', () => targetWindow.olivOmniProbe?.close?.()],
       [
         'oliv-pins-manager-drawer',
@@ -2242,6 +2244,22 @@ export function installOlivMobileUx(targetWindow = globalThis) {
       '#f43f5e',
       'Open 4D Black-Box Story Studio', // i18n-ignore: O.L.I.V. mobile UX
       () => targetWindow.olivStoryStudio?.open?.(),
+    );
+    addGridLauncher(
+      'oliv-tools-ontology-launcher',
+      'Ontology Graph', // i18n-ignore: O.L.I.V. mobile UX
+      'LINK', // i18n-ignore: O.L.I.V. mobile UX
+      '#a855f7',
+      'Open Object Ontology Graph', // i18n-ignore: O.L.I.V. mobile UX
+      () => targetWindow.olivOntologyGraph?.open?.(),
+    );
+    addGridLauncher(
+      'oliv-tools-quick-guide-launcher',
+      'Quick Guide & Demos', // i18n-ignore: O.L.I.V. mobile UX
+      '?', // i18n-ignore: O.L.I.V. mobile UX
+      '#fde68a',
+      'Open Quick Guide and 1-Tap Demo Presets', // i18n-ignore: O.L.I.V. mobile UX
+      () => targetWindow.olivQuickGuide?.open?.('overview'),
     );
   };
 

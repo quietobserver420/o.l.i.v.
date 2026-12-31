@@ -180,6 +180,9 @@ const SCRUBBER_CSS = `
   border: 1px solid rgba(148, 163, 184, 0.22);
   font-size: 10px;
   line-height: 1.38;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  word-break: break-word;
 }
 #${DRAWER_ID} .oss-card strong {
   display: block;
@@ -188,15 +191,55 @@ const SCRUBBER_CSS = `
   color: #d4af37;
   margin-bottom: 2px;
 }
+#${DRAWER_ID} .oss-holo-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 4px;
+  min-width: 0;
+}
+#${DRAWER_ID} .oss-holo-chip {
+  display: inline-block;
+  padding: 2px 6px;
+  border-radius: 999px;
+  border: 1px solid rgba(212, 175, 55, 0.55);
+  background: rgba(212, 175, 55, 0.14);
+  color: #fde68a;
+  font-size: 9px;
+  font-weight: 700;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+#${DRAWER_ID} .oss-slider-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 4px;
+}
+#${DRAWER_ID} .oss-slider-row .oss-range {
+  flex: 1 1 auto;
+  margin: 0;
+}
+#${DRAWER_ID} .oss-step-btn {
+  flex: 0 0 auto;
+  padding: 4px 8px;
+  font-size: 9.5px;
+}
 #${DRAWER_ID} .oss-matches {
   display: flex;
   flex-direction: column;
   gap: 5px;
-  max-height: 132px;
+  max-height: 164px;
   overflow-y: auto;
+  overscroll-behavior: contain;
+}
+#${DRAWER_ID} .oss-match-row {
+  display: flex;
+  align-items: stretch;
+  gap: 5px;
 }
 #${DRAWER_ID} .oss-match-item {
-  width: 100%;
+  flex: 1 1 auto;
+  min-width: 0;
   text-align: left;
   appearance: none;
   border: 1px solid rgba(212, 175, 55, 0.26);
@@ -206,6 +249,13 @@ const SCRUBBER_CSS = `
   color: #f8fafc;
   font: 600 10px/1.32 var(--font-mono, ui-monospace, monospace);
   cursor: pointer;
+  overflow-wrap: anywhere;
+}
+#${DRAWER_ID} .oss-match-onto {
+  flex: 0 0 auto;
+  border-radius: 8px;
+  padding: 4px 7px;
+  font-size: 9px;
 }
 #${DRAWER_ID} .oss-input {
   width: 78px;
@@ -215,6 +265,19 @@ const SCRUBBER_CSS = `
   background: rgba(11, 18, 32, 0.95);
   color: #f8fafc;
   font: 600 10px/1.2 var(--font-mono, ui-monospace, monospace);
+}
+@media (max-width: 767px) {
+  #${DRAWER_ID} {
+    left: 8px;
+    right: 8px;
+    transform: none;
+    width: auto;
+    bottom: 60px;
+    max-height: calc(100dvh - 168px);
+    overflow-y: auto;
+    padding-bottom: 16px;
+    overscroll-behavior: contain;
+  }
 }
 `;
 
@@ -262,13 +325,22 @@ export function installSimulacrumScrubber(
     titleWrap.append(
       createOlivNode(doc, 'div', {
         className: 'oss-kicker',
-        textContent: "PHASE 3B.2 · T' = 2E - T PALINDROMIC SCRUBBER", // i18n-ignore: O.L.I.V. 4D scrubber
+        textContent: "PHASE 3B.3 · T' = 2E - T PALINDROMIC SCRUBBER", // i18n-ignore: O.L.I.V. 4D scrubber
       }),
       createOlivNode(doc, 'h4', {
         className: 'oss-title',
         textContent: 'MOVING FORWARD IN REVERSE (2020–2106)', // i18n-ignore: O.L.I.V. 4D scrubber
       }),
     );
+    const headActions = createOlivNode(doc, 'div', { className: 'oss-row' });
+    const guideBtn = createOlivNode(doc, 'button', {
+      id: 'oliv-scrubber-guide-btn',
+      type: 'button',
+      className: 'oss-btn oss-btn--ghost',
+      'data-action': 'open-guide',
+      'aria-label': 'Open 4D Scrubber Quick Guide', // i18n-ignore: O.L.I.V. quick guide button
+      textContent: '? Guide', // i18n-ignore: O.L.I.V. quick guide button
+    });
     const closeBtn = createOlivNode(doc, 'button', {
       type: 'button',
       className: 'oss-btn oss-btn--ghost',
@@ -276,11 +348,12 @@ export function installSimulacrumScrubber(
       'aria-label': 'Close 4D Scrubber', // i18n-ignore: O.L.I.V. 4D scrubber
       textContent: 'CLOSE', // i18n-ignore: O.L.I.V. 4D scrubber
     });
-    head.append(titleWrap, closeBtn);
+    headActions.append(guideBtn, closeBtn);
+    head.append(titleWrap, headActions);
 
     const body = createOlivNode(doc, 'div', { className: 'oss-body' });
 
-    // Touch-isolated SVG dual-cursor track + range slider
+    // Touch-isolated SVG dual-cursor track + range slider + -1y/+1y fine steppers
     const trackWrap = createOlivNode(doc, 'div', {
       id: 'oliv-scrubber-track',
       className: 'oss-track-wrap',
@@ -292,6 +365,17 @@ export function installSimulacrumScrubber(
     svg.setAttribute('aria-label', 'Dual-Cursor Palindromic Timeline'); // i18n-ignore: O.L.I.V. 4D scrubber
     trackWrap.appendChild(svg);
 
+    const sliderRow = createOlivNode(doc, 'div', {
+      className: 'oss-slider-row',
+    });
+    const stepMinusBtn = createOlivNode(doc, 'button', {
+      id: 'oliv-scrubber-step-minus',
+      type: 'button',
+      className: 'oss-btn oss-btn--ghost oss-step-btn',
+      'data-action': 'step-minus-1y',
+      'aria-label': 'Step Forward Year Backward 1 Year', // i18n-ignore: O.L.I.V. scrubber fine step
+      textContent: '-1y', // i18n-ignore: O.L.I.V. scrubber fine step
+    });
     const rangeInput = createOlivNode(doc, 'input', {
       id: 'oliv-scrubber-range',
       type: 'range',
@@ -302,7 +386,16 @@ export function installSimulacrumScrubber(
       value: String(forwardYear),
       'aria-label': 'Forward Year T', // i18n-ignore: O.L.I.V. 4D scrubber
     });
-    trackWrap.appendChild(rangeInput);
+    const stepPlusBtn = createOlivNode(doc, 'button', {
+      id: 'oliv-scrubber-step-plus',
+      type: 'button',
+      className: 'oss-btn oss-btn--ghost oss-step-btn',
+      'data-action': 'step-plus-1y',
+      'aria-label': 'Step Forward Year Forward 1 Year', // i18n-ignore: O.L.I.V. scrubber fine step
+      textContent: '+1y', // i18n-ignore: O.L.I.V. scrubber fine step
+    });
+    sliderRow.append(stepMinusBtn, rangeInput, stepPlusBtn);
+    trackWrap.appendChild(sliderRow);
 
     // Preset & stacked epicenter chips + custom E input
     const epRow = createOlivNode(doc, 'div', {
@@ -491,7 +584,29 @@ export function installSimulacrumScrubber(
     });
     revText.textContent = `T'=${primaryMirror} (E=${primaryE})`;
     svg.appendChild(revText);
+    renderBaktunCard(lastEvalPayload?.baktunClock);
   };
+
+  function renderBaktunCard(baktun = null) {
+    const baktunCard = doc.getElementById('oliv-scrubber-baktun-readout');
+    if (!baktunCard) return;
+    const end36525 = Number(baktun?.segment2?.julianEndYear ?? 2046.7536);
+    const trop = Number(baktun?.segment2?.tropicalEndYear ?? 2046.8126);
+    const remDelta = end36525 - Number(forwardYear);
+    const remLabel =
+      remDelta >= 0
+        ? `${remDelta.toFixed(2)} yr rem`
+        : `+${Math.abs(remDelta).toFixed(2)} yr past`;
+    baktunCard.replaceChildren(
+      createOlivNode(doc, 'strong', {
+        textContent: 'PIECEWISE 13-BAKTUN (713 BCE -> OCT 2046)', // i18n-ignore: O.L.I.V. 4D scrubber
+      }),
+      createOlivNode(doc, 'div', {
+        // i18n-ignore: O.L.I.V. 4D scrubber Baktun countdown from active T
+        textContent: `+${end36525.toFixed(4)} (365.25d) / +${trop.toFixed(4)} (Trop) · ${remLabel} from T=${forwardYear}`,
+      }),
+    );
+  }
 
   const syncHighlightedGlobeNodes = (matchedIds = []) => {
     const bridge = targetWindow.__olivRenderBridge;
@@ -550,7 +665,6 @@ export function installSimulacrumScrubber(
     lastEvalPayload = payload;
     renderSvgCursors();
     const mirrorCard = doc.getElementById('oliv-scrubber-mirror-readout');
-    const baktunCard = doc.getElementById('oliv-scrubber-baktun-readout');
     const holoCard = doc.getElementById('oliv-scrubber-holo-readout');
     const permCard = doc.getElementById('oliv-scrubber-perm-readout');
     const matchesEl = doc.getElementById('oliv-scrubber-matches');
@@ -583,46 +697,45 @@ export function installSimulacrumScrubber(
       );
     }
 
-    const baktun = payload?.baktunClock;
-    if (baktunCard) {
-      const jul = baktun?.segment2?.julianEndYear ?? 2046.7536;
-      const trop = baktun?.segment2?.tropicalEndYear ?? 2046.8126;
-      const remJul = baktun?.countdown?.toBaktunOct2046JulianYears ?? '--';
-      baktunCard.replaceChildren(
-        createOlivNode(doc, 'strong', {
-          textContent: 'PIECEWISE 13-BAKTUN (713 BCE -> OCT 2046)', // i18n-ignore: O.L.I.V. 4D scrubber
-        }),
-        createOlivNode(doc, 'div', {
-          textContent: `Jul +${jul} / Trop +${trop} CE (${remJul} yr rem)`, // i18n-ignore: O.L.I.V. 4D scrubber
-        }),
-      );
-    }
+    renderBaktunCard(payload?.baktunClock);
 
     if (holoCard) {
-      const holoHits = [];
+      const holoChips = [];
+      const seenHolo = new Set();
       for (const w of waves) {
-        if (w.holoflectiveHalfSpan?.matched) {
-          holoHits.push(
-            `${w.holoflectiveHalfSpan.input}[${w.holoflectiveHalfSpan.classification}]`,
-          );
-        }
-        if (w.holoflectiveFullSpan?.matched) {
-          holoHits.push(
-            `${w.holoflectiveFullSpan.input}[${w.holoflectiveFullSpan.classification}]`,
-          );
+        for (const h of [w.holoflectiveHalfSpan, w.holoflectiveFullSpan]) {
+          if (!h?.matched) continue;
+          const valKey = String(h.input);
+          if (seenHolo.has(valKey)) continue;
+          seenHolo.add(valKey);
+          holoChips.push(`${h.input} [HOLO]`);
         }
       }
       holoCard.replaceChildren(
         createOlivNode(doc, 'strong', {
           textContent: '63-PAIR HOLOFLECTIVE & RESET TAXONOMY', // i18n-ignore: O.L.I.V. 4D scrubber
         }),
-        createOlivNode(doc, 'div', {
-          textContent:
-            holoHits.length > 0
-              ? holoHits.slice(0, 3).join(', ')
-              : `63 canonical pairs (9 Major*) · T=${forwardYear}`, // i18n-ignore: O.L.I.V. 4D scrubber
-        }),
       );
+      if (holoChips.length > 0) {
+        const chipWrap = createOlivNode(doc, 'div', {
+          className: 'oss-holo-chips',
+        });
+        for (const chipTxt of holoChips.slice(0, 6)) {
+          chipWrap.appendChild(
+            createOlivNode(doc, 'span', {
+              className: 'oss-holo-chip',
+              textContent: chipTxt, // i18n-ignore: O.L.I.V. compact holoflective chip
+            }),
+          );
+        }
+        holoCard.appendChild(chipWrap);
+      } else {
+        holoCard.appendChild(
+          createOlivNode(doc, 'div', {
+            textContent: `63 canonical pairs (9 Major*) · T=${forwardYear}`, // i18n-ignore: O.L.I.V. 4D scrubber
+          }),
+        );
+      }
     }
 
     if (permCard) {
@@ -666,11 +779,14 @@ export function installSimulacrumScrubber(
         );
       } else {
         for (const mn of matchedNodes.slice(0, 12)) {
+          const row = createOlivNode(doc, 'div', {
+            className: 'oss-match-row',
+          });
           const itemBtn = createOlivNode(doc, 'button', {
             type: 'button',
             className: 'oss-match-item',
             'data-match-node-id': mn.id,
-            textContent: `[E=${mn.viaEpicenter} -> ${mn.mirrorYear}] ${mn.title} (${mn.displayDate}) · ${mn.catalogId} · ${mn.epistemicBadge}`, // i18n-ignore: O.L.I.V. 4D scrubber match
+            textContent: `[E=${mn.viaEpicenter} → ${mn.mirrorYear}] ${mn.catalogId} ${mn.displayDate} — ${mn.title}`, // i18n-ignore: O.L.I.V. 4D scrubber match
           });
           itemBtn.addEventListener('click', () => {
             targetWindow.__olivRenderBridge?.flyTo?.(
@@ -679,8 +795,31 @@ export function installSimulacrumScrubber(
               650_000,
               0.9,
             );
+            showOlivHudToast(
+              doc,
+              `FLYING TO MIRROR MATCH: ${mn.title} (${mn.displayDate})`, // i18n-ignore: O.L.I.V. scrubber match fly toast
+              { durationMs: 2200, tone: 'cyan' },
+            );
           });
-          matchesEl.appendChild(itemBtn);
+          const ontoBtn = createOlivNode(doc, 'button', {
+            type: 'button',
+            className: 'oss-btn oss-btn--gold oss-match-onto',
+            'data-action': 'open-match-ontology',
+            'data-match-node-id': mn.id,
+            // i18n-ignore: O.L.I.V. open ontology bridge button
+            textContent: 'Ontology',
+          });
+          ontoBtn.addEventListener('click', () => {
+            void targetWindow.olivOntologyGraph?.open?.({
+              lat: mn.lat,
+              lon: mn.lon,
+              label: `${mn.title} (${mn.displayDate})`,
+              targetYear: forwardYear,
+              epicenter: mn.viaEpicenter,
+            });
+          });
+          row.append(itemBtn, ontoBtn);
+          matchesEl.appendChild(row);
         }
       }
     }
@@ -778,7 +917,9 @@ export function installSimulacrumScrubber(
   if (trackWrap) {
     trackWrap.addEventListener('pointerdown', (ev) => {
       ev.stopPropagation();
-      if (ev.target?.tagName === 'INPUT') return;
+      if (ev.target?.tagName === 'INPUT' || ev.target?.tagName === 'BUTTON') {
+        return;
+      }
       dragging = true;
       trackWrap.setPointerCapture?.(ev.pointerId);
       updateFromClientX(ev.clientX);
@@ -818,6 +959,18 @@ export function installSimulacrumScrubber(
     const action = btn.getAttribute('data-action');
     if (action === 'close-scrubber') {
       close();
+      return;
+    }
+    if (action === 'open-guide') {
+      void targetWindow.olivQuickGuide?.open?.('scrubber');
+      return;
+    }
+    if (action === 'step-minus-1y') {
+      void setForwardYear(forwardYear - 1);
+      return;
+    }
+    if (action === 'step-plus-1y') {
+      void setForwardYear(forwardYear + 1);
       return;
     }
     if (action === 'toggle-globe') {

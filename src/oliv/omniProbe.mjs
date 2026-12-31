@@ -145,6 +145,18 @@ const OMNI_PROBE_CSS = `
   background: rgba(212, 175, 55, 0.16);
   color: #fde68a;
 }
+@media (max-width: 767px) {
+  #${DRAWER_ID} {
+    left: 8px;
+    right: 8px;
+    width: auto;
+    bottom: 60px;
+    max-height: calc(100dvh - 168px);
+    overflow-y: auto;
+    padding-bottom: 16px;
+    overscroll-behavior: contain;
+  }
+}
 `;
 
 function appendSliceCard(
@@ -244,13 +256,20 @@ export function installOmniProbe(targetWindow = globalThis, options = {}) {
       'data-action': 'drop-pin',
       textContent: 'Drop Field Pin', // i18n-ignore: O.L.I.V. omni-probe
     });
+    const ontologyBtn = createOlivNode(doc, 'button', {
+      id: 'oliv-omni-probe-open-ontology',
+      type: 'button',
+      className: 'oop-btn',
+      'data-action': 'open-ontology',
+      textContent: 'Open Ontology', // i18n-ignore: O.L.I.V. omni-probe ontology bridge
+    });
     const chronosBtn = createOlivNode(doc, 'button', {
       type: 'button',
       className: 'oop-btn oop-btn--gold',
       'data-action': 'open-chronos',
       textContent: 'Send to Chronos Studio', // i18n-ignore: O.L.I.V. omni-probe
     });
-    foot.append(pinBtn, chronosBtn);
+    foot.append(pinBtn, ontologyBtn, chronosBtn);
 
     drawer.append(head, body, foot);
     doc.body.appendChild(drawer);
@@ -450,6 +469,19 @@ export function installOmniProbe(targetWindow = globalThis, options = {}) {
         lat: currentProbe.lat,
         lon: currentProbe.lon,
         label: currentProbe.label,
+      });
+      return;
+    }
+    if (action === 'open-ontology') {
+      const h3Pair = resolveH3Pair(currentProbe.lat, currentProbe.lon);
+      // i18n-ignore: O.L.I.V. Omni-Probe fallback label
+      const fallbackProbeName = `Probe ${currentProbe.lat.toFixed(4)}, ${currentProbe.lon.toFixed(4)}`;
+      close();
+      void targetWindow.olivOntologyGraph?.open?.({
+        lat: currentProbe.lat,
+        lon: currentProbe.lon,
+        label: currentProbe.label || fallbackProbeName,
+        h3Res4: lastPayload?.h3?.res4 || h3Pair.res4,
       });
       return;
     }

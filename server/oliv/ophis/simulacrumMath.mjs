@@ -1276,6 +1276,32 @@ export function evaluateOphisYearUnitMode({
     }
   }
 
+  const formatYearOpProvenance = (opRec) => {
+    if (!opRec) return '';
+    const yStr = String(opRec.yYears);
+    const zStr = String(opRec.zExact);
+    if (opRec.op === 'O1') {
+      return `From ${opRec.x1}→${opRec.x2} (Y=${yStr}): ${opRec.x2} + ${yStr} = ${zStr}`;
+    }
+    if (opRec.op === 'O2') {
+      return `From ${opRec.x1}→${opRec.x2} (Y=${yStr}): ${opRec.x2} + 2×${yStr} = ${zStr}`;
+    }
+    if (opRec.op === 'O3') {
+      return `From ${opRec.x1}→${opRec.x2} (Y=${yStr}): ${opRec.x2} + ${yStr}/2 = ${zStr}`;
+    }
+    if (opRec.op === 'O12') {
+      return `From ${opRec.x1}→${opRec.x2} (Y=${yStr}): ${opRec.x2} + rev(${Math.round(opRec.yYears)})=${opRec.deltaYears} → ${zStr}`;
+    }
+    const shortOp = String(opRec.label || opRec.op).replace(
+      /\s*\([^)]*\)/g,
+      '',
+    );
+    return `From ${opRec.x1}→${opRec.x2} (Y=${yStr}): ${opRec.x2} + ${shortOp} (${opRec.deltaYears}) = ${zStr}`;
+  };
+
+  const xEarliestYear = uniqueYears[0].year;
+  const xLatestYear = uniqueYears[uniqueYears.length - 1].year;
+
   const topYearProjections = [...buckets.values()]
     .sort(
       (a, b) =>
@@ -1283,24 +1309,41 @@ export function evaluateOphisYearUnitMode({
         b.hitCount - a.hitCount ||
         a.projectedYear - b.projectedYear,
     )
-    .slice(0, 30)
+    .slice(0, 64)
     .map((b) => {
       const msrfNumbers = [...b.msrfNumbers];
       const sixFilterTags = msrfNumbers.map((num) => ({
         number: num,
         ...classifyMsrfSixFilters(num),
       }));
+      const seenHolo = new Set();
+      const dedupHolo = [];
+      for (const h of b.holoflectiveHits) {
+        const key = `${h.value}|${Array.isArray(h.pair) ? h.pair.join('/') : h.classification}`;
+        if (seenHolo.has(key)) continue;
+        seenHolo.add(key);
+        dedupHolo.push(h);
+      }
+      const isHalfYearFractal = !Number.isInteger(b.projectedYear);
+      const formulaProvenance = [
+        ...new Set(b.operators.slice(0, 3).map(formatYearOpProvenance)),
+      ].filter(Boolean);
       return {
         date: b.displayYear,
         projectedYear: b.projectedYear,
+        isHalfYearFractal,
+        halfYearLabel: isHalfYearFractal ? '~Mid-Year' : null,
+        afterLatestX: b.projectedYear > xLatestYear,
         score: b.score,
         hitCount: b.hitCount,
         msrfHits: b.msrfHits,
         msrfNumbers,
         sixFilterTags,
         macroAnchors: [...b.macroAnchors],
-        holoflectiveHits: b.holoflectiveHits.slice(0, 8),
+        holoflectiveHits: dedupHolo.slice(0, 8),
         operators: b.operators,
+        formulaProvenance,
+        primaryProvenance: formulaProvenance[0] || '',
         hasTierVIIApex: msrfNumbers.some(
           (n) => (msrf.lookup(n)?.tier ?? 0) >= 7,
         ),
@@ -1317,6 +1360,8 @@ export function evaluateOphisYearUnitMode({
     name,
     layer,
     xCount: uniqueYears.length,
+    xEarliestYear,
+    xLatestYear,
     parsedYears: uniqueYears,
     totalProjectedDates: buckets.size,
     pairDiagnostics,

@@ -37,12 +37,17 @@ export const H3_VAULT_EMBLEM_EXCLUSION = Object.freeze({
 const _h3PlacedBoxes = new Float64Array(256 * 4);
 
 /**
- * Phase 3B.2 (1C) — Zero-allocation screen-space bounding-box declutter pass
+ * Phase 3B.3 (1G) — Zero-allocation screen-space bounding-box declutter pass
  * for H3 Vault 3D billboard labels:
  *  - Hides unselected labels at orbital zoom (`cameraHeightM > 6_500_000 m`).
- *  - Rejects any unselected label overlapping the top-left O.L.I.V. emblem /
- *    search exclusion zone (`x < 330 && y < 125`) OR colliding with any
- *    already-placed higher-priority label box, while keeping all 3D H3 dots clickable.
+ *  - Seeds occupied screen rectangles from external visible DOM pills
+ *    (aircraft/vessel/quake labels) before placing unselected H3 labels.
+ *  - Rejects any unselected label extending outside `[12, vw - 12]` /
+ *    `[108, vh - 110]`, overlapping the bottom-center `LIVE` clock pill
+ *    (`[vw/2 - 122, vw/2 + 122] x [vh - 112, vh]`), overlapping the top-left
+ *    O.L.I.V. emblem/search exclusion zone (`x < 330 && y < 125`), OR colliding
+ *    with any already-placed higher-priority label box, while keeping all 3D H3
+ *    dots clickable.
  *
  * Mutates `candidate.showLabel` in place and returns `{ shown, hidden }`.
  */
@@ -53,14 +58,58 @@ export function declutterH3VaultScreenLabels(
     emblemMaxX = H3_VAULT_EMBLEM_EXCLUSION.maxX,
     emblemMaxY = H3_VAULT_EMBLEM_EXCLUSION.maxY,
     orbitalHideHeightM = H3_VAULT_ORBITAL_HIDE_HEIGHT_M,
+    viewportWidth = 0,
+    viewportHeight = 0,
+    externalBoxes = null,
     padPx = 4,
   } = {},
 ) {
   const isOrbital =
     Number.isFinite(cameraHeightM) && cameraHeightM > orbitalHideHeightM;
+  const hasViewport =
+    Number.isFinite(viewportWidth) &&
+    viewportWidth > 0 &&
+    Number.isFinite(viewportHeight) &&
+    viewportHeight > 0;
+  const liveClockMinX = hasViewport ? viewportWidth * 0.5 - 122 : 0;
+  const liveClockMaxX = hasViewport ? viewportWidth * 0.5 + 122 : 0;
+  const liveClockMinY = hasViewport ? viewportHeight - 112 : 0;
+
   let placedCount = 0;
   let shown = 0;
   let hidden = 0;
+
+  // Seed occupied boxes from visible external aircraft/vessel/quake pills
+  if (Array.isArray(externalBoxes)) {
+    for (let e = 0; e < externalBoxes.length && placedCount < 256; e += 1) {
+      const box = externalBoxes[e];
+      if (!box) continue;
+      const bMinX = Number(box.left ?? box.minX ?? box[0]);
+      const bMinY = Number(box.top ?? box.minY ?? box[1]);
+      const bMaxX = Number(
+        box.right ?? box.maxX ?? box[2] ?? bMinX + Number(box.width || 0),
+      );
+      const bMaxY = Number(
+        box.bottom ?? box.maxY ?? box[3] ?? bMinY + Number(box.height || 0),
+      );
+      if (
+        !Number.isFinite(bMinX) ||
+        !Number.isFinite(bMinY) ||
+        !Number.isFinite(bMaxX) ||
+        !Number.isFinite(bMaxY) ||
+        bMaxX <= bMinX ||
+        bMaxY <= bMinY
+      ) {
+        continue;
+      }
+      const base = placedCount * 4;
+      _h3PlacedBoxes[base] = bMinX - padPx;
+      _h3PlacedBoxes[base + 1] = bMinY - padPx;
+      _h3PlacedBoxes[base + 2] = bMaxX + padPx;
+      _h3PlacedBoxes[base + 3] = bMaxY + padPx;
+      placedCount += 1;
+    }
+  }
 
   // Pass 1: Selected / hovered labels always win priority and reserve their boxes
   for (let i = 0; i < candidates.length; i += 1) {
@@ -96,6 +145,25 @@ export function declutterH3VaultScreenLabels(
     const minY = c.y - h - 8;
     const maxX = c.x + halfW;
     const maxY = c.y - 8;
+
+    // Viewport safe-margin and bottom-center LIVE clock exclusion
+    if (hasViewport) {
+      const outsideSafeMargins =
+        minX < 12 ||
+        maxX > viewportWidth - 12 ||
+        minY < 108 ||
+        maxY > viewportHeight - 110;
+      const hitsLiveClock =
+        minX < liveClockMaxX &&
+        maxX > liveClockMinX &&
+        maxY > liveClockMinY &&
+        minY < viewportHeight;
+      if (outsideSafeMargins || hitsLiveClock) {
+        c.showLabel = false;
+        hidden += 1;
+        continue;
+      }
+    }
 
     // Top-left O.L.I.V. emblem/search exclusion zone
     const hitsEmblem =
@@ -328,6 +396,19 @@ const H3_VAULT_CSS = `
   background: rgba(0, 229, 255, 0.14);
   color: #7dd3fc;
 }
+@media (max-width: 767px) {
+  #${DRAWER_ID},
+  #${DOSSIER_ID} {
+    left: 8px;
+    right: 8px;
+    width: auto;
+    bottom: 60px;
+    max-height: calc(100dvh - 168px);
+    overflow-y: auto;
+    padding-bottom: 16px;
+    overscroll-behavior: contain;
+  }
+}
 `;
 
 function dispatchOpenChronos(targetWindow, payload) {
@@ -387,7 +468,7 @@ export function installH3ArchiveLayer(targetWindow = globalThis, options = {}) {
     titleWrap.append(
       createOlivNode(doc, 'div', {
         className: 'ohv-kicker',
-        textContent: 'PHASE 3B.1 · EQUAL-AREA H3 + PMTILES V3', // i18n-ignore: O.L.I.V. H3 vault
+        textContent: 'PHASE 3B.3 · EQUAL-AREA H3 + PMTILES V3', // i18n-ignore: O.L.I.V. H3 vault
       }),
       createOlivNode(doc, 'h4', {
         className: 'ohv-title',
@@ -507,6 +588,13 @@ export function installH3ArchiveLayer(targetWindow = globalThis, options = {}) {
       'data-action': 'dossier-fly',
       textContent: 'Fly To Node', // i18n-ignore: O.L.I.V. H3 dossier
     });
+    const ontologyBtn = createOlivNode(doc, 'button', {
+      id: 'oliv-h3-dossier-open-ontology',
+      type: 'button',
+      className: 'ohv-btn',
+      'data-action': 'dossier-ontology',
+      textContent: 'Open Ontology', // i18n-ignore: O.L.I.V. H3 dossier ontology bridge
+    });
     const chronosBtn = createOlivNode(doc, 'button', {
       id: 'oliv-h3-dossier-send-chronos',
       type: 'button',
@@ -514,7 +602,7 @@ export function installH3ArchiveLayer(targetWindow = globalThis, options = {}) {
       'data-action': 'dossier-chronos',
       textContent: 'Send to Chronos Studio', // i18n-ignore: O.L.I.V. H3 dossier
     });
-    dFoot.append(flyBtn, chronosBtn);
+    dFoot.append(flyBtn, ontologyBtn, chronosBtn);
 
     dossier.append(dHead, dBody, dFoot);
     doc.body.appendChild(dossier);
@@ -821,6 +909,19 @@ export function installH3ArchiveLayer(targetWindow = globalThis, options = {}) {
           duration: 1.1,
         });
       }
+      return;
+    }
+    if (action === 'dossier-ontology') {
+      const node = activeDossierNode;
+      const h3Pair = resolveH3Pair(node.lat, node.lon);
+      closeDossier();
+      closeDrawer();
+      void targetWindow.olivOntologyGraph?.open?.({
+        lat: node.lat,
+        lon: node.lon,
+        label: node.title,
+        h3Res4: node.h3Res4 || h3Pair.res4,
+      });
       return;
     }
     if (action === 'dossier-chronos') {

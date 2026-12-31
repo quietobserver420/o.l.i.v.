@@ -192,7 +192,11 @@ const ANOMALY_CSS = `
     left: 8px;
     right: 8px;
     width: auto;
-    max-height: min(68dvh, 540px);
+    bottom: 60px;
+    max-height: calc(100dvh - 168px);
+    overflow-y: auto;
+    padding-bottom: 16px;
+    overscroll-behavior: contain;
   }
 }
 `;
@@ -205,15 +209,104 @@ function provenanceBadgeClass(prov) {
   return 'oah-badge oah-badge-ref';
 }
 
+const DEFAULT_SIDEREAL_TARGETS = Object.freeze([
+  Object.freeze({
+    id: 'dorado_mensa_apex',
+    shortLabel: 'Dorado/Mensa Apex',
+    raDeg: 75.0,
+    decDeg: -72.0,
+  }),
+  Object.freeze({
+    id: 'r_doradus_red_var',
+    shortLabel: 'R Doradus (Red Var)',
+    raDeg: 69.1899,
+    decDeg: -62.0772,
+  }),
+  Object.freeze({
+    id: 'betelgeuse_alpha_ori',
+    shortLabel: 'Betelgeuse (Alpha Ori)',
+    raDeg: 88.7929,
+    decDeg: 7.4071,
+  }),
+]);
+
 /**
  * Pure J2000 Greenwich Mean Sidereal Time (degrees) matching server math for
- * client-side sanity checks & readouts.
+ * live client-side sidereal rotation updates.
  */
 export function computeClientJ2000GmstDeg(utcMs = Date.now()) {
   const jd = utcMs / 86_400_000 + 2_440_587.5;
   const d = jd - 2_451_545.0;
   const raw = 280.46061837 + 360.98564736629 * d;
   return ((raw % 360) + 360) % 360;
+}
+
+/**
+ * Dynamic client-side J2000 GMST -> LST -> ECEF lon -> observer Az/El solver
+ * so GMST advances continuously with Earth's sidereal rotation instead of
+ * freezing inside the 10-minute server cache.
+ */
+export function computeClientSiderealSkyProjection({
+  utcMs = Date.now(),
+  observerLat = DEFAULT_MALLALA_LAT,
+  observerLon = DEFAULT_MALLALA_LON,
+  targets = null,
+} = {}) {
+  const wrap360 = (deg) => ((deg % 360) + 360) % 360;
+  const wrap180 = (deg) => {
+    const w = wrap360(deg);
+    return w > 180 ? w - 360 : w;
+  };
+  const toRad = Math.PI / 180;
+  const toDeg = 180 / Math.PI;
+  const gmstRaw = computeClientJ2000GmstDeg(utcMs);
+  const gmstDeg = Math.round(gmstRaw * 1e4) / 1e4;
+  const lstRaw = wrap360(gmstRaw + Number(observerLon || 0));
+  const localSiderealTimeDeg = Math.round(lstRaw * 1e4) / 1e4;
+  const latRad = Number(observerLat || 0) * toRad;
+  const list =
+    Array.isArray(targets) && targets.length > 0
+      ? targets
+      : DEFAULT_SIDEREAL_TARGETS;
+  const projected = list.map((t) => {
+    const raDeg = Number(t.raDeg ?? 0);
+    const decDeg = Number(t.decDeg ?? 0);
+    const ecefLonDeg = Math.round(wrap180(raDeg - gmstRaw) * 1e4) / 1e4;
+    const ecefLatDeg = Math.round(decDeg * 1e4) / 1e4;
+    const haRad = wrap180(lstRaw - raDeg) * toRad;
+    const decRad = decDeg * toRad;
+    const sinAlt =
+      Math.sin(latRad) * Math.sin(decRad) +
+      Math.cos(latRad) * Math.cos(decRad) * Math.cos(haRad);
+    const altRad = Math.asin(Math.max(-1, Math.min(1, sinAlt)));
+    const cosAlt = Math.max(1e-9, Math.cos(altRad));
+    const cosAz =
+      (Math.sin(decRad) - Math.sin(altRad) * Math.sin(latRad)) /
+      (cosAlt * Math.max(1e-9, Math.cos(latRad)));
+    let azDeg = Math.acos(Math.max(-1, Math.min(1, cosAz))) * toDeg;
+    if (Math.sin(haRad) > 0) azDeg = 360 - azDeg;
+    const elevationDeg = Math.round(altRad * toDeg * 100) / 100;
+    const azimuthDeg = Math.round(wrap360(azDeg) * 100) / 100;
+    return {
+      ...t,
+      raDeg,
+      decDeg,
+      ecefLat: ecefLatDeg,
+      ecefLon: ecefLonDeg,
+      ecefLatDeg,
+      ecefLonDeg,
+      azimuthDeg,
+      elevationDeg,
+      visibleAboveHorizon: elevationDeg > 0,
+    };
+  });
+  return {
+    utcIso: new Date(utcMs).toISOString(),
+    gmstDeg,
+    localSiderealTimeDeg,
+    observer: { lat: Number(observerLat), lon: Number(observerLon) },
+    targets: projected,
+  };
 }
 
 /**
@@ -236,6 +329,8 @@ export function installAnomalyLayer(targetWindow = globalThis) {
   let lastConvergence = null;
   let lastLockedRecord = null;
   let loading = false;
+  let liveSiderealSky = null;
+  let gmstRefreshTimer = null;
 
   const ensureStyles = () => {
     if (!doc.head || doc.getElementById(STYLE_ID)) return;
@@ -264,6 +359,39 @@ export function installAnomalyLayer(targetWindow = globalThis) {
       lon: DEFAULT_MALLALA_LON,
       label: 'Mallala HQ (SA)', // i18n-ignore: O.L.I.V. default observer anchor
     };
+  };
+
+  const recomputeLiveSiderealSky = (utcMs = Date.now()) => {
+    const obs = getObserverCoords();
+    liveSiderealSky = computeClientSiderealSkyProjection({
+      utcMs,
+      observerLat: obs.lat,
+      observerLon: obs.lon,
+      targets: lastScan?.siderealSky?.targets || null,
+    });
+    return liveSiderealSky;
+  };
+
+  const stopGmstClock = () => {
+    if (gmstRefreshTimer !== null) {
+      clearInterval(gmstRefreshTimer);
+      gmstRefreshTimer = null;
+    }
+  };
+
+  const startGmstClock = () => {
+    stopGmstClock();
+    recomputeLiveSiderealSky(Date.now());
+    gmstRefreshTimer = setInterval(() => {
+      if (!isOpen || disposed) {
+        stopGmstClock();
+        return;
+      }
+      recomputeLiveSiderealSky(Date.now());
+      if (siderealSkyEnabled) sync3DOverlays();
+      renderDrawer();
+    }, 15_000);
+    gmstRefreshTimer?.unref?.();
   };
 
   const sync3DOverlays = () => {
@@ -306,10 +434,11 @@ export function installAnomalyLayer(targetWindow = globalThis) {
       bridge.clearAnomalyOverlays?.();
     }
 
-    if (siderealSkyEnabled && lastScan?.siderealSky?.targets) {
+    const activeSky = liveSiderealSky || lastScan?.siderealSky || null;
+    if (siderealSkyEnabled && activeSky?.targets) {
       bridge.syncSiderealSkyMarkers?.({
-        targets: lastScan.siderealSky.targets,
-        gmstDeg: lastScan.siderealSky.gmstDeg,
+        targets: activeSky.targets,
+        gmstDeg: activeSky.gmstDeg,
       });
     } else {
       bridge.syncSiderealSkyMarkers?.({ targets: [] });
@@ -327,6 +456,7 @@ export function installAnomalyLayer(targetWindow = globalThis) {
   const scan = async ({ forceRefresh = false } = {}) => {
     if (typeof targetWindow.fetch !== 'function') return null;
     loading = true;
+    recomputeLiveSiderealSky(Date.now());
     renderDrawer();
     const obs = getObserverCoords();
     try {
@@ -355,6 +485,7 @@ export function installAnomalyLayer(targetWindow = globalThis) {
     } finally {
       loading = false;
     }
+    recomputeLiveSiderealSky(Date.now());
     sync3DOverlays();
     renderDrawer();
     return lastScan;
@@ -413,15 +544,24 @@ export function installAnomalyLayer(targetWindow = globalThis) {
       });
       return null;
     }
+    const windowDays =
+      Number(proposal.windowDays ?? lastConvergence?.poissonNull?.windowDays) ||
+      7;
     const record = await studio.registerForecast({
       engineId: proposal.engineId || 'EXPERIMENTAL_OPT_IN',
+      domainKind: proposal.domainKind || 'H3_CONVERGENCE',
+      windowDays,
       targetLabel: proposal.targetLabel,
       targetWindowStart: proposal.targetWindowStart,
+      targetWindowEnd: proposal.targetWindowEnd,
       pMkt: proposal.pMkt,
       deltaEta: proposal.deltaEta,
       killCriterion: proposal.killCriterion,
       telemetrySnapshot: {
         schemaVersion: lastConvergence.schemaVersion,
+        domainKind: 'H3_CONVERGENCE',
+        windowDays,
+        targetWindowEnd: proposal.targetWindowEnd,
         h3Res4: lastConvergence.target?.h3Res4,
         h3Res7: lastConvergence.target?.h3Res7,
         poissonP0: lastConvergence.poissonNull?.p0,
@@ -474,7 +614,7 @@ export function installAnomalyLayer(targetWindow = globalThis) {
       createOlivNode(doc, 'div', {
         className: 'oah-kicker',
         // i18n-ignore: O.L.I.V. Anomaly Hunter kicker
-        textContent: 'PHASE 3B.2 · 4 DOMAINS · 13 PROVENANCE-TAGGED FEEDS',
+        textContent: 'PHASE 3B.3 · 4 DOMAINS · 13 PROVENANCE-TAGGED FEEDS',
       }),
     );
     titleWrap.appendChild(
@@ -484,6 +624,17 @@ export function installAnomalyLayer(targetWindow = globalThis) {
         textContent: 'H3 Anomaly Hunter & GMST Sidereal Sky',
       }),
     );
+    const headActions = createOlivNode(doc, 'div', { className: 'oah-row' });
+    const guideBtn = createOlivNode(doc, 'button', {
+      id: 'oliv-anomaly-guide-btn',
+      type: 'button',
+      className: 'oah-btn',
+      // i18n-ignore: O.L.I.V. quick guide button
+      textContent: '? Guide',
+    });
+    guideBtn.addEventListener('click', () => {
+      void targetWindow.olivQuickGuide?.open?.('anomaly');
+    });
     const closeBtn = createOlivNode(doc, 'button', {
       id: 'oliv-anomaly-close',
       type: 'button',
@@ -492,8 +643,9 @@ export function installAnomalyLayer(targetWindow = globalThis) {
       textContent: 'Close',
     });
     closeBtn.addEventListener('click', () => close());
+    headActions.append(guideBtn, closeBtn);
     head.appendChild(titleWrap);
-    head.appendChild(closeBtn);
+    head.appendChild(headActions);
     root.appendChild(head);
 
     const body = createOlivNode(doc, 'div', { className: 'oah-body' });
@@ -535,6 +687,7 @@ export function installAnomalyLayer(targetWindow = globalThis) {
     skyBtn.setAttribute('aria-pressed', String(siderealSkyEnabled));
     skyBtn.addEventListener('click', () => {
       siderealSkyEnabled = !siderealSkyEnabled;
+      recomputeLiveSiderealSky(Date.now());
       sync3DOverlays();
       renderDrawer();
     });
@@ -555,7 +708,25 @@ export function installAnomalyLayer(targetWindow = globalThis) {
       renderDrawer();
     });
 
-    ctrlRow.append(refreshBtn, overlayBtn, skyBtn, emgBtn);
+    const ontoBtn = createOlivNode(doc, 'button', {
+      id: 'oliv-anomaly-open-ontology',
+      type: 'button',
+      className: 'oah-btn oah-btn-gold',
+      // i18n-ignore: O.L.I.V. open ontology bridge button
+      textContent: 'Open Ontology',
+    });
+    ontoBtn.addEventListener('click', () => {
+      const obs = getObserverCoords();
+      close();
+      void targetWindow.olivOntologyGraph?.open?.({
+        lat: obs.lat,
+        lon: obs.lon,
+        // i18n-ignore: O.L.I.V. default anchor label
+        label: obs.label || 'Mallala HQ (SA)',
+      });
+    });
+
+    ctrlRow.append(refreshBtn, overlayBtn, skyBtn, emgBtn, ontoBtn);
     body.appendChild(ctrlRow);
 
     // Domain Filter Chips
@@ -577,16 +748,18 @@ export function installAnomalyLayer(targetWindow = globalThis) {
     }
     body.appendChild(domainRow);
 
-    // Sidereal J2000 GMST Card
-    const sky = lastScan?.siderealSky;
+    // Live Client J2000 GMST Card
+    const sky = liveSiderealSky || recomputeLiveSiderealSky(Date.now());
     const skyCard = createOlivNode(doc, 'div', {
+      id: 'oliv-anomaly-gmst-card',
       className: 'oah-card oah-card-gold',
     });
     skyCard.appendChild(
       createOlivNode(doc, 'div', {
+        id: 'oliv-anomaly-gmst-readout',
         className: 'oah-label',
         // i18n-ignore: O.L.I.V. J2000 GMST sidereal sky header
-        textContent: `J2000 GMST SIDEREAL-TO-ECEF SKY (${sky ? `GMST ${sky.gmstDeg}° · LST ${sky.localSiderealTimeDeg}°` : `GMST ${computeClientJ2000GmstDeg().toFixed(2)}°`})`,
+        textContent: `J2000 GMST SIDEREAL-TO-ECEF SKY (GMST ${sky.gmstDeg}° · LST ${sky.localSiderealTimeDeg}° · LIVE 15s)`,
       }),
     );
     if (Array.isArray(sky?.targets) && sky.targets.length > 0) {
@@ -598,13 +771,6 @@ export function installAnomalyLayer(targetWindow = globalThis) {
           }),
         );
       }
-    } else {
-      skyCard.appendChild(
-        createOlivNode(doc, 'div', {
-          // i18n-ignore: O.L.I.V. sidereal sky pending message
-          textContent: 'Awaiting GMST sky calculation...',
-        }),
-      );
     }
     body.appendChild(skyCard);
 
@@ -661,7 +827,7 @@ export function installAnomalyLayer(targetWindow = globalThis) {
       convCard.appendChild(
         createOlivNode(doc, 'div', {
           // i18n-ignore: O.L.I.V. convergence Baktun and co-factors
-          textContent: `Sealed ENG_01..08 Untouched · Baktun End: ${lastConvergence.simulacrumContext?.baktunOct2046Julian} (Jul) / ${lastConvergence.simulacrumContext?.baktunOct2046Tropical} (Trop)`,
+          textContent: `Sealed ENG_01..08 Untouched · Baktun End: ${lastConvergence.simulacrumContext?.baktunOct2046Julian} (365.25d) / ${lastConvergence.simulacrumContext?.baktunOct2046Tropical} (Trop)`,
         }),
       );
     } else {
@@ -766,6 +932,7 @@ export function installAnomalyLayer(targetWindow = globalThis) {
     if (!root) return;
     isOpen = true;
     root.hidden = false;
+    startGmstClock();
     renderDrawer();
     if (!lastScan) {
       await scan();
@@ -777,6 +944,7 @@ export function installAnomalyLayer(targetWindow = globalThis) {
 
   const close = () => {
     isOpen = false;
+    stopGmstClock();
     const root = doc.getElementById(DRAWER_ID);
     if (root) root.hidden = true;
   };
@@ -799,6 +967,7 @@ export function installAnomalyLayer(targetWindow = globalThis) {
     scan,
     evaluateConvergence,
     lockConvergenceToScriptorium,
+    recomputeLiveSiderealSky,
     setGlobeOverlayEnabled(next) {
       globeOverlayEnabled = Boolean(next);
       sync3DOverlays();
@@ -807,6 +976,7 @@ export function installAnomalyLayer(targetWindow = globalThis) {
     },
     setSiderealSkyEnabled(next) {
       siderealSkyEnabled = Boolean(next);
+      recomputeLiveSiderealSky(Date.now());
       sync3DOverlays();
       renderDrawer();
       return siderealSkyEnabled;
@@ -824,6 +994,8 @@ export function installAnomalyLayer(targetWindow = globalThis) {
         globeOverlayEnabled,
         siderealSkyEnabled,
         emergencyMarkersEnabled,
+        gmstClockActive: gmstRefreshTimer !== null,
+        liveSiderealSky,
         feedCount: lastScan?.feedCount ?? 0,
         lastScan,
         lastHazards,

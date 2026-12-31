@@ -346,19 +346,58 @@ export function evaluateChronosOphisPayload(body = {}) {
     ...(targetWindowDays ? { targetDayNumbers: targetWindowDays } : {}),
   });
 
-  const topHits = (v12.processed || []).slice(0, 25).map((hit) => {
+  const sortedPrimaryDates = [...primaryDates]
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(String(d)))
+    .sort();
+  const xLatestDate =
+    sortedPrimaryDates.length > 0
+      ? sortedPrimaryDates[sortedPrimaryDates.length - 1]
+      : null;
+  const xLatestDayNum = xLatestDate ? toUtcDayNumber(xLatestDate) : null;
+
+  const topHits = (v12.processed || []).slice(0, 48).map((hit) => {
     const msrfNumbers = Array.isArray(hit.msrfNumbers) ? hit.msrfNumbers : [];
     const sixFilterTags = msrfNumbers.map((num) => ({
       number: num,
       ...classifyMsrfSixFilters(num),
     }));
+    const hitDate = hit.date || fromUtcDayNumber(hit.dayNum ?? hit.dayNumber);
+    const hitDayNum = Number.isFinite(hit.dayNumber)
+      ? hit.dayNumber
+      : toUtcDayNumber(hitDate);
+    const msrfMatches = Array.isArray(hit.msrfMatches) ? hit.msrfMatches : [];
+    const provList = [];
+    for (const m of msrfMatches.slice(0, 2)) {
+      const zRot = Number(m.rotationCountZ);
+      if (Number.isFinite(zRot) && zRot > 0) {
+        const anchorDate = fromUtcDayNumber(hitDayNum - Math.round(zRot));
+        provList.push(
+          `From ${anchorDate}→${hitDate} (+${Math.round(zRot)}d, MSRF ${m.msrfNumber} ${m.category || ''})`.trim(),
+        );
+      }
+    }
+    if (
+      provList.length === 0 &&
+      xLatestDate &&
+      Number.isFinite(xLatestDayNum)
+    ) {
+      const deltaFromLatest = hitDayNum - xLatestDayNum;
+      const sign = deltaFromLatest >= 0 ? '+' : '';
+      provList.push(
+        `From X_last=${xLatestDate} (${sign}${deltaFromLatest}d): ${hit.opHits ?? hit.hitCount} v12 ops → ${hitDate}`,
+      );
+    }
+    const formulaProvenance = [...new Set(provList)];
     return {
-      date: hit.date || fromUtcDayNumber(hit.dayNum),
+      date: hitDate,
+      afterLatestX: xLatestDayNum === null ? true : hitDayNum > xLatestDayNum,
       score: hit.score,
       hitCount: hit.hitCount,
       msrfHits: hit.msrfHits,
       msrfNumbers,
       sixFilterTags,
+      formulaProvenance,
+      primaryProvenance: formulaProvenance[0] || '',
       hasTierVIIApex: Boolean(hit.hasTierVIIApex),
       lunarMatch: Boolean(hit.lunarMatch),
       eclipseMatch: Boolean(hit.eclipseMatch),
@@ -404,6 +443,7 @@ export function evaluateChronosOphisPayload(body = {}) {
     validation,
     container,
     xCount: primaryDates.length,
+    xLatestDate,
     totalProjectedDates: v12.processed?.length ?? 0,
     topHits,
     smallMsrfCaution,

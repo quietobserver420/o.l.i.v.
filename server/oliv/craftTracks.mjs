@@ -53,6 +53,7 @@ import {
 } from './flightRoutes.mjs';
 import {
   buildMaritimeWakeSegments,
+  distanceToCoastOrPortMeters,
   evaluateVesselDepBanner,
 } from './maritimeFairways.mjs';
 import {
@@ -3024,6 +3025,328 @@ export function mergeMonotonicVesselTrackPoints(
     thinned.push(pts[idx]);
   }
   return thinned;
+}
+
+export const VESSEL_BERTH_DWELL_MAX_SPEED_KT = 0.7;
+export const VESSEL_BERTH_DWELL_CLUSTER_M = 220;
+export const VESSEL_BERTH_DWELL_MIN_MS = 15 * 60_000;
+export const VESSEL_COASTAL_GAP_MIN_MS = 75 * 60_000;
+export const VESSEL_COASTAL_GAP_MAX_LAND_M = 4_000;
+export const VESSEL_COASTAL_GAP_OPPOSITE_DEG = 110;
+export const VESSEL_SLOW_REVERSAL_DEG = 130;
+export const VESSEL_SLOW_REVERSAL_MAX_SPEED_KT = 1.8;
+export const VESSEL_BOW_GHOST_MIN_SPEED_KT = 2.0;
+export const VESSEL_BOW_GHOST_MAX_ANGLE_DEG = 70;
+export const VESSEL_BOW_GHOST_MIN_DIST_M = 120;
+
+function resolveServerVesselTimeMs(pt, fallbackIdx = 0) {
+  const tMs = normalizeVesselEpochMs(pt?.tMs ?? pt?.t, { nowMs: Number.NaN });
+  return tMs !== null ? tMs : fallbackIdx * 60_000;
+}
+
+function resolveServerVesselSpeedKt(pts, idx) {
+  const pt = pts[idx];
+  const explicit = finiteNum(pt?.speed ?? pt?.sog ?? pt?.speedKt);
+  if (explicit !== null && explicit >= 0) return explicit;
+  if (idx > 0) {
+    const prev = pts[idx - 1];
+    const dtSec =
+      (resolveServerVesselTimeMs(pt, idx) -
+        resolveServerVesselTimeMs(prev, idx - 1)) /
+      1000;
+    if (dtSec >= 2 && dtSec <= 7_200) {
+      return (
+        (haversineMeters(prev.lat, prev.lon, pt.lat, pt.lon) / dtSec) * 1.943844
+      );
+    }
+  }
+  return null;
+}
+
+function resolveServerSustainedBearing(pts, idx, direction, minDistM = 150) {
+  const anchor = pts[idx];
+  if (!anchor) return NaN;
+  const maxStep = 6;
+  if (direction < 0) {
+    for (let k = idx - 1; k >= Math.max(0, idx - maxStep); k -= 1) {
+      const p = pts[k];
+      if (!p) continue;
+      if (haversineMeters(p.lat, p.lon, anchor.lat, anchor.lon) >= minDistM) {
+        return vesselLegBearingDeg(p, anchor);
+      }
+    }
+    return finiteNum(anchor.heading ?? anchor.cog) ?? NaN;
+  }
+  for (let k = idx + 1; k <= Math.min(pts.length - 1, idx + maxStep); k += 1) {
+    const p = pts[k];
+    if (!p) continue;
+    if (haversineMeters(anchor.lat, anchor.lon, p.lat, p.lon) >= minDistM) {
+      return vesselLegBearingDeg(anchor, p);
+    }
+  }
+  return finiteNum(anchor.heading ?? anchor.cog) ?? NaN;
+}
+
+/**
+ * Phase 3B.3 (1A) — Active-Voyage Berth/Turnaround Splitter (`YAMPU` Outer
+ * Harbor <-> `AU_KLP` Klein Point shuttle, `PM EMPRESS`): walks backward from
+ * the vessel's latest live fix and cuts at the start of the current active
+ * voyage leg whenever:
+ *  (a) a port/anchorage dwell keeps speed <= 0.7 kt OR consecutive fixes remain
+ *      clustered within <= 220 m across >= 15 minutes,
+ *  (b) a > 75 minute coastal gap (<= 4 km from land/port) precedes an
+ *      opposite-heading (> 110°) departure, OR
+ *  (c) a sustained > 130° course reversal occurs where speed dropped < 1.8 kt.
+ * Preserves continuous inbound wakes up to anchorage entry on newly anchored ships.
+ */
+export function splitActiveMaritimeVoyageLeg(
+  points = [],
+  {
+    currentSpeedKt = null,
+    isAnchored = false,
+    dwellSpeedKt = VESSEL_BERTH_DWELL_MAX_SPEED_KT,
+    dwellRadiusM = VESSEL_BERTH_DWELL_CLUSTER_M,
+    dwellMinMs = VESSEL_BERTH_DWELL_MIN_MS,
+    coastalGapMinMs = VESSEL_COASTAL_GAP_MIN_MS,
+    coastalMaxLandM = VESSEL_COASTAL_GAP_MAX_LAND_M,
+    coastalOppositeDeg = VESSEL_COASTAL_GAP_OPPOSITE_DEG,
+    reversalDeg = VESSEL_SLOW_REVERSAL_DEG,
+    reversalSpeedKt = VESSEL_SLOW_REVERSAL_MAX_SPEED_KT,
+    isNearCoast = null,
+  } = {},
+) {
+  const pts = Array.isArray(points)
+    ? points.filter(
+        (p) => p && Number.isFinite(p.lat) && Number.isFinite(p.lon),
+      )
+    : [];
+  const n = pts.length;
+  if (n < 3) {
+    return {
+      points: pts,
+      splitApplied: false,
+      splitIndex: 0,
+      reason: null,
+      droppedCount: 0,
+    };
+  }
+
+  const times = new Array(n);
+  const speeds = new Array(n);
+  for (let i = 0; i < n; i += 1) {
+    times[i] = resolveServerVesselTimeMs(pts[i], i);
+    speeds[i] = resolveServerVesselSpeedKt(pts, i);
+  }
+
+  const checkNearCoast =
+    typeof isNearCoast === 'function'
+      ? isNearCoast
+      : (pt) => {
+          if (pt?.isCoastal === true || pt?.nearPort === true) return true;
+          if (pt?.isCoastal === false) return false;
+          const dist = distanceToCoastOrPortMeters(pt.lat, pt.lon);
+          return Number.isFinite(dist) && dist <= coastalMaxLandM;
+        };
+
+  const latestSpd = finiteNum(currentSpeedKt) ?? speeds[n - 1];
+  const terminalAnchored =
+    Boolean(isAnchored) || (latestSpd !== null && latestSpd <= dwellSpeedKt);
+  let activeEnd = n - 1;
+  if (terminalAnchored) {
+    const tailRef = pts[n - 1];
+    while (activeEnd > 1) {
+      const spd = speeds[activeEnd];
+      const d = haversineMeters(
+        pts[activeEnd].lat,
+        pts[activeEnd].lon,
+        tailRef.lat,
+        tailRef.lon,
+      );
+      if ((spd !== null && spd <= reversalSpeedKt) || d <= dwellRadiusM) {
+        activeEnd -= 1;
+      } else {
+        break;
+      }
+    }
+  }
+
+  let splitIndex = 0;
+  let splitReason = null;
+
+  for (let j = activeEnd - 1; j >= 1; j -= 1) {
+    // Condition (b): > 75 min coastal gap (<= 4 km from land/port) + opposite-heading (> 110°) departure
+    const dtNextMs = times[j + 1] - times[j];
+    if (dtNextMs > coastalGapMinMs) {
+      if (checkNearCoast(pts[j]) || checkNearCoast(pts[j + 1])) {
+        const bIn = resolveServerSustainedBearing(pts, j, -1, 120);
+        const bOut = resolveServerSustainedBearing(pts, j + 1, 1, 120);
+        if (
+          Number.isFinite(bIn) &&
+          Number.isFinite(bOut) &&
+          vesselBearingTurnDeg(bIn, bOut) > coastalOppositeDeg
+        ) {
+          splitIndex = j + 1;
+          splitReason = 'coastal_gap_opposite_departure';
+          break;
+        }
+      }
+    }
+
+    // Condition (a): Port/anchorage dwell (speed <= 0.7 kt OR clustered <= 220 m across >= 15 min)
+    const spdJ = speeds[j];
+    if (spdJ !== null && spdJ <= dwellSpeedKt) {
+      let k = j;
+      while (k > 0) {
+        const spPrev = speeds[k - 1];
+        if (spPrev !== null && spPrev <= dwellSpeedKt) {
+          k -= 1;
+        } else {
+          break;
+        }
+      }
+      if (times[j] - times[k] >= dwellMinMs) {
+        splitIndex = j;
+        splitReason = 'port_berth_speed_dwell';
+        break;
+      }
+    }
+    {
+      let k = j;
+      while (k > 0) {
+        const dCluster = haversineMeters(
+          pts[k - 1].lat,
+          pts[k - 1].lon,
+          pts[j].lat,
+          pts[j].lon,
+        );
+        if (dCluster <= dwellRadiusM) {
+          k -= 1;
+        } else {
+          break;
+        }
+      }
+      if (k < j && times[j] - times[k] >= dwellMinMs) {
+        splitIndex = j;
+        splitReason = 'port_berth_cluster_dwell';
+        break;
+      }
+    }
+
+    // Condition (c): Sustained > 130° course reversal where speed dropped < 1.8 kt
+    const minLocalSpeed = Math.min(
+      speeds[j] ?? Infinity,
+      speeds[j - 1] ?? Infinity,
+      speeds[Math.min(n - 1, j + 1)] ?? Infinity,
+    );
+    if (minLocalSpeed < reversalSpeedKt) {
+      const bIn = resolveServerSustainedBearing(pts, j, -1, 200);
+      const bOut = resolveServerSustainedBearing(pts, j, 1, 200);
+      if (
+        Number.isFinite(bIn) &&
+        Number.isFinite(bOut) &&
+        vesselBearingTurnDeg(bIn, bOut) > reversalDeg
+      ) {
+        splitIndex = j;
+        splitReason = 'slow_course_reversal';
+        break;
+      }
+    }
+  }
+
+  if (!splitReason || splitIndex <= 0 || n - splitIndex < 2) {
+    return {
+      points: pts,
+      splitApplied: false,
+      splitIndex: 0,
+      reason: null,
+      droppedCount: 0,
+    };
+  }
+  return {
+    points: pts.slice(splitIndex),
+    splitApplied: true,
+    splitIndex,
+    reason: splitReason,
+    droppedCount: splitIndex,
+  };
+}
+
+/**
+ * Phase 3B.3 (1A) — Underway Forward-of-Bow Ghost Filter (`PM EMPRESS`):
+ * For underway ships (`speed >= 2.0 kt` with valid `cog`/`heading`), strips
+ * trailing/cached fixes lying forward of the bow (`angleDiff < 70°` and
+ * `dist > 120 m`) so wakes trail strictly aft of the stern.
+ */
+export function stripUnderwayForwardOfBowGhosts(
+  points = [],
+  {
+    shipPoint = null,
+    speedKt = null,
+    headingDeg = null,
+    minSpeedKt = VESSEL_BOW_GHOST_MIN_SPEED_KT,
+    maxForwardAngleDeg = VESSEL_BOW_GHOST_MAX_ANGLE_DEG,
+    minDistanceM = VESSEL_BOW_GHOST_MIN_DIST_M,
+  } = {},
+) {
+  const pts = Array.isArray(points)
+    ? points.filter(
+        (p) => p && Number.isFinite(p.lat) && Number.isFinite(p.lon),
+      )
+    : [];
+  if (pts.length < 2) {
+    return { points: pts, strippedCount: 0 };
+  }
+  const ref =
+    shipPoint &&
+    Number.isFinite(shipPoint.lat) &&
+    Number.isFinite(shipPoint.lon)
+      ? shipPoint
+      : pts[pts.length - 1];
+  const refIsLast = ref === pts[pts.length - 1];
+  const effSpeed =
+    finiteNum(speedKt) ??
+    finiteNum(ref.speed ?? ref.sog ?? ref.speedKt) ??
+    resolveServerVesselSpeedKt(pts, pts.length - 1);
+  const effHeading =
+    finiteNum(headingDeg) ??
+    finiteNum(ref.headingDeg ?? ref.heading ?? ref.cog ?? ref.course);
+
+  if (
+    effSpeed === null ||
+    effSpeed < minSpeedKt ||
+    effHeading === null ||
+    effHeading < 0 ||
+    effHeading >= 360.5
+  ) {
+    return { points: pts, strippedCount: 0 };
+  }
+
+  const kept = [];
+  let strippedCount = 0;
+  const lastIdx = pts.length - 1;
+  for (let i = 0; i < pts.length; i += 1) {
+    const pt = pts[i];
+    if (refIsLast && i === lastIdx) {
+      kept.push(pt);
+      continue;
+    }
+    const distM = haversineMeters(ref.lat, ref.lon, pt.lat, pt.lon);
+    if (distM > minDistanceM) {
+      const brg = vesselLegBearingDeg(ref, pt);
+      if (
+        Number.isFinite(brg) &&
+        vesselBearingTurnDeg(brg, effHeading) < maxForwardAngleDeg
+      ) {
+        strippedCount += 1;
+        continue;
+      }
+    }
+    kept.push(pt);
+  }
+  return {
+    points: kept.length >= 1 ? kept : pts.slice(-1),
+    strippedCount,
+  };
 }
 
 /**
@@ -6140,6 +6463,7 @@ export function createCraftTracksMiddleware({
       navStatusHint = null,
       aisMsgTypeHint = null,
       posEpochHint = null,
+      headingHint = null,
     } = {},
   ) {
     const tiersUsed = [];
@@ -6147,6 +6471,14 @@ export function createCraftTracksMiddleware({
       typeof getVesselRollingMeta === 'function'
         ? getVesselRollingMeta(mmsi) || null
         : null;
+    const resolvedHeadingDeg =
+      finiteNum(headingHint) ??
+      finiteNum(
+        rollingMeta?.headingDeg ??
+          rollingMeta?.heading ??
+          rollingMeta?.cog ??
+          rollingMeta?.course,
+      );
     let vesselName = sanitizeAisVesselName(
       vesselNameHint || rollingMeta?.name || '',
     );
@@ -6297,6 +6629,30 @@ export function createCraftTracksMiddleware({
       nowSec,
     });
 
+    const voyageSplit =
+      !jitter.suppressWakeSpike && jitter.points.length >= 3
+        ? splitActiveMaritimeVoyageLeg(jitter.points, {
+            currentSpeedKt: speedKt,
+            isAnchored: jitter.isAnchored,
+          })
+        : {
+            points: jitter.points,
+            splitApplied: false,
+            splitIndex: 0,
+            reason: null,
+            droppedCount: 0,
+          };
+    const bowFiltered =
+      !jitter.suppressWakeSpike &&
+      !jitter.isAnchored &&
+      voyageSplit.points.length >= 2
+        ? stripUnderwayForwardOfBowGhosts(voyageSplit.points, {
+            speedKt,
+            headingDeg: resolvedHeadingDeg,
+          })
+        : { points: voyageSplit.points, strippedCount: 0 };
+    const activeVesselPoints = bowFiltered.points;
+
     const headerStatusBadge = formatVesselHeaderStatus({
       isAton: jitter.isAton,
       isAnchored: jitter.isAnchored,
@@ -6308,8 +6664,8 @@ export function createCraftTracksMiddleware({
     });
 
     const fairway =
-      !jitter.suppressWakeSpike && jitter.points.length >= 2
-        ? buildMaritimeWakeSegments(jitter.points)
+      !jitter.suppressWakeSpike && activeVesselPoints.length >= 2
+        ? buildMaritimeWakeSegments(activeVesselPoints)
         : {
             segments: [],
             landCrossingsSuppressed: 0,
@@ -6320,8 +6676,8 @@ export function createCraftTracksMiddleware({
           };
 
     const depEval =
-      !jitter.suppressWakeSpike && jitter.points.length >= 2
-        ? evaluateVesselDepBanner(jitter.points, {
+      !jitter.suppressWakeSpike && activeVesselPoints.length >= 2
+        ? evaluateVesselDepBanner(activeVesselPoints, {
             currentSpeedKt: speedKt,
             isAnchored: jitter.isAnchored,
             isAton: jitter.isAton,
@@ -6351,6 +6707,10 @@ export function createCraftTracksMiddleware({
       anchorPosition: jitter.anchorPosition || null,
       openWatersRateCapped,
       trimmedPreAnchorCount: jitter.trimmedPreAnchorCount || 0,
+      voyageLegSplitApplied: Boolean(voyageSplit.splitApplied),
+      voyageLegSplitReason: voyageSplit.reason || null,
+      voyageLegDroppedCount: voyageSplit.droppedCount || 0,
+      forwardBowGhostStrippedCount: bowFiltered.strippedCount || 0,
       statusBadge: jitter.statusBadge,
       cardStatusBadge:
         headerStatusBadge || jitter.cardStatusBadge || jitter.statusBadge,
@@ -6373,8 +6733,8 @@ export function createCraftTracksMiddleware({
         (openWatersRateCapped
           ? 'passive_rate_capped_fallback'
           : 'client_live_only'),
-      pointCount: jitter.points.length,
-      points: jitter.points,
+      pointCount: activeVesselPoints.length,
+      points: activeVesselPoints,
     };
   }
 
@@ -6487,6 +6847,10 @@ export function createCraftTracksMiddleware({
       const navStatusHint = finiteNum(parsedUrl.searchParams.get('navStatus'));
       const aisMsgTypeHint = finiteNum(parsedUrl.searchParams.get('msgType'));
       const posEpochHint = finiteNum(parsedUrl.searchParams.get('posEpoch'));
+      const headingHint = finiteNum(
+        parsedUrl.searchParams.get('heading') ??
+          parsedUrl.searchParams.get('cog'),
+      );
 
       const canBeAnchored =
         speedKt === null || speedKt <= ANCHOR_HARD_SPEED_GUARD_KT;
@@ -6500,7 +6864,9 @@ export function createCraftTracksMiddleware({
           (requestedHours !== null && requestedHours >= 72))
           ? `anch:${isStationaryBeacon ? 'b:' : ''}${requestedHours || VESSEL_ANCHORED_LOOKBACK_HOURS}`
           : 'std';
-      const metaKey = `${vesselNameHint.slice(0, 16)}:${navStatusHint ?? ''}:${aisMsgTypeHint ?? ''}`;
+      const headingBucket =
+        headingHint !== null ? Math.round(headingHint / 15) : '';
+      const metaKey = `${vesselNameHint.slice(0, 16)}:${navStatusHint ?? ''}:${aisMsgTypeHint ?? ''}:${headingBucket}`;
       const cacheKey = `vessel:${mmsi}:${anchBucket}:${metaKey}`;
       const hit = responseCache.get(cacheKey);
       if (hit) {
@@ -6521,6 +6887,7 @@ export function createCraftTracksMiddleware({
         navStatusHint,
         aisMsgTypeHint,
         posEpochHint,
+        headingHint,
       });
       responseCache.set(cacheKey, result, vesselTtlMs);
       return sendJson(res, 200, {

@@ -343,17 +343,90 @@ export function buildGeodesicRingCoordinates(
   return pts;
 }
 
+export const TSUNAMI_MAX_COASTAL_ELEVATION_M = 5;
+
 /**
- * Compute radial P-wave (`6.0 km/s`), S-wave (`3.5 km/s`), shallow-water
- * tsunami (`0.20 km/s`), and atmospheric acoustic/infrasound (`0.34 km/s`)
- * propagation rings at `elapsedSeconds` after `t0`.
+ * Deterministic terrain elevation / coastal guard (meters above sea level) for
+ * 4D Black-Box wavefront selection when explicit `elevationM` is not provided.
+ *  - Mallala HQ (`-34.4385, 138.5117`) -> `43 m` (Northern Adelaide Plains).
+ *  - Adelaide Plains / Mid North / Flinders / inland continental Australia -> `> 5 m`.
+ *  - Ocean / Gulf St Vincent / Spencer Gulf / coastal anchors -> `<= 5 m` (`0 m`).
+ */
+export function estimateOriginElevationMeters(latDeg, lonDeg) {
+  const lat = Number(latDeg);
+  const lon = Number(lonDeg);
+  if (!Number.isFinite(lat) || !Number.isFinite(lon)) return 0;
+
+  // Exact Mallala HQ / Northern Adelaide Plains anchor (~43 m ASL)
+  if (Math.hypot(lat - -34.4385, lon - 138.5117) < 0.08) {
+    return 43;
+  }
+  // Gulf St Vincent / Spencer Gulf / coastal South Australian waters (<= 5 m)
+  if (lat >= -35.8 && lat <= -34.15 && lon >= 137.4 && lon <= 138.49) {
+    return 0;
+  }
+  if (lat >= -35.3 && lat <= -32.4 && lon >= 135.7 && lon <= 137.95) {
+    return 0;
+  }
+  // Adelaide Plains, Barossa, Mid North & Flinders Ranges inland SA
+  if (lat >= -35.3 && lat <= -26.0 && lon >= 138.5 && lon <= 141.0) {
+    return lat < -34.2 ? 43 : 180;
+  }
+  // Inland continental Australia interior (> 1.2° inland from coast)
+  if (lat >= -33.5 && lat <= -17.5 && lon >= 117.5 && lon <= 149.5) {
+    return 240;
+  }
+  // Major inland continental interiors (Central North America, Central Eurasia, Central Africa)
+  if (lat >= 34 && lat <= 52 && lon >= -114 && lon <= -82) return 320;
+  if (lat >= 36 && lat <= 60 && lon >= 25 && lon <= 112) return 280;
+  if (lat >= -22 && lat <= 24 && lon >= 16 && lon <= 36) return 450;
+
+  // Default to coastal / open-ocean elevation (tsunami ring stays active)
+  return 0;
+}
+
+/**
+ * Evaluate shallow-water tsunami wavefront applicability at `(latDeg, lonDeg)`.
+ * Inland land events (`elevationM > 5 m`) omit the 3D ocean tsunami ring and
+ * emit `TSUNAMI_SHALLOW_WATER: N/A (Inland <N>m)`.
+ */
+export function evaluateTsunamiApplicability(
+  latDeg,
+  lonDeg,
+  elevationM = null,
+) {
+  const effElev =
+    elevationM !== null &&
+    elevationM !== undefined &&
+    Number.isFinite(Number(elevationM))
+      ? Number(elevationM)
+      : estimateOriginElevationMeters(latDeg, lonDeg);
+  const roundedElev = Math.round(effElev);
+  const applicable = effElev <= TSUNAMI_MAX_COASTAL_ELEVATION_M;
+  return {
+    applicable,
+    elevationM: roundedElev,
+    thresholdM: TSUNAMI_MAX_COASTAL_ELEVATION_M,
+    displayText: applicable
+      ? `TSUNAMI_SHALLOW_WATER: ACTIVE (Coastal/Ocean ${roundedElev}m)`
+      : `TSUNAMI_SHALLOW_WATER: N/A (Inland ${roundedElev}m)`,
+  };
+}
+
+/**
+ * Compute radial P-wave (`6.0 km/s`), S-wave (`3.5 km/s`), atmospheric
+ * acoustic/infrasound (`0.34 km/s`), and — ONLY for coastal/ocean anchors
+ * (`elevationM <= 5 m`) — shallow-water tsunami (`0.20 km/s`) propagation rings
+ * at `elapsedSeconds` after `t0`.
  */
 export function computeWavefrontPropagationRings(
   latDeg,
   lonDeg,
   elapsedSeconds = 120,
+  { elevationM = null } = {},
 ) {
   const dt = Math.max(1, Math.min(3600, Number(elapsedSeconds) || 120));
+  const tsunamiCheck = evaluateTsunamiApplicability(latDeg, lonDeg, elevationM);
   const defs = [
     {
       id: 'wave-p',
@@ -385,7 +458,9 @@ export function computeWavefrontPropagationRings(
       ),
       provenance: STORY_PROVENANCE_BADGES.ESTIMATED_RING,
     },
-    {
+  ];
+  if (tsunamiCheck.applicable) {
+    defs.push({
       id: 'wave-tsunami',
       kind: 'TSUNAMI_SHALLOW_WATER',
       label: 'Shallow-Water Tsunami Wavefront (0.20 km/s)',
@@ -396,8 +471,8 @@ export function computeWavefrontPropagationRings(
         WAVEFRONT_VELOCITIES_KM_S.TSUNAMI_DEEP_OCEAN * dt,
       ),
       provenance: STORY_PROVENANCE_BADGES.ESTIMATED_RING,
-    },
-  ];
+    });
+  }
   return defs.map((d) => ({
     ...d,
     elapsedSeconds: dt,
@@ -531,6 +606,7 @@ export function createBlackBoxStoryStore({
   const freezeBlackBoxStory = ({
     lat = -34.4385,
     lon = 138.5117,
+    elevationM = null,
     t0Iso = null,
     title = '',
     elapsedWaveSec = 180,
@@ -564,10 +640,16 @@ export function createBlackBoxStoryStore({
       String(title || '').trim() ||
       `4D Black-Box Freeze · H3 ${h3.res4} (${cleanLat.toFixed(3)}, ${cleanLon.toFixed(3)})`;
 
+    const tsunamiStatus = evaluateTsunamiApplicability(
+      cleanLat,
+      cleanLon,
+      elevationM,
+    );
     const wavefrontRings = computeWavefrontPropagationRings(
       cleanLat,
       cleanLon,
       elapsedWaveSec,
+      { elevationM: tsunamiStatus.elevationM },
     );
 
     const triangulation =
@@ -596,7 +678,7 @@ export function createBlackBoxStoryStore({
       },
       {
         tOffsetSec: 0,
-        text: `T0 Event Anchor at (${cleanLat.toFixed(4)}, ${cleanLon.toFixed(4)}): P-wave (6.0 km/s), S-wave (3.5 km/s) & acoustic infrasound (0.34 km/s) rings initialized.`,
+        text: `T0 Event Anchor at (${cleanLat.toFixed(4)}, ${cleanLon.toFixed(4)}, ${tsunamiStatus.elevationM}m): P-wave (6.0 km/s), S-wave (3.5 km/s) & acoustic infrasound (0.34 km/s) rings initialized${tsunamiStatus.applicable ? ' + coastal tsunami ring' : ` (${tsunamiStatus.displayText})`}.`,
         provenance: STORY_PROVENANCE_BADGES.ESTIMATED_RING,
       },
       {
@@ -641,6 +723,7 @@ export function createBlackBoxStoryStore({
           provenance: STORY_PROVENANCE_BADGES.OBSERVED_TELEMETRY,
           h3Res4: h3.res4,
           h3Res7: h3.res7,
+          elevationM: tsunamiStatus.elevationM,
         },
       },
       ...wavefrontRings.map((ring) => ({
@@ -673,6 +756,7 @@ export function createBlackBoxStoryStore({
       anchor: {
         lat: round6(cleanLat),
         lon: round6(cleanLon),
+        elevationM: tsunamiStatus.elevationM,
         h3Res4: h3.res4,
         h3Res7: h3.res7,
         t0Iso: t0CanonicalIso,
@@ -693,6 +777,7 @@ export function createBlackBoxStoryStore({
         gapPolicy: STORY_PROVENANCE_BADGES.INTERPOLATED_GAP,
         recreationPolicy: STORY_PROVENANCE_BADGES.ILLUSTRATIVE_RECREATION,
       },
+      tsunamiStatus,
       wavefrontRings,
       triangulation,
       convergenceSummary: convergenceSummary || null,
