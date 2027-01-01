@@ -444,6 +444,10 @@ const STUDIO_CSS = `
   padding: 7px 9px;
   font: 500 13px/1.3 var(--font-mono, ui-monospace, monospace);
 }
+#${ROOT_ID} #oliv-scr-kill {
+  font-size: 12.5px !important;
+  padding-inline: 10px !important;
+}
 #${ROOT_ID} textarea {
   min-height: 76px;
   resize: none;
@@ -1398,7 +1402,7 @@ export function installChronosStudio(
     const subphaseBadge = el(doc, 'span', {
       id: 'oliv-chronos-subphase-badge',
       className: 'ocs-badge ocs-badge-gold',
-      textContent: '3B.3.1', // i18n-ignore: O.L.I.V. subphase badge
+      textContent: '3B.4', // i18n-ignore: O.L.I.V. subphase badge
     });
 
     const guideBtn = el(doc, 'button', {
@@ -3957,7 +3961,7 @@ export function installChronosStudio(
     const killInput = el(doc, 'input', {
       id: 'oliv-scr-kill',
       type: 'text',
-      value: 'Auto-quarantine if Ville M_t <= 0.05',
+      value: 'Auto-quarantine if Ville M_t ≤ 0.05',
       enterkeyhint: 'go',
     });
     const regBtn = el(doc, 'button', {

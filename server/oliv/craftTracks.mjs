@@ -96,6 +96,7 @@ export const ORIGIN_STITCH_CRUISE_ALT_FT = 18_000;
 export const OPENSKY_TCP_CONNECT_TIMEOUT_MS = 1_800;
 export const CLOUD_IP_FIREWALLED_COOLDOWN_MS = 6 * 3_600_000;
 export const WATERFALL_HOST_COOLDOWN_MS = 6 * 3_600_000;
+export const GLOBE_ADSB_LOL_403_COOLDOWN_MS = 30 * 60_000;
 export const PASSIVE_SUFFICIENT_SPAN_SEC = 25 * 60;
 export const PASSIVE_ORIGIN_LOW_ALT_FT = 3_500;
 export const OPENSKY_OAUTH_TIMEOUT_MS = 10_000;
@@ -5480,7 +5481,7 @@ export function createCraftTracksMiddleware({
         ];
 
     const cooldownDur = isAdsbLolLegacy
-      ? TRACE_HOST_403_COOLDOWN_MS
+      ? Math.max(TRACE_HOST_403_COOLDOWN_MS, GLOBE_ADSB_LOL_403_COOLDOWN_MS)
       : WATERFALL_HOST_COOLDOWN_MS;
     const headers = isAdsbLolLegacy
       ? {

@@ -34,6 +34,8 @@ import {
   showOlivHudToast,
 } from './hibernateGuard.mjs';
 import { installKinematicsBridge } from './kinematicsBridge.mjs';
+import { installLayersMenuIntegration } from './layersMenuIntegration.mjs';
+import { installLivingWorldLayer } from './livingWorldLayer.mjs';
 import { installOlivMobileUx, registerOlivServiceWorker } from './mobileUx.js';
 import { installMultiHitSelector } from './multiHitSelector.mjs';
 import {
@@ -46,6 +48,8 @@ import { installOntologyDrawer } from './ontologyDrawer.mjs';
 import { installOverlayStabilizer } from './overlayStabilizer.mjs';
 import { installPlacePinAnywhere } from './placePinAnywhere.mjs';
 import { installQuickGuideModal } from './quickGuideModal.mjs';
+import { installRealtimeWeatherLayer } from './realtimeWeatherLayer.mjs';
+import { installRfSpectrumLayer } from './rfSpectrumLayer.mjs';
 import { installSimulacrumScrubber } from './simulacrumScrubber.mjs';
 import { installSseDeltaClient } from './sseDeltaClient.mjs';
 import { installSovereignVault } from './storageVault.mjs';
@@ -60,6 +64,8 @@ export {
   installH3ArchiveLayer,
   installHibernateGuard,
   installKinematicsBridge,
+  installLayersMenuIntegration,
+  installLivingWorldLayer,
   installMultiHitSelector,
   installMyLocationBeacon,
   installOlivBrandMotion,
@@ -68,6 +74,8 @@ export {
   installOverlayStabilizer,
   installPlacePinAnywhere,
   installQuickGuideModal,
+  installRealtimeWeatherLayer,
+  installRfSpectrumLayer,
   installSimulacrumScrubber,
   installSovereignVault,
   installSseDeltaClient,
@@ -1180,13 +1188,18 @@ const CREST_MENU_STYLES = `
   outline: none;
 }
 
-#oliv-crest-menu {
+#oliv-crest-menu,
+#oliv-sovereign-menu {
   position: fixed;
   top: max(62px, calc(env(safe-area-inset-top, 0px) + 56px));
   left: 12px;
   z-index: 1380;
   width: min(296px, calc(100vw - 24px));
-  padding: 8px;
+  max-height: calc(100dvh - 136px);
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 8px 8px 16px;
   border-radius: 12px;
   border: 1px solid rgba(0, 229, 255, 0.38);
   background: rgba(8, 12, 20, 0.96);
@@ -1197,11 +1210,15 @@ const CREST_MENU_STYLES = `
   display: flex;
   flex-direction: column;
   gap: 4px;
+  box-sizing: border-box;
   font-family: var(--font-mono, ui-monospace, monospace);
 }
 
-#oliv-crest-menu[hidden] {
+#oliv-crest-menu[hidden],
+#oliv-sovereign-menu[hidden] {
   display: none !important;
+  width: 0 !important;
+  height: 0 !important;
 }
 
 #oliv-crest-menu .oliv-menu-kicker {
@@ -1211,6 +1228,25 @@ const CREST_MENU_STYLES = `
   padding: 4px 8px 6px;
   border-bottom: 1px solid rgba(0, 229, 255, 0.16);
   margin-bottom: 2px;
+  flex: 0 0 auto;
+}
+
+#oliv-crest-menu .oliv-menu-section {
+  font-size: 8.5px;
+  font-weight: 700;
+  letter-spacing: 0.14em;
+  color: rgba(148, 163, 184, 0.88);
+  padding: 6px 8px 3px;
+  margin-top: 3px;
+  border-top: 1px solid rgba(148, 163, 184, 0.16);
+  text-transform: uppercase;
+  flex: 0 0 auto;
+}
+
+#oliv-crest-menu .oliv-menu-section:first-of-type {
+  border-top: 0;
+  margin-top: 0;
+  padding-top: 2px;
 }
 
 #oliv-crest-menu .oliv-menu-item {
@@ -1219,6 +1255,7 @@ const CREST_MENU_STYLES = `
   justify-content: space-between;
   gap: 8px;
   width: 100%;
+  flex: 0 0 auto;
   padding: 8px 10px;
   border: 1px solid transparent;
   border-radius: 8px;
@@ -1481,6 +1518,8 @@ export function installCrestQuickMenu(
 
     menu = doc.createElement('div');
     menu.id = 'oliv-crest-menu';
+    menu.className = 'oliv-sovereign-menu';
+    menu.setAttribute('data-oliv-sovereign-menu', 'true');
     menu.setAttribute('role', 'menu');
     // i18n-ignore: O.L.I.V. quick action menu
     menu.setAttribute('aria-label', 'O.L.I.V. Quick Actions');
@@ -1491,6 +1530,15 @@ export function installCrestQuickMenu(
     // i18n-ignore: O.L.I.V. quick action menu kicker
     kicker.textContent = 'O.L.I.V. SOVEREIGN COMMAND';
     menu.appendChild(kicker);
+
+    const addSectionHeader = (title) => {
+      const sec = doc.createElement('div');
+      sec.className = 'oliv-menu-section';
+      sec.setAttribute('role', 'presentation');
+      sec.textContent = title;
+      menu.appendChild(sec);
+      return sec;
+    };
 
     const addItem = (id, label, onClick, badgeEl = null, labelId = null) => {
       const btn = createOlivNode(doc, 'button');
@@ -1511,6 +1559,9 @@ export function installCrestQuickMenu(
       menu.appendChild(btn);
       return btn;
     };
+
+    // i18n-ignore: O.L.I.V. Sovereign Command section 1
+    addSectionHeader('NAVIGATION & DISPLAY');
 
     // i18n-ignore: O.L.I.V. SA Regional preset
     addItem(
@@ -1577,6 +1628,9 @@ export function installCrestQuickMenu(
       keepAwakeBadge,
     );
 
+    // i18n-ignore: O.L.I.V. Sovereign Command section 2
+    addSectionHeader('INTELLIGENCE WORKBENCHES');
+
     const chronosBadge = doc.createElement('span');
     chronosBadge.id = 'oliv-menu-chronos-badge';
     chronosBadge.className = 'oliv-menu-badge';
@@ -1607,37 +1661,6 @@ export function installCrestQuickMenu(
         await targetWindow.olivDiagnostics?.open?.();
       },
       diagBadge,
-    );
-
-    const pinsBadge = doc.createElement('span');
-    pinsBadge.id = 'oliv-menu-pins-badge';
-    pinsBadge.className = 'oliv-menu-badge';
-    pinsBadge.textContent = '0';
-    // i18n-ignore: O.L.I.V. Manage Field Pins
-    addItem(
-      'oliv-menu-manage-pins',
-      'Manage Field Pins (0)',
-      async () => {
-        close();
-        await targetWindow.olivPinsManager?.open?.();
-      },
-      pinsBadge,
-      'oliv-menu-manage-pins-label',
-    );
-
-    const placePinBadge = doc.createElement('span');
-    placePinBadge.className = 'oliv-menu-badge';
-    placePinBadge.setAttribute('data-active', 'true');
-    placePinBadge.textContent = '3-WAY'; // i18n-ignore: O.L.I.V. Place Pin badge
-    // i18n-ignore: O.L.I.V. Place Pin on Map menu launcher
-    addItem(
-      'oliv-menu-place-pin',
-      '+ Place Pin on Map',
-      () => {
-        close();
-        targetWindow.olivPlacePin?.enterReticleMode?.();
-      },
-      placePinBadge,
     );
 
     const probeBadge = doc.createElement('span');
@@ -1730,6 +1753,21 @@ export function installCrestQuickMenu(
       ontologyBadge,
     );
 
+    const rfMonitorBadge = doc.createElement('span');
+    rfMonitorBadge.className = 'oliv-menu-badge';
+    rfMonitorBadge.setAttribute('data-active', 'true');
+    rfMonitorBadge.textContent = '0.1Hz-6G'; // i18n-ignore: O.L.I.V. RF Monitor badge
+    // i18n-ignore: O.L.I.V. RF & Ionosphere Monitor launcher
+    addItem(
+      'oliv-menu-rf-monitor',
+      'RF & Ionosphere Monitor',
+      async () => {
+        close();
+        await targetWindow.olivRfSpectrum?.openDrawer?.();
+      },
+      rfMonitorBadge,
+    );
+
     const guideBadge = doc.createElement('span');
     guideBadge.className = 'oliv-menu-badge';
     guideBadge.setAttribute('data-active', 'true');
@@ -1743,6 +1781,40 @@ export function installCrestQuickMenu(
         targetWindow.olivQuickGuide?.open?.('overview');
       },
       guideBadge,
+    );
+
+    // i18n-ignore: O.L.I.V. Sovereign Command section 3
+    addSectionHeader('FIELD PINS & VAULT BACKUP');
+
+    const pinsBadge = doc.createElement('span');
+    pinsBadge.id = 'oliv-menu-pins-badge';
+    pinsBadge.className = 'oliv-menu-badge';
+    pinsBadge.textContent = '0';
+    // i18n-ignore: O.L.I.V. Manage Field Pins
+    addItem(
+      'oliv-menu-manage-pins',
+      'Manage Field Pins (0)',
+      async () => {
+        close();
+        await targetWindow.olivPinsManager?.open?.();
+      },
+      pinsBadge,
+      'oliv-menu-manage-pins-label',
+    );
+
+    const placePinBadge = doc.createElement('span');
+    placePinBadge.className = 'oliv-menu-badge';
+    placePinBadge.setAttribute('data-active', 'true');
+    placePinBadge.textContent = '3-WAY'; // i18n-ignore: O.L.I.V. Place Pin badge
+    // i18n-ignore: O.L.I.V. Place Pin on Map menu launcher
+    addItem(
+      'oliv-menu-place-pin',
+      '+ Place Pin on Map',
+      () => {
+        close();
+        targetWindow.olivPlacePin?.enterReticleMode?.();
+      },
+      placePinBadge,
     );
 
     const pinsVisBadge = doc.createElement('span');
@@ -1784,6 +1856,7 @@ export function installCrestQuickMenu(
     fileInput.id = 'oliv-menu-import-file';
     fileInput.type = 'file';
     fileInput.accept = '.json,application/json';
+    fileInput.setAttribute('aria-label', 'Import Vault Backup JSON'); // i18n-ignore: O.L.I.V. file input label
     fileInput.hidden = true;
     fileInput.addEventListener('change', async () => {
       const file = fileInput.files?.[0];
@@ -2065,6 +2138,10 @@ export function bootOliv(targetWindow = globalThis) {
   const anomalyLayer = installAnomalyLayer(targetWindow);
   const storyStudio = installStoryStudio(targetWindow);
   const ontologyDrawer = installOntologyDrawer(targetWindow);
+  const livingWorldLayer = installLivingWorldLayer();
+  const rfSpectrumLayer = installRfSpectrumLayer();
+  const realtimeWeatherLayer = installRealtimeWeatherLayer();
+  const layersMenuIntegration = installLayersMenuIntegration(targetWindow);
   const quickGuideModal = installQuickGuideModal(targetWindow);
   const sseDeltaClient = installSseDeltaClient(targetWindow);
   const diagnosticsModal = installDiagnosticsModal(targetWindow);
@@ -2130,6 +2207,10 @@ export function bootOliv(targetWindow = globalThis) {
     anomalyLayer,
     storyStudio,
     ontologyDrawer,
+    livingWorldLayer,
+    rfSpectrumLayer,
+    realtimeWeatherLayer,
+    layersMenuIntegration,
     quickGuideModal,
     sseDeltaClient,
     diagnosticsModal,
@@ -2142,6 +2223,10 @@ export function bootOliv(targetWindow = globalThis) {
       diagnosticsModal?.disconnect();
       sseDeltaClient?.disconnect();
       quickGuideModal?.disconnect();
+      layersMenuIntegration?.disconnect();
+      realtimeWeatherLayer?.disconnect();
+      rfSpectrumLayer?.disconnect();
+      livingWorldLayer?.disconnect();
       ontologyDrawer?.disconnect();
       storyStudio?.disconnect();
       anomalyLayer?.disconnect();

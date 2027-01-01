@@ -557,16 +557,27 @@ export function overlapsOriginPillRect(x, y, w, h, rect = null) {
 }
 
 /**
- * Stage 3.0.7 — Top-Layer `TAKEOFF`/`DEP` Priority & Cluster Occlusion (`UJI` &
- * `JTE802` fix): Zero-allocation screen-space occlusion predicate for airport /
- * transit cluster number badges (`6`, `4`, `2` in `detection.js` Pass 1) around
- * active `<CALLSIGN> TAKEOFF`, `<ORIGIN> DEP`, and selected contact info cards.
+ * Stage 3.0.7 / Phase 3B.4 (1B) — Top-Layer `TAKEOFF`/`DEP` Priority & Cluster
+ * Occlusion (`UJI`, `JTE802` & `BKK 14` fix): Zero-allocation screen-space
+ * occlusion predicate for airport / transit cluster number badges (`6`, `4`,
+ * `2`, `BKK 14` in `detection.js` Pass 1) around active `<CALLSIGN> TAKEOFF`,
+ * `<ORIGIN> DEP`, selected contact info cards, top-left Search/Ask bar
+ * (`x < 358 && y < 138`), and bottom-center `LIVE` clock pill
+ * (`[vw/2 - 124, vw/2 + 124] × [vh - 112, vh]`).
  */
-export function shouldOccludeClusterBadge(x, y, w, h) {
+export function shouldOccludeClusterBadge(
+  x,
+  y,
+  w,
+  h,
+  viewportWidth = NaN,
+  viewportHeight = NaN,
+) {
   if (w <= 0 || h <= 0) return false;
   return (
     overlapsCustomTrailPillRect(x, y, w, h) ||
-    overlapsSelectedCardRect(x, y, w, h)
+    overlapsSelectedCardRect(x, y, w, h) ||
+    isInHudPillExclusionZone(x, y, w, h, viewportWidth, viewportHeight)
   );
 }
 
@@ -786,13 +797,16 @@ export function backgroundPillBudgetForWidth(viewportWidth) {
  * @param {number} [cameraAltitudeM] Camera altitude above ellipsoid in meters.
  * @returns {number} New compacted active row count.
  */
-export const TOP_LEFT_SEARCH_EXCLUSION_MAX_X = 350;
+export const TOP_LEFT_SEARCH_EXCLUSION_MAX_X = 358;
 export const TOP_LEFT_SEARCH_EXCLUSION_MAX_Y = 138;
+export const BOTTOM_LIVE_CLOCK_HALF_WIDTH_PX = 124;
+export const BOTTOM_LIVE_CLOCK_HEIGHT_PX = 112;
 
 /**
- * Phase 3B.3.1 (2B) — Zero-allocation top-left Search bar exclusion zone check
- * (`x < 350 && y < 138`) so background unselected shoreline vessel/aircraft
- * pills (e.g. `MMSI 503132910 8 kt`) never collide with the Search input bar.
+ * Phase 3B.3.1 (2B) / Phase 3B.4 (1B) — Zero-allocation top-left Search/Ask bar
+ * exclusion zone check (`x < 358 && y < 138`) so unselected shoreline vessel,
+ * flight, satellite, and airport ground cluster pills never collide with the
+ * top Search/Ask capsule.
  */
 export function isInTopLeftSearchExclusionZone(x, y, w = 0, h = 0) {
   const rx = Number(x);
@@ -808,6 +822,64 @@ export function isInTopLeftSearchExclusionZone(x, y, w = 0, h = 0) {
   );
 }
 
+/**
+ * Phase 3B.4 (1B) — Zero-allocation bottom-center `LIVE` clock pill exclusion
+ * zone (`[vw/2 - 124, vw/2 + 124] × [vh - 112, vh]`).
+ */
+export function isInBottomLiveClockExclusionZone(
+  x,
+  y,
+  w = 0,
+  h = 0,
+  viewportWidth = 1024,
+  viewportHeight = 768,
+) {
+  const rx = Number(x);
+  const ry = Number(y);
+  const vw = Number(viewportWidth);
+  const vh = Number(viewportHeight);
+  if (
+    !Number.isFinite(rx) ||
+    !Number.isFinite(ry) ||
+    !Number.isFinite(vw) ||
+    !Number.isFinite(vh) ||
+    vw <= 0 ||
+    vh <= 0
+  ) {
+    return false;
+  }
+  const rw = Number.isFinite(Number(w)) && Number(w) > 0 ? Number(w) : 0;
+  const rh = Number.isFinite(Number(h)) && Number(h) > 0 ? Number(h) : 0;
+  const left = vw * 0.5 - BOTTOM_LIVE_CLOCK_HALF_WIDTH_PX;
+  const right = vw * 0.5 + BOTTOM_LIVE_CLOCK_HALF_WIDTH_PX;
+  const top = vh - BOTTOM_LIVE_CLOCK_HEIGHT_PX;
+  return rx < right && rx + rw > left && ry < vh && ry + rh > top;
+}
+
+/**
+ * Phase 3B.4 (1B) — Combined zero-allocation HUD exclusion check covering BOTH
+ * the top-left Search/Ask bar (`x < 358 && y < 138`) AND the bottom-center
+ * `LIVE` clock pill (`[vw/2 - 124, vw/2 + 124] × [vh - 112, vh]`).
+ */
+export function isInHudPillExclusionZone(
+  x,
+  y,
+  w = 0,
+  h = 0,
+  viewportWidth = NaN,
+  viewportHeight = NaN,
+) {
+  if (isInTopLeftSearchExclusionZone(x, y, w, h)) return true;
+  if (
+    Number.isFinite(viewportWidth) &&
+    Number.isFinite(viewportHeight) &&
+    isInBottomLiveClockExclusionZone(x, y, w, h, viewportWidth, viewportHeight)
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function budgetDetectionCallouts(
   calloutPool,
   count,
@@ -819,10 +891,18 @@ export function budgetDetectionCallouts(
   if (!Array.isArray(calloutPool) || count <= 0) return 0;
   const n = count > MAX_CALLOUT_SCRATCH ? MAX_CALLOUT_SCRATCH : count;
   const budget = backgroundPillBudgetForWidth(viewportWidth);
-  const cx = (Number.isFinite(viewportWidth) ? viewportWidth : 1024) * 0.5;
-  const cy = (Number.isFinite(viewportHeight) ? viewportHeight : 768) * 0.5;
+  const vw =
+    Number.isFinite(viewportWidth) && viewportWidth > 0 ? viewportWidth : 1024;
+  const vh =
+    Number.isFinite(viewportHeight) && viewportHeight > 0
+      ? viewportHeight
+      : 768;
+  const cx = vw * 0.5;
+  const cy = vh * 0.5;
   const browserActive = typeof globalThis.document === 'object';
-  const forceTopLeftZone = Boolean(options?.excludeTopLeftSearchZone);
+  const forceHudZones = Boolean(
+    options?.excludeTopLeftSearchZone || options?.excludeHudZones,
+  );
 
   let unselectedCount = 0;
 
@@ -846,14 +926,18 @@ export function budgetDetectionCallouts(
       _scratchKeepFlags[i] = 0;
       continue;
     }
-    // Phase 3B.3.1 (2B): Keep background unselected vessel/aircraft pills clear
-    // of the top-left Search bar exclusion zone (`x < 350 && y < 138`).
+    // Phase 3B.3.1 (2B) / Phase 3B.4 (1B): Keep ALL unselected native pills
+    // (vessels, flights, military, satellites, airport ground clusters) clear
+    // of the top-left Search/Ask bar (`x < 358 && y < 138`) AND the bottom-center
+    // `LIVE` clock pill (`[vw/2 - 124, vw/2 + 124] × [vh - 112, vh]`).
     if (
       (browserActive ||
-        forceTopLeftZone ||
+        forceHudZones ||
         row.layerId === 'vessels' ||
-        row.layerId === 'ais-live-vessels') &&
-      isInTopLeftSearchExclusionZone(row.x, row.y, row.w, row.h)
+        row.layerId === 'ais-live-vessels' ||
+        row.layerId === 'satellites' ||
+        row.layerId === 'airports') &&
+      isInHudPillExclusionZone(row.x, row.y, row.w, row.h, vw, vh)
     ) {
       _scratchKeepFlags[i] = 0;
       continue;
@@ -969,6 +1053,7 @@ export function installOverlayStabilizer(targetWindow = globalThis) {
     overlapsCustomTrailPillRect;
   targetWindow.__OLIV_SHOULD_OCCLUDE_CLUSTER_BADGE__ =
     shouldOccludeClusterBadge;
+  targetWindow.__OLIV_IS_IN_HUD_EXCLUSION_ZONE__ = isInHudPillExclusionZone;
   targetWindow.__OLIV_BUDGET_DETECTION_CALLOUTS__ = budgetDetectionCallouts;
   targetWindow.__OLIV_PILL_BUDGET_FOR_WIDTH__ = backgroundPillBudgetForWidth;
   targetWindow.__OLIV_SHOULD_SUPPRESS_FAR_PILL__ =
@@ -991,6 +1076,9 @@ export function installOverlayStabilizer(targetWindow = globalThis) {
     clearCustomTrailPillRect,
     overlapsCustomTrailPillRect,
     shouldOccludeClusterBadge,
+    isInTopLeftSearchExclusionZone,
+    isInBottomLiveClockExclusionZone,
+    isInHudPillExclusionZone,
     getCustomTrailPillRectsSnapshot,
     budgetDetectionCallouts,
     backgroundPillBudgetForWidth,
@@ -1018,6 +1106,7 @@ export function installOverlayStabilizer(targetWindow = globalThis) {
       delete targetWindow.__OLIV_CLEAR_CUSTOM_TRAIL_PILL_RECT__;
       delete targetWindow.__OLIV_OVERLAPS_CUSTOM_TRAIL_PILL__;
       delete targetWindow.__OLIV_SHOULD_OCCLUDE_CLUSTER_BADGE__;
+      delete targetWindow.__OLIV_IS_IN_HUD_EXCLUSION_ZONE__;
       delete targetWindow.__OLIV_BUDGET_DETECTION_CALLOUTS__;
       delete targetWindow.__OLIV_PILL_BUDGET_FOR_WIDTH__;
       delete targetWindow.__OLIV_SHOULD_SUPPRESS_FAR_PILL__;

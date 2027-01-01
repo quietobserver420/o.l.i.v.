@@ -57,6 +57,7 @@ import {
   createOlivCapabilitiesHandler,
   createOpenAiHudSummaryFallbackMiddleware,
 } from './geminiHudSummary.mjs';
+import { createLivingWorldMiddleware } from './livingWorld/livingWorldRoutes.mjs';
 import { createOpenAqBridgeMiddleware } from './openAqBridge.mjs';
 import { createObjectOntologyMiddleware } from './ontology/objectOntologyGraph.mjs';
 import { createOmniProbeMiddleware } from './omniProbeRoutes.mjs';
@@ -71,6 +72,7 @@ import {
   createResilientNewsPlugin,
   createResilientRegionalBriefMiddleware,
 } from './resilientProxies.mjs';
+import { createRfSpectrumMiddleware } from './rf/rfSpectrumStack.mjs';
 import {
   appendCspScriptHash,
   buildRuntimeBootstrapScript,
@@ -87,6 +89,7 @@ import {
   createStoriesMiddleware,
 } from './stories/blackBoxFreeze.mjs';
 import { createUpstashTrackStore } from './upstashCache.mjs';
+import { createRealtimeAuWeatherMiddleware } from './weather/realtimeAuWeather.mjs';
 
 const OLIV_MANIFEST_JSON = `${JSON.stringify(OLIV_MANIFEST, null, 2)}\n`;
 
@@ -263,11 +266,26 @@ export function olivServerPlugin(options = {}) {
     trackRecorder,
     env,
   });
+  const realtimeWeatherRoutes = createRealtimeAuWeatherMiddleware({
+    env,
+    ...fetchOpt,
+  });
+  const livingWorldRoutes = createLivingWorldMiddleware({
+    env,
+    ...fetchOpt,
+    getWarmFlightsSnapshot,
+  });
+  const rfSpectrumRoutes = createRfSpectrumMiddleware({
+    env,
+    ...fetchOpt,
+  });
   const omniProbe = createOmniProbeMiddleware({
     env,
     ...fetchOpt,
     getWarmFlightsSnapshot,
     getWarmVesselsSnapshot: () => vessels.getWarmVesselsSnapshot?.() || [],
+    getNearestMetarStation: (lat, lon) =>
+      realtimeWeatherRoutes.getNearestMetarStation?.(lat, lon) || null,
   });
   sseDeltaStream = createSseDeltaStreamMiddleware({
     env,
@@ -343,6 +361,7 @@ export function olivServerPlugin(options = {}) {
     ...cacheOpt,
     getWarmFlightsSnapshot,
     getWarmVesselsSnapshot: () => vessels.getWarmVesselsSnapshot?.() || [],
+    rotateVesselCorridors: (opts) => vessels.rotateCorridors?.(opts),
     regionalHazardsScanner: regionalHazards.scanner,
     anomalyScanner: anomalyHunter.scanner,
   });
@@ -398,6 +417,9 @@ export function olivServerPlugin(options = {}) {
     server.middlewares.use(staleFeedCache);
     server.middlewares.use(smartLayerErrorShield);
     server.middlewares.use(stockTrackBackfillShield);
+    server.middlewares.use('/api/oliv/living-world', livingWorldRoutes);
+    server.middlewares.use('/api/oliv/rf', rfSpectrumRoutes);
+    server.middlewares.use('/api/oliv/weather', realtimeWeatherRoutes);
     server.middlewares.use('/api/oliv/osint/regional-hazards', regionalHazards);
     server.middlewares.use('/api/oliv/anomalies/scan', anomalyHunter);
     server.middlewares.use('/api/oliv/cron/heartbeat', cronHeartbeat);

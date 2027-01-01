@@ -2088,6 +2088,10 @@ export function installOlivMobileUx(targetWindow = globalThis) {
         () => targetWindow.olivStoryStudio?.close?.(),
       ],
       ['oliv-ontology-drawer', () => targetWindow.olivOntologyGraph?.close?.()],
+      [
+        'oliv-rf-spectrum-drawer',
+        () => targetWindow.olivRfSpectrum?.closeDrawer?.(),
+      ],
       ['oliv-quick-guide-modal', () => targetWindow.olivQuickGuide?.close?.()],
       ['oliv-omni-probe-drawer', () => targetWindow.olivOmniProbe?.close?.()],
       [

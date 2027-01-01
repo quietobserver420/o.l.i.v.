@@ -1,14 +1,16 @@
 /**
- * Phase 3B.3 — Master `? Quick Guide & 1-Tap Demo Presets` Hub
+ * Phase 3B.4 — Sticky-Header 3-Tier Operator Field Manual & 6 Live 1-Tap Demos
  * (`src/oliv/quickGuideModal.mjs`).
  *
  * Pure browser ES module (`0x0` closed-boot DOM footprint, zero cold-boot network
- * traffic, zero Node/server/Cesium/JSON imports, integrated with
- * `window.__olivCloseCompetingDrawers`).
+ * traffic, zero Node/server/Cesium/JSON imports, zero emojis/pictographs,
+ * integrated with `window.__olivCloseCompetingDrawers`).
  *
- * Explains every O.L.I.V. drawer, mathematical mode, provenance badge, and
- * cross-drawer workflow in clear plain English, and provides 4 live 1-tap
- * interactive Demo Presets that configure and launch the target modules live.
+ * Pins a sticky top bar (`position: sticky; top: 0; z-index: 6; background: #0b1017;`)
+ * holding the title, `Close` button, and all 8 section pills (`Overview`,
+ * `Chronos Studio`, `4D Scrubber`, `Anomaly Hunter`, `4D Black-Box`,
+ * `Ontology Graph`, `RF & Ionosphere`, `Layers & Weather`) so controls stay
+ * reachable at any scroll depth on `390x844` and `1440x900`.
  */
 
 import { createOlivNode } from './domKit.mjs';
@@ -16,6 +18,12 @@ import { createOlivNode } from './domKit.mjs';
 const QUICK_GUIDE_SYMBOL = Symbol.for('oliv.quickGuideModalInstalled');
 const STYLE_ID = 'oliv-quick-guide-style';
 const MODAL_ID = 'oliv-quick-guide-modal';
+
+const TIER_LABELS = Object.freeze({
+  HOW: '1 · HOW IT WORKS (PLAIN-ENGLISH MECHANICS & EQUATIONS)',
+  PLAYBOOK: '2 · STEP-BY-STEP OPERATOR PLAYBOOK (1 → 2 → 3 → 4)',
+  SIGNAL: '3 · SIGNAL VS. NOISE INTERPRETATION KEY',
+});
 
 const GUIDE_STYLES = `
 #oliv-quick-guide-modal[hidden] {
@@ -28,23 +36,22 @@ const GUIDE_STYLES = `
   right: 14px;
   bottom: 20px;
   z-index: 1320;
-  width: min(520px, calc(100vw - 24px));
-  max-height: min(84vh, 720px);
+  width: min(560px, calc(100vw - 24px));
+  max-height: min(86vh, 760px);
   display: flex;
   flex-direction: column;
-  gap: 10px;
-  padding: 13px;
+  gap: 0;
+  padding: 0 13px 16px;
   border-radius: 14px;
   border: 1px solid rgba(212, 175, 55, 0.48);
-  background: rgba(8, 12, 20, 0.97);
+  background: #0b1017;
   color: #e2e8f0;
   font: 500 11.5px/1.44 var(--font-mono, ui-monospace, monospace);
   box-shadow: 0 20px 52px rgba(0, 0, 0, 0.78);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
   box-sizing: border-box;
   overflow-y: auto;
   overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
 }
 @media (max-width: 767.98px) {
   #oliv-quick-guide-modal {
@@ -52,19 +59,29 @@ const GUIDE_STYLES = `
     right: 10px;
     bottom: 60px;
     width: auto;
-    max-height: calc(100dvh - 168px);
+    max-height: calc(100dvh - 156px);
     overflow-y: auto;
-    padding-bottom: 16px;
+    padding: 0 11px 18px;
     overscroll-behavior: contain;
   }
+}
+.oliv-qg-sticky-bar {
+  position: sticky;
+  top: 0;
+  z-index: 6;
+  background: #0b1017;
+  padding: 12px 0 9px;
+  margin-bottom: 10px;
+  border-bottom: 1px solid rgba(212, 175, 55, 0.34);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
 }
 .oliv-qg-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  border-bottom: 1px solid rgba(212, 175, 55, 0.28);
-  padding-bottom: 8px;
 }
 .oliv-qg-kicker {
   font-size: 9px;
@@ -73,7 +90,7 @@ const GUIDE_STYLES = `
   text-transform: uppercase;
 }
 .oliv-qg-title {
-  font-size: 13.5px;
+  font-size: 13px;
   font-weight: 700;
   letter-spacing: 0.04em;
   color: #f8fafc;
@@ -81,11 +98,12 @@ const GUIDE_STYLES = `
 .oliv-qg-btn {
   border-radius: 7px;
   border: 1px solid rgba(0, 229, 255, 0.36);
-  background: rgba(12, 22, 38, 0.92);
+  background: rgba(12, 22, 38, 0.94);
   color: #e2e8f0;
   font: 700 10px/1.2 var(--font-mono, ui-monospace, monospace);
-  padding: 5px 9px;
+  padding: 6px 10px;
   cursor: pointer;
+  flex: 0 0 auto;
 }
 .oliv-qg-tabs {
   display: flex;
@@ -95,16 +113,21 @@ const GUIDE_STYLES = `
 .oliv-qg-tab {
   border-radius: 999px;
   border: 1px solid rgba(148, 163, 184, 0.32);
-  background: rgba(15, 23, 42, 0.78);
+  background: rgba(15, 23, 42, 0.84);
   color: #cbd5e1;
   font: 700 9.5px/1.15 var(--font-mono, ui-monospace, monospace);
-  padding: 5px 9px;
+  padding: 5px 8.5px;
   cursor: pointer;
 }
 .oliv-qg-tab[aria-pressed='true'] {
   border-color: #00e5ff;
-  background: rgba(0, 229, 255, 0.16);
+  background: rgba(0, 229, 255, 0.18);
   color: #f8fafc;
+}
+.oliv-qg-content {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
 }
 .oliv-qg-presets {
   display: flex;
@@ -113,7 +136,7 @@ const GUIDE_STYLES = `
   padding: 9px 10px;
   border-radius: 10px;
   border: 1px solid rgba(0, 229, 255, 0.3);
-  background: rgba(10, 18, 32, 0.88);
+  background: rgba(10, 18, 32, 0.9);
 }
 .oliv-qg-section-label {
   font-size: 9.5px;
@@ -151,11 +174,18 @@ const GUIDE_STYLES = `
 .oliv-qg-card {
   border-radius: 9px;
   border: 1px solid rgba(148, 163, 184, 0.22);
-  background: rgba(15, 23, 42, 0.72);
+  background: rgba(15, 23, 42, 0.76);
   padding: 9px 10px;
   display: flex;
   flex-direction: column;
   gap: 5px;
+}
+.oliv-qg-tier-tag {
+  font-size: 9px;
+  font-weight: 700;
+  letter-spacing: 0.08em;
+  color: #d4af37;
+  text-transform: uppercase;
 }
 .oliv-qg-card h4 {
   margin: 0;
@@ -170,6 +200,15 @@ const GUIDE_STYLES = `
   color: #cbd5e1;
   overflow-wrap: anywhere;
 }
+.oliv-qg-steps {
+  margin: 2px 0 0;
+  padding-left: 16px;
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  font-size: 10.5px;
+  color: #dbe6f2;
+}
 .oliv-qg-badge-grid {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(190px, 1fr));
@@ -178,7 +217,7 @@ const GUIDE_STYLES = `
 .oliv-qg-badge-row {
   border-radius: 7px;
   border: 1px solid rgba(148, 163, 184, 0.2);
-  background: rgba(8, 12, 20, 0.72);
+  background: rgba(8, 12, 20, 0.78);
   padding: 6px 8px;
   font-size: 10px;
 }
@@ -194,16 +233,17 @@ const GUIDE_SECTIONS = Object.freeze({
   overview: {
     id: 'overview',
     tabLabel: 'Overview',
-    cards: [
-      {
-        title: 'What O.L.I.V. Does', // i18n-ignore: O.L.I.V. guide card title
-        body: 'O.L.I.V. combines live 3D geospatial OSINT (flights, AIS ships, earthquakes, satellites, weather, infrastructure) with deterministic chronological math, an 82-node (10-catalog) H3 historical archive streamed via HTTP 206 PMTiles v3, a 13-feed geophysical anomaly hunter, 4D black-box replay, and a 6-class Object Ontology graph.',
-      },
-      {
-        title: 'Strict Epistemic & Provenance Separation', // i18n-ignore: O.L.I.V. guide card title
-        body: 'Every number carries a provenance tag so live telemetry is never confused with arithmetic cycle hypotheses or cached baselines. No LLM performs mental math — all projections execute deterministically on the Node server or pure ES browser modules.',
-      },
+    howTitle: 'What O.L.I.V. Does & Epistemic Architecture', // i18n-ignore: Field Manual section title
+    howBody:
+      'O.L.I.V. combines live 3D geospatial OSINT (flights, full-hemisphere AIS ships, Adelaide Metro GTFS-RT, AEMO SA1 power grid, 0.1 Hz-6 GHz RF/ionosphere, BoM radar, Himawari/VIIRS clouds, METAR) with deterministic chronological math, an 82-node (10-catalog) H3 historical archive streamed via HTTP 206 PMTiles v3, a 13-feed geophysical anomaly hunter, 4D black-box replay, and a 6-class Object Ontology graph. Zero LLMs perform mental math: every projection runs deterministically.',
+    playbook: [
+      '1. Start from the live 3D globe or open DATA LAYERS to toggle individual movement, RF, weather, and archive overlays (all custom layers boot OFF for zero cold-boot network traffic).',
+      '2. Tap the O.L.I.V. crest menu (O.L.I.V. SOVEREIGN COMMAND) to jump to Mallala HQ / SA Regional / Australia Orbit or launch Chronos Studio, RF & Ionosphere Monitor, Anomaly Hunter, and Ontology Graph.',
+      '3. Right-click or long-press any point on Earth to run the 5-layer Omni-Probe vertical column slice (elevation, H3 Res-4/7, CSEP-532 stress, 50 km contacts, nearest infra, live METAR QNH).',
+      '4. Pre-register falsifiable forward hypotheses into the SHA-256 Scriptorium (Tab 4) and grade outcomes honestly via Ville Martingale M_t.',
     ],
+    signalKey:
+      'Provenance & Statistical Guardrails: LIVE_REMOTE_200 = live upstream telemetry; CACHED_TTL = bounded TTL cache hit; REFERENCE_BASELINE = offline deterministic fallback. Require p <= 0.05 and |Z| >= 2.0 before treating a coincidence as signal; Ville M_t >= 20.0 validates persistent predictive edge while M_t <= 0.05 triggers auto-quarantine. Overland S-AIS ghost packets (> 5.5 km inland outside navigable rivers/harbours) are automatically quarantined out of /api/vessels into Anomaly Hunter.',
     badges: [
       [
         'LIVE_REMOTE_200',
@@ -219,7 +259,7 @@ const GUIDE_SECTIONS = Object.freeze({
       ],
       [
         'VERIFIED_TELEMETRY',
-        'Direct measured geophysical, maritime, aviation, or seismic sensor reading.',
+        'Direct measured geophysical, maritime, aviation, RF, or seismic sensor reading.',
       ],
       [
         'VERIFIED_ARITHMETIC_IDENTITY',
@@ -234,72 +274,114 @@ const GUIDE_SECTIONS = Object.freeze({
   chronos: {
     id: 'chronos',
     tabLabel: 'Chronos Studio',
-    cards: [
-      {
-        title: 'Tab 1 — Ophis v12 Forward & Year-Unit Engine', // i18n-ignore: O.L.I.V. guide card title
-        body: 'Enter ISO dates (Day mode) or toggle "1d = 1yr Historical Scale" for multi-century years (e.g. 1764, 1833, 1859, 1902, 1908). Use the 3-mode Z-Horizon Filter (After Latest X default, Future Only >= current year, or All) and read the Formula Provenance line on every Z-card to inspect the exact (X1 -> X2, Y) pair behind each projection. Half-year .5 fractal outputs are labeled ~Mid-Year, and Holoflective Sums stay strictly limited to the 63 canonical pairs (with MSRF-631 reversals separated).',
-      },
-      {
-        title: 'Tabs 2–4 — Sports, Seismic/Hurst Radar & Scriptorium', // i18n-ignore: O.L.I.V. guide card title
-        body: 'Tab 2 runs 181-Club Sports (ENG_01..ENG_06) fixture calibration, venue solar alignment, and CLV tracking. Tab 3 runs Seismic & G2+ Radar + Hurst Weekly DCA (ENG_07..ENG_08) for live plate-boundary stress, Bartels 27d space weather, and bullion/macro regimes. Tab 4 is the WebCrypto SHA-256 pre-registration ledger: every locked forecast stores a cryptographic hash, target window (e.g. 7d H3 Convergence), and Ville Martingale M_t score. Resolved/VOID cards lock grading buttons permanently.',
-      },
+    howTitle:
+      'Ophis v12 Forward Engine, 8 Production Engines & SHA-256 Scriptorium', // i18n-ignore: Field Manual section title
+    howBody:
+      'Tab 1 executes exact Ophis v12 constants (OPH_PI=3.14, OPH_PHI=1.61803398875, OPH_CRV=5.08, OPH_HEP=7.01) across ISO Day mode or "1d = 1yr Historical Scale" with Formula Provenance on every Z-card and strictly canonical 63 Holoflective pairs (MSRF-631 reversals separated). Tab 2 runs 181-Club Sports (ENG_01..ENG_06) fixture calibration, venue solar alignment, and CLV tracking. Tab 3 runs Seismic & G2+ Radar + Hurst Weekly DCA (ENG_07..ENG_08) for CSEP-532 plate-boundary stress, Bartels 27d space weather, and bullion regimes. Tab 4 runs WebCrypto SHA-256 pre-registration with permanent post-resolution locking.',
+    playbook: [
+      '1. In Tab 1, enter 2-3 X-dates (never exceed 3 X-dates to prevent combinatorial saturation) or tap a preset like Phoenix 1764-1908 Year Scale.',
+      '2. Inspect the Z-Horizon Filter (After Latest X default, Future Only >= current year, or All) and verify the Formula Provenance pair (X1 -> X2, Y) on each Z-card.',
+      '3. Switch to Tab 2 (181-Club Sports) or Tab 3 (Seismic CSEP-532 + G2+ Bartels + Hurst DCA) to inspect live deterministic engine outputs.',
+      '4. Lock falsifiable projections into Tab 4 Scriptorium with a kill criterion (e.g. Auto-quarantine if Ville M_t <= 0.05) and grade HIT/MISS/VOID after expiry.',
     ],
+    signalKey:
+      'Signal vs. Noise: Monte Carlo Null-Hypothesis Saturation Guard scores Signal / (Noise + 1). Treat raw date overlaps without permutation p <= 0.05 as noise. In Tab 4, Ville M_t >= 20.0 (equivalent to p <= 0.05 anytime-valid e-value) indicates sustained edge; M_t <= 0.05 flags null-hypothesis failure and auto-quarantines the rule.',
   },
   scrubber: {
     id: 'scrubber',
     tabLabel: '4D Scrubber',
-    cards: [
-      {
-        title: "Palindromic Mirror Engine (T' = 2E - T)", // i18n-ignore: O.L.I.V. guide card title
-        body: 'Scrub forward year T (with the slider or -1y / +1y fine-step buttons) across active Epicenters E (such as 1971 CE or 1656.5 CE). The Piecewise 13-Baktun clock computes exact remaining years to Oct 2046 (365.25d solar year) relative to active T.',
-      },
-      {
-        title: 'Clickable Mirror Matches & Holoflective Tags', // i18n-ignore: O.L.I.V. guide card title
-        body: 'Matched historical archive records (such as Mount Pelée 1902 CE mirroring 2040 across E=1971) appear in the bottom match list with [HOLO] interval tags. Tap any match row to fly the 3D globe directly to its H3 node or launch its Object Ontology constellation.',
-      },
+    howTitle:
+      "Palindromic Mirror Engine (T' = 2E - T) & 13-Baktun Piecewise Clock", // i18n-ignore: Field Manual section title
+    howBody:
+      "The 4D Simulacrum Scrubber evaluates closed-form palindromic reflections T' = 2E - T across active Epicenters E (e.g. 1971 CE or 1656.5 CE) against the 82-node (10-catalog) H3 historical archive, alongside the Piecewise 13-Baktun remaining-years clock anchored to Oct 2046 (365.25d solar year).",
+    playbook: [
+      '1. Open 4D Scrubber from O.L.I.V. SOVEREIGN COMMAND or DATA LAYERS -> CHRONOS, SKY & ARCHIVES.',
+      '2. Select active epicenters (e.g. 1971 and 1656.5) and scrub forward year T using the slider or -1y / +1y fine-step buttons.',
+      '3. Inspect matched historical archive rows in the mirror list (e.g. Mount Pelee 1902 CE mirroring 2040 across E=1971) and note [HOLO] interval tags.',
+      '4. Tap any match row to fly the 3D globe directly to its H3 node or open its 6-class Object Ontology constellation.',
     ],
+    signalKey:
+      "Signal vs. Noise: Mirror identities T' = 2E - T carry VERIFIED_ARITHMETIC_IDENTITY provenance for the math itself, while any physical recurrence claim remains EXPERIMENTAL_OPT_IN until validated against null-hypothesis base rates (p <= 0.05) across independent epochs.",
   },
   anomaly: {
     id: 'anomaly',
     tabLabel: 'Anomaly Hunter',
-    cards: [
-      {
-        title: '13-Feed H3 Spatial Convergence & Live J2000 GMST', // i18n-ignore: O.L.I.V. guide card title
-        body: 'Polls 13 planetary, atmospheric, seismic, and space-weather feeds across 4 domains, scoring spatial H3 cell convergence against a Monte Carlo Poisson null model. While open, the client clock dynamically recomputes J2000 GMST, Local Sidereal Time, and Dorado/Mensa azimuth/elevation every 15s (zero background timers when closed).',
-      },
-      {
-        title: '7-Day Scriptorium Lock & Multi-Endpoint Resilience', // i18n-ignore: O.L.I.V. guide card title
-        body: 'Lock any convergence alert to Tab 4 Scriptorium with a 7-day verification window (+5 min to +7d). Feed #3 formats NMDB barometric correction to -0.70%/hPa; Feed #4 merges OpenAQ v3 + keyless Open-Meteo SO2/AOD; Feed #11 queries GA FDSN + USGS Australia + EarthScope IRIS in parallel.',
-      },
+    howTitle:
+      '13-Feed H3 Spatial Convergence, Barometric Neutron Correction & Live GMST', // i18n-ignore: Field Manual section title
+    howBody:
+      'Polls 13 planetary, atmospheric, seismic, RF, AIS, and space-weather feeds across 4 domains (D1 Rad/Bolide, D2 Strain/LOD, D3 RF/AIS, D4 Lunar/Gas), scoring spatial H3 cell convergence against a Monte Carlo Poisson null model. Feed #3 applies NMDB barometric pressure correction (-0.70%/hPa); Feed #4 merges OpenAQ v3 + keyless Open-Meteo SO2/AOD; Feed #11 queries GA FDSN + USGS Australia + EarthScope IRIS in parallel. While open, live J2000 GMST and Dorado/Mensa azimuth/elevation recompute every 15s (zero background timers when closed).',
+    playbook: [
+      '1. Open Anomaly Hunter from O.L.I.V. SOVEREIGN COMMAND or DATA LAYERS -> EVENTS.',
+      '2. Review live feed provenance pills (LIVE_REMOTE_200 vs REFERENCE_BASELINE) and any quarantined overland S-AIS ghost packets.',
+      '3. Toggle Sidereal Sky Apex (GMST) to inspect live Dorado/Mensa coordinates and Giza-Nazca-Angkor great-circle alignment.',
+      '4. Tap Lock 7d Window on any multi-domain H3 convergence cell to pre-register it into Tab 4 Scriptorium (+5 min to +7d window).',
     ],
+    signalKey:
+      'Signal vs. Noise: Single-domain spikes are routinely instrumental or meteorological noise (e.g. barometric neutron drift before -0.70%/hPa correction, or inland S-AIS transponder bit-flips). Require >= 2 independent physical domains converging in the same H3 Res-4 cell with Poisson p <= 0.05 and |Z| >= 2.0.',
   },
   blackbox: {
     id: 'blackbox',
     tabLabel: '4D Black-Box',
-    cards: [
-      {
-        title: 'Deterministic Multi-Physics Wavefront Replay', // i18n-ignore: O.L.I.V. guide card title
-        body: 'Freezes a T0 geographic anchor with live flights, AIS vessels, and seismic telemetry into an immutable 4D story snapshot, projecting seismic P-wave, S-wave, atmospheric acoustic, and shallow-water tsunami propagation rings.',
-      },
-      {
-        title: 'Inland Elevation Guard', // i18n-ignore: O.L.I.V. guide card title
-        body: 'Origins above +5 m elevation (such as Mallala HQ at 43 m inland) automatically suppress the ocean tsunami ring and display TSUNAMI_SHALLOW_WATER: N/A (Inland 43m), while coastal/oceanic events (<= 5 m) keep full shallow-water tsunami propagation active.',
-      },
+    howTitle:
+      'Deterministic Multi-Physics Wavefront Propagation & Elevation Guard', // i18n-ignore: Field Manual section title
+    howBody:
+      'Freezes a T0 geographic anchor with live flights, AIS vessels, and seismic telemetry into a self-contained T-30m..T+60m 4D story packet (JSON + CZML) with radial seismic P-wave (6.0 km/s), S-wave (3.5 km/s), atmospheric infrasound (0.34 km/s), and shallow-water tsunami (0.20 km/s) wavefront rings plus exact WGS84 ECEF least-squares multi-camera 3D bearing triangulation.',
+    playbook: [
+      '1. Open 4D Black-Box from O.L.I.V. SOVEREIGN COMMAND or DATA LAYERS -> EVENTS.',
+      '2. Confirm the anchor coordinates (lat/lon/elevation) and elapsed propagation time (seconds after T0).',
+      '3. Optionally supply >= 2 camera azimuth/elevation bearing rays to triangulate an aerial plume, bolide, or UAP fix in WGS84 ECEF.',
+      '4. Tap Freeze 4D Black-Box Story to capture an immutable draft tagged with OBSERVED_TELEMETRY, INTERPOLATED_GAP, ESTIMATED_RING, and ILLUSTRATIVE_RECREATION.',
     ],
+    signalKey:
+      'Signal vs. Noise: Origins above +5 m ASL (e.g. Mallala HQ at 43 m inland) automatically suppress the ocean tsunami ring and emit TSUNAMI_SHALLOW_WATER: N/A (Inland 43m). For multi-camera triangulation, RMS residual miss < 250 m with allRaysForward = true indicates a tight 3D fix; large residuals indicate parallax or clock skew.',
   },
   ontology: {
     id: 'ontology',
     tabLabel: 'Ontology Graph',
-    cards: [
-      {
-        title: '6-Class Self-Hosted WebGL2 / HiDPI Constellation', // i18n-ignore: O.L.I.V. guide card title
-        body: 'Synthesizes a 28-to-64-node Graphology multi-graph around any pinned location or camera center across 6 classes: H3_CELL, INFRASTRUCTURE_ASSET, HISTORICAL_CHRONICLE, CHRONOS_MIRROR_EPOCH, LIVE_SENSOR_ANOMALY, and hydrated client SCRIPTORIUM_FORECAST records.',
-      },
-      {
-        title: 'Shortest-Path Link Tracer & 3D Globe Geodesic Arcs', // i18n-ignore: O.L.I.V. guide card title
-        body: 'Drag to pan, scroll/pinch to zoom, filter by class pills, or enable Trace Path to highlight the weighted Dijkstra shortest path between any two entities. Toggle "3D Globe Link Arcs: ON" to project color-coded elevated geodesic arcs directly onto the 3D Cesium globe with zero idle render loops.',
-      },
+    howTitle:
+      '6-Class Constellation Graphology Engine & 3D Globe Geodesic Arcs', // i18n-ignore: Field Manual section title
+    howBody:
+      'Synthesizes a 28-to-64-node multi-graph around any pinned location or camera center across 6 classes: H3_CELL, INFRASTRUCTURE_ASSET, HISTORICAL_CHRONICLE, CHRONOS_MIRROR_EPOCH, LIVE_SENSOR_ANOMALY, and hydrated client SCRIPTORIUM_FORECAST records. Weighted Dijkstra path tracing highlights the shortest multi-hop link chain between any two entities.',
+    playbook: [
+      '1. Open Object Ontology Graph from O.L.I.V. SOVEREIGN COMMAND or Demo 3.',
+      '2. Drag to pan, scroll/pinch to zoom, and toggle class filter pills to isolate infrastructure, historical, anomaly, or forecast entities.',
+      '3. Enable Trace Path and click two nodes to solve the weighted shortest path across domains.',
+      '4. Toggle "3D Globe Link Arcs: ON" to project front-hemisphere WGS84 ray-checked elevated geodesic arcs onto the 3D globe.',
     ],
+    signalKey:
+      'Signal vs. Noise: Direct physical proximity edges (H3 cell <-> substation/cable/sensor) represent VERIFIED_TELEMETRY topology; cross-epoch CHRONOS_MIRROR_EPOCH edges remain explicitly tagged as arithmetic/experimental correlations so physical infrastructure risk is never conflated with cycle math.',
+  },
+  rf: {
+    id: 'rf',
+    tabLabel: 'RF & Ionosphere',
+    howTitle:
+      '4-Method 0.1 Hz-6 GHz Spectrum, 3GPP ARFCN & Ionospheric Skip Physics', // i18n-ignore: Field Manual section title
+    howBody:
+      'Integrates 4 complementary RF tiers: (1) ACMA RRL cellular towers (Telstra/Optus/TPG/NBN Co B42), 400 MHz SAGRN, broadcast/radar, and reconstructed 6-23 GHz paired P2P microwave beams served via HTTP 206 PMTiles v3; (2) Ichnaea POST BeaconDB geolocate with nr->lte retry and ACMA RRL fallback; (3) Exact 3GPP TS 36.101 EARFCN (B1/B3/B5/B7/B8/B26/B28/B38/B40/B42) & TS 38.104 NR-ARFCN (n1..n78) handset 3D RSRP beam projection; (4) GET-only WSPR Live ClickHouse 1.8-50 MHz skip beams, nested KC2G GIRO ionosonde foF2/MUF, NOAA SWPC Kp, and server-proxied Cumiana Marconi E-field Schumann ELF (7.83/14.3/20.8/27.3 Hz).',
+    playbook: [
+      '1. Toggle Cell Towers, Microwave Backhaul & SAGRN, HF Ionospheric Skip Beams, or Handset/Schumann ELF inside DATA LAYERS -> RF, SPECTRUM & IONOSPHERE.',
+      '2. Open RF & Ionosphere Monitor from O.L.I.V. SOVEREIGN COMMAND to inspect GIRO foF2/MUF, NOAA Kp, Schumann F1-F4 modes, and WebUSB RTL-SDR band quick-tune presets.',
+      '3. Tap "Simulate Mallala 5G/4G Handset Lock" (or POST Android TelephonyManager JSON to /api/oliv/rf/cell-telemetry) to project live 3D RSRP beams for n78 3570 MHz, B28 778 MHz, and NBN B42 3500 MHz.',
+      '4. Use the BeaconDB Cell Lookup form (MCC/MNC/LAC/CID) to geolocate unknown cells with automatic ACMA RRL carrier/band fallback.',
+    ],
+    signalKey:
+      'Signal vs. Noise: Separate genuine Earth-ionosphere Schumann cavity modes (F1 7.83 / F2 14.3 / F3 20.8 / F4 27.3 Hz, driven by UTC 3-chimney tropical lightning) from 50 Hz Australian AC mains & harmonics (50/100/150 Hz). On GIRO ionosondes, trust only confidence cs >= 50 and age <= 90m; on handset beams, RSRP >= -85 dBm is strong emerald lock while < -112 dBm is fringe.',
+  },
+  layers: {
+    id: 'layers',
+    tabLabel: 'Layers & Weather',
+    howTitle:
+      'Native DATA LAYERS, Full-Hemisphere AIS, GTFS-RT, AEMO SA1 & Cosine BoM Radar', // i18n-ignore: Field Manual section title
+    howBody:
+      'Mounts 20 native-styled O.L.I.V. rows (20x20 inline SVGs, expandable sub-filter chips, search & Active Only lockstep) across Movement, Infrastructure, RF/Spectrum/Ionosphere, Events, Weather, and Chronos/Sky/Archives. Open Waters AIS enforces Feb-2027 User-Agent headers, ITU-R M.1371 sentinel filtering (511/360/102.3 -> null), monotonic position_at ordering, and 8-corridor full-hemisphere warm reads up to 2,500 hulls. Weather combines cosine-exact radial-only BoM .T. domes (dLat = R/111.132, dLon = R/(111.320*cos(lat))), RainViewer z <= 7, NASA GIBS default-time Himawari-L6 IR & completed-pass (now-28h) VIIRS-L9 TrueColor, and 204-safe METAR/QNH.',
+    playbook: [
+      '1. Open DATA LAYERS, type keywords (e.g. "acma", "radar", "gtfs", "sa1") in the search box, or toggle Active Only to filter both stock and O.L.I.V. rows together.',
+      '2. Enable AU Live Transit & Arterial Flow for 15s Adelaide Metro binary/debug GTFS-RT vehicles plus diurnal SA highway flow, or Critical Infrastructure & SA1 Grid for keyless 5m AEMO SA1 MW & $/MWh.',
+      '3. Enable BoM High-Zoom Rain Radar (IDR643 Buckland Park 128 km + global RainViewer z<=7), Himawari-9 & VIIRS Satellite Clouds, and Live Surface METAR (YPED/YPAD/YPPF/YPWR).',
+      '4. Click any enabled layer sub-chips (e.g. ADELAIDE METRO, GLIDERS & UAV, AMSA LANES, HIMAWARI IR, VIIRS COMPLETED PASS) to refine clutter in real time.',
+    ],
+    signalKey:
+      'Signal vs. Noise: Never apply radial rangeKm geometry to non-radial national composites (IDR00004 is explicitly excluded). VIIRS uses now-28h completed UTC passes so Australian daytime views never show black un-orbited swaths. On METAR, HTTP 204 empty windows degrade cleanly to Open-Meteo/baseline QNH without crashing. Overland S-AIS packets > 5.5 km inland are quarantined and AIS 102.3 kt / 511° sentinels are stripped.',
   },
 });
 
@@ -310,6 +392,8 @@ const GUIDE_TAB_ORDER = Object.freeze([
   'anomaly',
   'blackbox',
   'ontology',
+  'rf',
+  'layers',
 ]);
 
 export function installQuickGuideModal(targetWindow = globalThis) {
@@ -329,6 +413,14 @@ export function installQuickGuideModal(targetWindow = globalThis) {
     style.id = STYLE_ID;
     style.textContent = GUIDE_STYLES;
     doc.head.appendChild(style);
+  };
+
+  const flyToPoint = (lat, lon, heightM = 120_000) => {
+    try {
+      targetWindow.__olivRenderBridge?.flyTo?.(lat, lon, heightM);
+    } catch {
+      /* non-fatal */
+    }
   };
 
   const runDemoPreset = async (presetId) => {
@@ -381,6 +473,40 @@ export function installQuickGuideModal(targetWindow = globalThis) {
       return { ok: true, preset: 'demo_4_giza_sidereal_apex' };
     }
 
+    if (id === 'demo_5_mallala_rf_wspr' || id === '5') {
+      flyToPoint(-34.4385, 138.5117, 75_000);
+      const rf = targetWindow.olivRfSpectrum;
+      if (rf) {
+        await rf.openDrawer?.();
+        await rf.simulateMallalaHandsetLock?.();
+        await rf.setLayerEnabled?.('oliv-rf-wspr-skip', true);
+      }
+      return { ok: true, preset: 'demo_5_mallala_rf_wspr' };
+    }
+
+    if (id === 'demo_6_adelaide_transit_weather' || id === '6') {
+      flyToPoint(-34.68, 138.55, 165_000);
+      await Promise.all([
+        targetWindow.olivLivingWorld?.setLayerEnabled?.(
+          'oliv-au-transit-flow',
+          true,
+        ),
+        targetWindow.olivRealtimeWeather?.setLayerEnabled?.(
+          'oliv-bom-rain-radar',
+          true,
+        ),
+        targetWindow.olivRealtimeWeather?.setLayerEnabled?.(
+          'oliv-himawari-viirs-clouds',
+          true,
+        ),
+        targetWindow.olivRealtimeWeather?.setLayerEnabled?.(
+          'oliv-metar-aws-lightning',
+          true,
+        ),
+      ]);
+      return { ok: true, preset: 'demo_6_adelaide_transit_weather' };
+    }
+
     return { ok: false, preset: id };
   };
 
@@ -399,16 +525,48 @@ export function installQuickGuideModal(targetWindow = globalThis) {
     const sec = GUIDE_SECTIONS[activeSection] || GUIDE_SECTIONS.overview;
     body.textContent = '';
 
-    for (const card of sec.cards || []) {
-      const wrap = doc.createElement('div');
-      wrap.className = 'oliv-qg-card';
-      const h4 = doc.createElement('h4');
-      h4.textContent = card.title;
-      const p = doc.createElement('p');
-      p.textContent = card.body;
-      wrap.append(h4, p);
-      body.appendChild(wrap);
+    // Tier 1: How It Works
+    const howCard = doc.createElement('div');
+    howCard.className = 'oliv-qg-card';
+    howCard.setAttribute('data-tier', '1');
+    const howTag = doc.createElement('div');
+    howTag.className = 'oliv-qg-tier-tag';
+    howTag.textContent = TIER_LABELS.HOW;
+    const howTitle = doc.createElement('h4');
+    howTitle.textContent = sec.howTitle;
+    const howP = doc.createElement('p');
+    howP.textContent = sec.howBody;
+    howCard.append(howTag, howTitle, howP);
+    body.appendChild(howCard);
+
+    // Tier 2: Step-by-Step Operator Playbook
+    const playCard = doc.createElement('div');
+    playCard.className = 'oliv-qg-card';
+    playCard.setAttribute('data-tier', '2');
+    const playTag = doc.createElement('div');
+    playTag.className = 'oliv-qg-tier-tag';
+    playTag.textContent = TIER_LABELS.PLAYBOOK;
+    const ul = doc.createElement('ul');
+    ul.className = 'oliv-qg-steps';
+    for (const stepText of sec.playbook || []) {
+      const li = doc.createElement('li');
+      li.textContent = stepText;
+      ul.appendChild(li);
     }
+    playCard.append(playTag, ul);
+    body.appendChild(playCard);
+
+    // Tier 3: Signal vs. Noise Interpretation Key
+    const sigCard = doc.createElement('div');
+    sigCard.className = 'oliv-qg-card';
+    sigCard.setAttribute('data-tier', '3');
+    const sigTag = doc.createElement('div');
+    sigTag.className = 'oliv-qg-tier-tag';
+    sigTag.textContent = TIER_LABELS.SIGNAL;
+    const sigP = doc.createElement('p');
+    sigP.textContent = sec.signalKey;
+    sigCard.append(sigTag, sigP);
+    body.appendChild(sigCard);
 
     if (Array.isArray(sec.badges) && sec.badges.length > 0) {
       const badgeCard = doc.createElement('div');
@@ -443,9 +601,13 @@ export function installQuickGuideModal(targetWindow = globalThis) {
     root.setAttribute(
       'aria-label',
       // i18n-ignore: O.L.I.V. Quick Guide dialog
-      'O.L.I.V. Quick Guide and Interactive Demo Presets',
+      'O.L.I.V. Operator Field Manual and Interactive Demo Presets',
     );
     root.hidden = true;
+
+    const stickyBar = doc.createElement('div');
+    stickyBar.id = 'oliv-quick-guide-sticky-bar';
+    stickyBar.className = 'oliv-qg-sticky-bar';
 
     const head = doc.createElement('div');
     head.className = 'oliv-qg-head';
@@ -453,11 +615,11 @@ export function installQuickGuideModal(targetWindow = globalThis) {
     const kicker = doc.createElement('div');
     kicker.className = 'oliv-qg-kicker';
     // i18n-ignore: O.L.I.V. Quick Guide kicker
-    kicker.textContent = 'PHASE 3B.3 · FIELD MANUAL & LIVE INTERACTIVE DEMOS';
+    kicker.textContent = 'PHASE 3B.4 · 3-TIER OPERATOR FIELD MANUAL';
     const title = doc.createElement('div');
     title.className = 'oliv-qg-title';
     // i18n-ignore: O.L.I.V. Quick Guide title
-    title.textContent = '? QUICK GUIDE & 1-TAP DEMO PRESETS';
+    title.textContent = '? QUICK GUIDE & 6 LIVE DEMO PRESETS';
     titleWrap.append(kicker, title);
 
     const closeBtn = createOlivNode(doc, 'button', {
@@ -469,13 +631,37 @@ export function installQuickGuideModal(targetWindow = globalThis) {
     closeBtn.addEventListener('click', () => close());
     head.append(titleWrap, closeBtn);
 
-    // 4 One-Tap Live Interactive Demo Presets
+    const tabsRow = doc.createElement('div');
+    tabsRow.className = 'oliv-qg-tabs';
+    for (const secId of GUIDE_TAB_ORDER) {
+      const sec = GUIDE_SECTIONS[secId];
+      const tab = createOlivNode(doc, 'button', {
+        id: `oliv-qg-tab-${secId}`,
+        type: 'button',
+        className: 'oliv-qg-tab',
+        textContent: sec.tabLabel, // i18n-ignore: O.L.I.V. manual section tab
+      });
+      tab.setAttribute('data-section', secId);
+      tab.setAttribute('aria-pressed', String(secId === activeSection));
+      tab.addEventListener('click', () => {
+        activeSection = secId;
+        renderSection();
+      });
+      tabsRow.appendChild(tab);
+    }
+
+    stickyBar.append(head, tabsRow);
+
+    const contentWrap = doc.createElement('div');
+    contentWrap.className = 'oliv-qg-content';
+
+    // 6 One-Tap Live Interactive Demo Presets
     const presetsBox = doc.createElement('div');
     presetsBox.className = 'oliv-qg-presets';
     const presetsLbl = doc.createElement('div');
     presetsLbl.className = 'oliv-qg-section-label';
     // i18n-ignore: O.L.I.V. presets header
-    presetsLbl.textContent = '4 ONE-TAP LIVE INTERACTIVE DEMO PRESETS';
+    presetsLbl.textContent = '6 ONE-TAP LIVE INTERACTIVE DEMO PRESETS';
     presetsBox.appendChild(presetsLbl);
 
     const presetDefs = [
@@ -504,6 +690,20 @@ export function installQuickGuideModal(targetWindow = globalThis) {
           'Run Demo 4: Giza–Nazca–Angkor Great-Circle & Sidereal Apex Check', // i18n-ignore: O.L.I.V. Demo Preset 4
         tag: 'GMST', // i18n-ignore: O.L.I.V. preset tag
       },
+      {
+        btnId: 'oliv-demo-preset-5',
+        presetId: 'demo_5_mallala_rf_wspr',
+        label:
+          'Run Demo 5: Mallala Cell/Microwave RF & VK5 HF Ionospheric Skip', // i18n-ignore: O.L.I.V. Demo Preset 5
+        tag: 'RF+HF', // i18n-ignore: O.L.I.V. preset tag
+      },
+      {
+        btnId: 'oliv-demo-preset-6',
+        presetId: 'demo_6_adelaide_transit_weather',
+        label:
+          'Run Demo 6: Adelaide Metro Live GTFS-RT + BoM Buckland Park Weather & METAR', // i18n-ignore: O.L.I.V. Demo Preset 6
+        tag: 'LIVE+WX', // i18n-ignore: O.L.I.V. preset tag
+      },
     ];
 
     for (const p of presetDefs) {
@@ -523,31 +723,13 @@ export function installQuickGuideModal(targetWindow = globalThis) {
       presetsBox.appendChild(btn);
     }
 
-    const tabsRow = doc.createElement('div');
-    tabsRow.className = 'oliv-qg-tabs';
-    for (const secId of GUIDE_TAB_ORDER) {
-      const sec = GUIDE_SECTIONS[secId];
-      const tab = createOlivNode(doc, 'button', {
-        id: `oliv-qg-tab-${secId}`,
-        type: 'button',
-        className: 'oliv-qg-tab',
-        textContent: sec.tabLabel,
-      });
-      tab.setAttribute('data-section', secId);
-      tab.setAttribute('aria-pressed', String(secId === activeSection));
-      tab.addEventListener('click', () => {
-        activeSection = secId;
-        renderSection();
-      });
-      tabsRow.appendChild(tab);
-    }
-
     const body = doc.createElement('div');
     body.className = 'oliv-qg-body';
 
-    root.append(head, presetsBox, tabsRow, body);
+    contentWrap.append(presetsBox, body);
+    root.append(stickyBar, contentWrap);
     doc.body.appendChild(root);
-    refs = { root, tabsRow, body };
+    refs = { root, stickyBar, tabsRow, body };
     renderSection();
     return root;
   };
@@ -559,6 +741,7 @@ export function installQuickGuideModal(targetWindow = globalThis) {
     activeSection = GUIDE_SECTIONS[section] ? section : 'overview';
     isOpen = true;
     root.hidden = false;
+    root.scrollTop = 0;
     renderSection();
     return true;
   };
@@ -582,6 +765,7 @@ export function installQuickGuideModal(targetWindow = globalThis) {
     toggle,
     isOpen: () => isOpen,
     getActiveSection: () => activeSection,
+    getSectionIds: () => [...GUIDE_TAB_ORDER],
     runDemoPreset,
     getLastExecutedPreset: () => lastExecutedPreset,
     disconnect() {

@@ -49,6 +49,10 @@ export const OPENWATERS_MAX_REQ_PER_MIN = 50;
 export const OPENWATERS_WARM_STORE_MAX = 20_000;
 export const OPENWATERS_STATIONARY_TTL_MS = 2 * 3_600_000;
 export const OPENWATERS_MOVING_TTL_MS = 30 * 60_000;
+export const OPENWATERS_CLASS_A_TTL_MS = 20 * 60_000;
+export const OPENWATERS_CLASS_B_TTL_MS = 35 * 60_000;
+export const OPENWATERS_CORRIDOR_COOLDOWN_MS = 45_000;
+export const OPENWATERS_FULL_HEMISPHERE_MAX_ROWS = 2_500;
 export const OPENWATERS_WARM_SNAPSHOT_TTL_SEC = 1_800;
 export const OPENWATERS_WARM_SNAPSHOT_THROTTLE_MS = 60_000;
 export const OPENWATERS_STALE_HEADER_AGE_MS = 180_000;
@@ -80,6 +84,7 @@ const STREAM_IDLE_CLOSE_MS = 5 * 60_000;
 const MAX_STREAM_VESSELS = 8_000;
 const DEFAULT_MAX_ROWS = 12_000;
 export const MAX_BBOX_SPAN_DEG = 18;
+export const OPENWATERS_ANON_MAX_BBOX_SPAN_DEG = 9;
 const MIN_BBOX_SPAN_DEG = 1.5;
 
 // Default 18°x18° South Australian / southern Australian coastal shipping lanes
@@ -90,6 +95,110 @@ export const OPENWATERS_SA_DEFAULT_BBOX = Object.freeze([-44, 129, -26, 147]);
 export const OPENWATERS_DEFAULT_BBOXES = Object.freeze([
   OPENWATERS_SA_DEFAULT_BBOX,
 ]);
+
+/**
+ * Phase 3B.4 — 8 Major Global & Australian Shipping Corridors rotated lazily
+ * on `/api/oliv/cron/heartbeat` and wide-hemisphere polls (`45s` per-sector
+ * cooldown, strictly clamped to `<= 18°×18°` tokened / `<= 9°×9°` anonymous).
+ */
+export const OPENWATERS_MAJOR_CORRIDORS = Object.freeze([
+  Object.freeze({
+    id: 'sa_gulfs',
+    name: 'SA Gulfs',
+    bbox: Object.freeze([-38.5, 133.5, -31.5, 141.5]),
+  }),
+  Object.freeze({
+    id: 'bass_strait',
+    name: 'Bass Strait & Port Phillip',
+    bbox: Object.freeze([-42.0, 141.5, -37.0, 150.0]),
+  }),
+  Object.freeze({
+    id: 'sydney_brisbane',
+    name: 'Sydney-Brisbane',
+    bbox: Object.freeze([-35.0, 149.5, -26.5, 155.5]),
+  }),
+  Object.freeze({
+    id: 'fremantle_pilbara',
+    name: 'Fremantle-Pilbara',
+    bbox: Object.freeze([-33.5, 112.5, -19.5, 120.5]),
+  }),
+  Object.freeze({
+    id: 'singapore_malacca',
+    name: 'Singapore-Malacca',
+    bbox: Object.freeze([-1.5, 99.5, 6.5, 106.5]),
+  }),
+  Object.freeze({
+    id: 'strait_of_hormuz',
+    name: 'Strait of Hormuz',
+    bbox: Object.freeze([22.5, 52.0, 29.5, 60.0]),
+  }),
+  Object.freeze({
+    id: 'red_sea_suez',
+    name: 'Red Sea-Suez',
+    bbox: Object.freeze([12.5, 32.0, 31.5, 44.5]),
+  }),
+  Object.freeze({
+    id: 'english_channel',
+    name: 'English Channel',
+    bbox: Object.freeze([48.0, -5.5, 52.5, 3.0]),
+  }),
+]);
+
+/**
+ * Classify a normalized vessel row into stock `v0.4.0` vessel chip buckets:
+ * `TANKERS`, `CARGO`, `PASSENGER`, `FISHING`, `SERVICE`, `LEISURE`, `OTHER`.
+ */
+export function classifyVesselTypeBucket(row) {
+  const rawType = String(row?.type || '').trim();
+  const rawSpec = String(row?.type_specific || '').trim();
+  const numeric = /^\d{1,3}$/.test(rawType) ? Number(rawType) : NaN;
+  if (Number.isFinite(numeric)) {
+    if (numeric >= 80 && numeric <= 89) return 'TANKERS';
+    if (numeric >= 70 && numeric <= 79) return 'CARGO';
+    if (numeric >= 60 && numeric <= 69) return 'PASSENGER';
+    if (numeric === 30) return 'FISHING';
+    if (numeric === 36 || numeric === 37) return 'LEISURE';
+    if ((numeric >= 31 && numeric <= 35) || (numeric >= 50 && numeric <= 59)) {
+      return 'SERVICE';
+    }
+  }
+  const combined = `${rawType} ${rawSpec}`.toLowerCase();
+  if (/tanker|lng|lpg|chemical|oil|crude/.test(combined)) return 'TANKERS';
+  if (/cargo|container|bulk|carrier|ro-ro|roro|reefer|freight/.test(combined)) {
+    return 'CARGO';
+  }
+  if (/passenger|ferry|cruise|hsc|high speed/.test(combined)) {
+    return 'PASSENGER';
+  }
+  if (/fish|trawl|seiner/.test(combined)) return 'FISHING';
+  if (/sail|pleasure|yacht|leisure|recreat/.test(combined)) return 'LEISURE';
+  if (
+    /tug|pilot|sar|patrol|dredg|military|law|service|port|supply|offshore|aton|aid to nav|coast station|auxiliary|tender|rescue/.test(
+      combined,
+    )
+  ) {
+    return 'SERVICE';
+  }
+  return 'OTHER';
+}
+
+export function countVesselTypeBuckets(rows = []) {
+  const counts = {
+    TANKERS: 0,
+    CARGO: 0,
+    PASSENGER: 0,
+    FISHING: 0,
+    SERVICE: 0,
+    LEISURE: 0,
+    OTHER: 0,
+  };
+  if (!Array.isArray(rows)) return counts;
+  for (let i = 0; i < rows.length; i += 1) {
+    const bucket = classifyVesselTypeBucket(rows[i]);
+    counts[bucket] = (counts[bucket] || 0) + 1;
+  }
+  return counts;
+}
 
 function finiteNum(value) {
   if (value === null || value === undefined || value === '') return null;
@@ -613,6 +722,7 @@ export function normalizeOpenWatersFeature(featureOrRow, nowMs = Date.now()) {
     finiteNum(props.speed) ??
     finiteNum(props.speed_over_ground) ??
     finiteNum(props.Sog);
+  // ITU-R M.1371 sentinel filter: SOG >= 102.2 kt (102.3 = unavailable) -> null
   const speed =
     rawSpeed !== null && rawSpeed >= 0 && rawSpeed < 102.2 ? rawSpeed : null;
 
@@ -621,6 +731,7 @@ export function normalizeOpenWatersFeature(featureOrRow, nowMs = Date.now()) {
     finiteNum(props.course) ??
     finiteNum(props.course_over_ground) ??
     finiteNum(props.Cog);
+  // ITU-R M.1371 sentinel filter: COG >= 360° (360.0 = unavailable) -> null
   const course =
     rawCourse !== null && rawCourse >= 0 && rawCourse < 360 ? rawCourse : null;
 
@@ -629,6 +740,7 @@ export function normalizeOpenWatersFeature(featureOrRow, nowMs = Date.now()) {
     finiteNum(props.true_heading) ??
     finiteNum(props.hdg) ??
     finiteNum(props.TrueHeading);
+  // ITU-R M.1371 sentinel filter: TrueHeading === 511 or >= 360° -> null
   const heading =
     rawHeading !== null &&
     rawHeading >= 0 &&
@@ -649,14 +761,17 @@ export function normalizeOpenWatersFeature(featureOrRow, nowMs = Date.now()) {
   );
 
   const epochSec = parseEpochSeconds(
-    props.time ??
-      props.seen ??
+    props.position_at ??
+      props.positionAt ??
+      props.PositionAt ??
+      props.time ??
       props.timestamp ??
-      props.last_seen ??
-      props.updated_at ??
       props.last_position_epoch ??
       props.last_position_UTC ??
-      props.time_utc,
+      props.time_utc ??
+      props.seen ??
+      props.last_seen ??
+      props.updated_at,
     nowMs,
   );
   const seenAgeSec =
@@ -693,6 +808,17 @@ export function normalizeOpenWatersFeature(featureOrRow, nowMs = Date.now()) {
       ? specMmsi.type
       : type;
 
+  const rawClass = String(props.ais_class ?? props.class ?? '')
+    .trim()
+    .toUpperCase();
+  const isClassB =
+    rawClass === 'B' ||
+    msgType === 18 ||
+    msgType === 19 ||
+    msgType === 24 ||
+    /^(36|37)$/.test(resolvedType) ||
+    /sailing|pleasure|leisure|yacht/i.test(`${resolvedType} ${typeSpecific}`);
+
   const row = {
     lat,
     lon,
@@ -704,6 +830,7 @@ export function normalizeOpenWatersFeature(featureOrRow, nowMs = Date.now()) {
       ? { type_specific: typeSpecific }
       : {}),
     destination,
+    ais_class: isClassB ? 'B' : 'A',
     ...(length !== null ? { length } : {}),
     ...(beam !== null ? { beam } : {}),
     ...(speed !== null ? { speed } : {}),
@@ -715,6 +842,7 @@ export function normalizeOpenWatersFeature(featureOrRow, nowMs = Date.now()) {
       ? {
           last_position_epoch: epochSec,
           last_position_UTC: new Date(epochSec * 1000).toISOString(),
+          position_at: new Date(epochSec * 1000).toISOString(),
         }
       : {}),
     ...(seenAgeSec !== null ? { seen: seenAgeSec } : {}),
@@ -774,7 +902,9 @@ export function normalizeOpenWatersPayload(
       !prev ||
       (row.last_position_epoch || 0) >= (prev.last_position_epoch || 0)
     ) {
-      byKey.set(key, row);
+      byKey.set(key, prev ? mergeVesselParticulars(row, prev) : row);
+    } else {
+      byKey.set(key, mergeVesselParticulars(prev, row));
     }
     if (row.last_position_epoch) {
       const ms = row.last_position_epoch * 1000;
@@ -791,6 +921,111 @@ export function normalizeOpenWatersPayload(
   return { rows, newestPositionAt, quarantinedCount };
 }
 
+function isGenericMmsiName(name, mmsi) {
+  const clean = String(name || '').trim();
+  return !clean || clean === `MMSI ${mmsi}` || clean === String(mmsi);
+}
+
+/**
+ * Merge static AIS particulars (`name`, `destination`, `imo`, `type`, `length`,
+ * `beam`, `ais_class`) from `olderOrStatic` into `newerPosition` WITHOUT ever
+ * overwriting newer dynamic coordinates, speed, course, heading, or `position_at`.
+ */
+export function mergeVesselParticulars(newerPosition, olderOrStatic) {
+  if (!olderOrStatic || typeof olderOrStatic !== 'object') return newerPosition;
+  if (!newerPosition || typeof newerPosition !== 'object') return olderOrStatic;
+  const mmsi = newerPosition.mmsi || olderOrStatic.mmsi || '';
+  const merged = { ...newerPosition };
+  if (
+    isGenericMmsiName(merged.name, mmsi) &&
+    !isGenericMmsiName(olderOrStatic.name, mmsi)
+  ) {
+    merged.name = olderOrStatic.name;
+  }
+  if (!merged.destination && olderOrStatic.destination) {
+    merged.destination = olderOrStatic.destination;
+  }
+  if (!merged.imo && olderOrStatic.imo) {
+    merged.imo = olderOrStatic.imo;
+  }
+  if (!merged.type && olderOrStatic.type) {
+    merged.type = olderOrStatic.type;
+  }
+  if (!merged.type_specific && olderOrStatic.type_specific) {
+    merged.type_specific = olderOrStatic.type_specific;
+  }
+  if (merged.length === undefined && olderOrStatic.length !== undefined) {
+    merged.length = olderOrStatic.length;
+  }
+  if (merged.beam === undefined && olderOrStatic.beam !== undefined) {
+    merged.beam = olderOrStatic.beam;
+  }
+  if (olderOrStatic.ais_class === 'B' && merged.ais_class !== 'B') {
+    merged.ais_class = 'B';
+  }
+  return merged;
+}
+
+/**
+ * Extract static-only AIS particulars (Message 5/24 / `ShipStaticData`) that
+ * lack coordinates so they enrich an existing warm vessel entry without
+ * replacing fresher position fixes.
+ */
+export function extractStaticVesselPatch(frame) {
+  if (!frame || typeof frame !== 'object') return null;
+  const src =
+    frame.Message?.ShipStaticData || frame.message || frame.properties || frame;
+  const meta = frame.MetaData || {};
+  const rawMmsi =
+    meta.MMSI ?? frame.mmsi ?? src.mmsi ?? src.UserID ?? src.user_id ?? '';
+  const mmsi = String(rawMmsi).replace(/\D/g, '').slice(0, 10);
+  if (!mmsi) return null;
+  const name = sanitizeAisVesselName(
+    meta.ShipName ?? src.name ?? src.Name ?? src.ship_name ?? '',
+  ).slice(0, 64);
+  const destination = sanitizeAisVesselName(
+    src.destination ?? src.Destination ?? '',
+  ).slice(0, 64);
+  const rawImo = String(src.imo ?? src.ImoNumber ?? '')
+    .replace(/\D/g, '')
+    .slice(0, 10);
+  const imo = rawImo && rawImo !== '0' ? rawImo : '';
+  const rawType = src.ship_type ?? src.shipType ?? src.Type ?? src.type ?? '';
+  const type =
+    rawType !== null && rawType !== undefined && String(rawType).trim() !== ''
+      ? String(rawType).trim()
+      : '';
+  const length = computeHullDimension(
+    src.length ?? src.Length,
+    src.dim_a ?? src.Dimension?.A,
+    src.dim_b ?? src.Dimension?.B,
+  );
+  const beam = computeHullDimension(
+    src.beam ?? src.Beam,
+    src.dim_c ?? src.Dimension?.C,
+    src.dim_d ?? src.Dimension?.D,
+  );
+  if (
+    !name &&
+    !destination &&
+    !imo &&
+    !type &&
+    length === null &&
+    beam === null
+  ) {
+    return null;
+  }
+  return {
+    mmsi,
+    ...(name ? { name } : {}),
+    ...(destination ? { destination } : {}),
+    ...(imo ? { imo } : {}),
+    ...(type ? { type } : {}),
+    ...(length !== null ? { length } : {}),
+    ...(beam !== null ? { beam } : {}),
+  };
+}
+
 /**
  * Normalize a single Open Waters `/v1/stream` JSON event frame (or `/v0/stream`
  * AISStream-compatible envelope) into a vessel row.
@@ -799,8 +1034,12 @@ export function normalizeOpenWatersStreamEvent(frame, nowMs = Date.now()) {
   if (!frame || typeof frame !== 'object') return null;
 
   // Keyless `/v1/stream` event envelope:
-  // { type: "event", msg_type: 1, mmsi, lat, lon, time, message: { ... } }
-  if (frame.type === 'event' || frame.type === 'vessel') {
+  // { type: "event", msg_type: 1, mmsi, lat, lon, time, position_at, message: { ... } }
+  if (
+    frame.type === 'event' ||
+    frame.type === 'vessel' ||
+    frame.type === 'snapshot'
+  ) {
     const merged = {
       ...(frame.message && typeof frame.message === 'object'
         ? frame.message
@@ -808,6 +1047,8 @@ export function normalizeOpenWatersStreamEvent(frame, nowMs = Date.now()) {
       ...(frame.properties && typeof frame.properties === 'object'
         ? frame.properties
         : {}),
+      msg_type:
+        frame.msg_type ?? frame.message?.msg_type ?? frame.properties?.msg_type,
       mmsi:
         frame.mmsi ??
         frame.message?.mmsi ??
@@ -823,6 +1064,10 @@ export function normalizeOpenWatersStreamEvent(frame, nowMs = Date.now()) {
         frame.longitude ??
         frame.message?.lon ??
         frame.message?.Longitude,
+      position_at:
+        frame.position_at ??
+        frame.message?.position_at ??
+        frame.properties?.position_at,
       time: frame.time ?? frame.timestamp ?? frame.message?.time,
     };
     return normalizeOpenWatersFeature(merged, nowMs);
@@ -840,6 +1085,9 @@ export function normalizeOpenWatersStreamEvent(frame, nowMs = Date.now()) {
       frame.Message?.ExtendedClassBPositionReport ||
       frame.Message?.ShipStaticData ||
       {};
+    const isClassBMsg =
+      msgType === 'StandardClassBPositionReport' ||
+      msgType === 'ExtendedClassBPositionReport';
     return normalizeOpenWatersFeature(
       {
         mmsi: meta.MMSI ?? body.UserID,
@@ -853,6 +1101,8 @@ export function normalizeOpenWatersStreamEvent(frame, nowMs = Date.now()) {
         ship_type: body.Type,
         destination: body.Destination,
         Dimension: body.Dimension,
+        ais_class: isClassBMsg ? 'B' : 'A',
+        position_at: meta.position_at ?? meta.time_utc,
         time: meta.time_utc,
       },
       nowMs,
@@ -1415,12 +1665,22 @@ export async function fetchOpenWatersVesselTrack24h(
 
 /**
  * Clamp any `[minLat, minLon, maxLat, maxLon]` bounding box strictly to
- * `<= 18° × 18°` (safely inside Open Waters' `20° × 20°` limit) centered on
- * the box's midpoint, clamping latitudes to `[-85, 85]` and splitting cleanly
- * across the antimeridian (`±180°`) when needed.
+ * `<= maxSpanDeg × maxSpanDeg` (default `<= 18° × 18°` tokened, `<= 9° × 9°`
+ * anonymous) centered on the box's midpoint, clamping latitudes to `[-85, 85]`
+ * and splitting cleanly across the antimeridian (`±180°`) when needed.
  */
-export function clampOpenWatersBbox(minLat, minLon, maxLat, maxLon) {
-  const halfMax = MAX_BBOX_SPAN_DEG / 2;
+export function clampOpenWatersBbox(
+  minLat,
+  minLon,
+  maxLat,
+  maxLon,
+  maxSpanDeg = MAX_BBOX_SPAN_DEG,
+) {
+  const effectiveMaxSpan = Math.max(
+    MIN_BBOX_SPAN_DEG,
+    Math.min(MAX_BBOX_SPAN_DEG, Number(maxSpanDeg) || MAX_BBOX_SPAN_DEG),
+  );
+  const halfMax = effectiveMaxSpan / 2;
   const halfMin = MIN_BBOX_SPAN_DEG / 2;
   const sLat = Math.max(-85, Math.min(85, Math.min(minLat, maxLat)));
   const nLat = Math.max(-85, Math.min(85, Math.max(minLat, maxLat)));
@@ -1433,7 +1693,7 @@ export function clampOpenWatersBbox(minLat, minLon, maxLat, maxLon) {
   const clampedMaxLat = Number(
     Math.min(
       85,
-      Math.min(centerLat + latHalf, clampedMinLat + MAX_BBOX_SPAN_DEG),
+      Math.min(centerLat + latHalf, clampedMinLat + effectiveMaxSpan),
     ).toFixed(2),
   );
 
@@ -1447,7 +1707,7 @@ export function clampOpenWatersBbox(minLat, minLon, maxLat, maxLon) {
     const rawMinLon = centerUnwrapped - lonHalf;
     const rawMaxLon = Math.min(
       centerUnwrapped + lonHalf,
-      rawMinLon + MAX_BBOX_SPAN_DEG,
+      rawMinLon + effectiveMaxSpan,
     );
     if (rawMaxLon > 180) {
       return [
@@ -1481,10 +1741,7 @@ export function clampOpenWatersBbox(minLat, minLon, maxLat, maxLon) {
     Math.min(halfMax, Math.abs(maxLon - minLon) / 2),
   );
   const rawMinLon = centerLon - lonHalf;
-  const rawMaxLon = Math.min(
-    centerLon + lonHalf,
-    rawMinLon + MAX_BBOX_SPAN_DEG,
-  );
+  const rawMaxLon = Math.min(centerLon + lonHalf, rawMinLon + effectiveMaxSpan);
 
   if (rawMinLon < -180) {
     return [
@@ -1523,23 +1780,64 @@ export function clampOpenWatersBbox(minLat, minLon, maxLat, maxLon) {
   ];
 }
 
+/**
+ * Auth-aware Open Waters upstream bounding-box clamp:
+ *  - Tokened (`OPENWATERS_API_KEY`): `<= 18° × 18°` (`<= 400 sq deg`)
+ *  - Anonymous (keyless): `<= 9° × 9°` (`<= 100 sq deg`)
+ */
+export function clampOpenWatersBboxForAuth(
+  minLat,
+  minLon,
+  maxLat,
+  maxLon,
+  hasToken = false,
+) {
+  return clampOpenWatersBbox(
+    minLat,
+    minLon,
+    maxLat,
+    maxLon,
+    hasToken ? MAX_BBOX_SPAN_DEG : OPENWATERS_ANON_MAX_BBOX_SPAN_DEG,
+  );
+}
+
 function isPointInBboxes(lat, lon, bboxes) {
   for (const [minLat, minLon, maxLat, maxLon] of bboxes) {
-    if (lat >= minLat && lat <= maxLat && lon >= minLon && lon <= maxLon) {
+    if (minLon <= maxLon) {
+      if (lat >= minLat && lat <= maxLat && lon >= minLon && lon <= maxLon) {
+        return true;
+      }
+    } else if (
+      lat >= minLat &&
+      lat <= maxLat &&
+      (lon >= minLon || lon <= maxLon)
+    ) {
       return true;
     }
   }
   return false;
 }
 
+const FULL_GLOBE_BBOXES = Object.freeze([[-85, -180, 85, 180]]);
+
 /**
  * Compute one or two rounded Open Waters `[minLat, minLon, maxLat, maxLon]`
  * (`south,west,north,east`) bounding boxes strictly clamped to `<= 18° × 18°`
- * from viewport query params (`bbox`, `lat`, `lon`, `radius_km`). Auto-repairs
- * swapped `lon,lat` bbox inputs where `|lat| > 90` or `minLat > maxLat`, clamps
- * latitudes to `[-85, 85]`, and splits antimeridian crossings cleanly.
+ * from viewport query params (`bbox`, `lat`, `lon`, `radius_km`), PLUS the
+ * uncapped `outgoingBboxes` & `isWideHemisphere` metadata used to decouple
+ * full-hemisphere warm-store reads from the upstream query clamp.
  */
 export function resolveOpenWatersBboxes(searchParams) {
+  const hemisphereFlag =
+    searchParams?.get?.('hemisphere') === '1' ||
+    searchParams?.get?.('global') === '1';
+  const rawLat = finiteNum(searchParams?.get?.('lat'));
+  const rawLon = finiteNum(searchParams?.get?.('lon'));
+  const hasExplicitCenter =
+    rawLat !== null &&
+    rawLon !== null &&
+    Math.abs(rawLat) <= 90 &&
+    Math.abs(rawLon) <= 180;
   const rawBbox = searchParams?.get?.('bbox');
   if (typeof rawBbox === 'string' && rawBbox.trim()) {
     const parts = rawBbox.split(',').map((v) => finiteNum(v));
@@ -1563,26 +1861,46 @@ export function resolveOpenWatersBboxes(searchParams) {
       const maxLon = isAntimeridian
         ? d
         : Math.max(-180, Math.min(180, Math.max(b, d)));
+      const latSpan = Math.abs(maxLat - minLat);
+      const lonSpan = isAntimeridian
+        ? 180 - minLon + (maxLon + 180)
+        : Math.abs(maxLon - minLon);
+      const isWideHemisphere = hemisphereFlag || latSpan > 25 || lonSpan > 25;
       const bboxes = clampOpenWatersBbox(minLat, minLon, maxLat, maxLon);
+      const outgoingBboxes = hemisphereFlag
+        ? FULL_GLOBE_BBOXES
+        : isAntimeridian
+          ? [
+              [minLat, minLon, maxLat, 180],
+              [minLat, -180, maxLat, maxLon],
+            ]
+          : [[minLat, minLon, maxLat, maxLon]];
+      const cameraCenter = hasExplicitCenter
+        ? { lat: rawLat, lon: rawLon }
+        : {
+            lat: (minLat + maxLat) / 2,
+            lon: isAntimeridian ? minLon : (minLon + maxLon) / 2,
+          };
       return {
         bboxes,
+        outgoingBboxes,
+        isWideHemisphere,
+        cameraCenter,
         cacheKey: bboxes.map((box) => box.join(',')).join('|'),
-        scope: 'configured-region',
+        scope: isWideHemisphere ? 'full-hemisphere' : 'configured-region',
         clamped: true,
       };
     }
   }
 
-  const lat = finiteNum(searchParams?.get?.('lat'));
-  const lon = finiteNum(searchParams?.get?.('lon'));
-  if (
-    lat === null ||
-    lon === null ||
-    Math.abs(lat) > 90 ||
-    Math.abs(lon) > 180
-  ) {
+  const lat = rawLat;
+  const lon = rawLon;
+  if (!hasExplicitCenter) {
     return {
       bboxes: OPENWATERS_DEFAULT_BBOXES,
+      outgoingBboxes: FULL_GLOBE_BBOXES,
+      isWideHemisphere: true,
+      cameraCenter: { lat: -34.9, lon: 138.5 },
       cacheKey: 'sa-coastal-18deg',
       scope: 'configured-region',
       clamped: true,
@@ -1603,6 +1921,9 @@ export function resolveOpenWatersBboxes(searchParams) {
   ) {
     return {
       bboxes: OPENWATERS_DEFAULT_BBOXES,
+      outgoingBboxes: FULL_GLOBE_BBOXES,
+      isWideHemisphere: true,
+      cameraCenter: { lat, lon },
       cacheKey: 'sa-coastal-18deg',
       scope: 'configured-region',
       clamped: true,
@@ -1640,11 +1961,16 @@ export function resolveOpenWatersBboxes(searchParams) {
     qLat + qLatHalf,
     qLon + qLonHalf,
   );
+  const isWideHemisphere =
+    hemisphereFlag || (rawRadiusKm !== null && rawRadiusKm >= 2_000);
   const cacheKey = bboxes.map((b) => b.join(',')).join('|');
   return {
     bboxes,
+    outgoingBboxes: isWideHemisphere ? FULL_GLOBE_BBOXES : bboxes,
+    isWideHemisphere,
+    cameraCenter: { lat, lon },
     cacheKey,
-    scope: 'configured-region',
+    scope: isWideHemisphere ? 'full-hemisphere' : 'configured-region',
     clamped:
       radiusKm / 111.32 > halfMax || radiusKm / (111.32 * cosLat) > halfMax,
   };
@@ -1682,21 +2008,24 @@ export function buildOpenWatersVesselsUrl(
  *    `wss://ais.openwaters.io/v0/stream` (sending `{ APIKey, BoundingBoxes }`
  *    with strictly clamped `<= 18° × 18°` bounds + compliant `User-Agent`).
  *  - When keyless (no `OPENWATERS_API_KEY`): connects to
- *    `wss://ais.openwaters.io/v1/stream` with compliant `User-Agent`.
+ *    `wss://ais.openwaters.io/v1/stream` (`snapshot: true`, `<= 9° × 9°` clamp)
+ *    with mandatory Feb-2027 compliant `User-Agent`.
  */
 export function createOpenWatersStreamClient({
   env = () => process.env,
   webSocketImpl = globalThis.WebSocket,
   bboxes = OPENWATERS_DEFAULT_BBOXES,
   onVessel = () => {},
+  onStaticPatch = () => {},
   now = () => Date.now(),
 } = {}) {
   let socket = null;
   let closed = false;
   let activeUseV0 = false;
   let activeToken = '';
+  const initialHasToken = Boolean(sanitizeEnvSecret(env()?.OPENWATERS_API_KEY));
   let currentBboxes = bboxes.flatMap(([s, w, n, e]) =>
-    clampOpenWatersBbox(s, w, n, e),
+    clampOpenWatersBboxForAuth(s, w, n, e, initialHasToken),
   );
 
   const sendSubscribe = () => {
@@ -1732,6 +2061,9 @@ export function createOpenWatersStreamClient({
       .toLowerCase();
     activeToken = token;
     activeUseV0 = Boolean(token) && modeOverride !== 'v1';
+    currentBboxes = currentBboxes.flatMap(([s, w, n, e]) =>
+      clampOpenWatersBboxForAuth(s, w, n, e, Boolean(token)),
+    );
     const wsUrl = activeUseV0
       ? OPENWATERS_WS_TOKEN_URL
       : OPENWATERS_WS_KEYLESS_URL;
@@ -1770,7 +2102,12 @@ export function createOpenWatersStreamClient({
           return;
         }
         const row = normalizeOpenWatersStreamEvent(parsed, now());
-        if (row) onVessel(row);
+        if (row) {
+          onVessel(row);
+          return;
+        }
+        const patch = extractStaticVesselPatch(parsed);
+        if (patch) onStaticPatch(patch);
       } catch {
         /* ignore malformed stream frames */
       }
@@ -1886,6 +2223,7 @@ export function createOpenWatersVesselsMiddleware({
   // stationary/anchored up to `2h`, moving (`> 2.2 kt`) active for `30m`
   // with `seen` age tagging on every returned row.
   const warmVesselStore = new Map();
+  const sectorLastFetchedAt = new Map();
   const requestTimestamps = [];
   const redis = upstashCache || createUpstashCache({ env, fetchImpl });
   const trackRedis =
@@ -1901,6 +2239,7 @@ export function createOpenWatersVesselsMiddleware({
   let lastWarmHydratedAt = 0;
   let lastWarmSnapshotWriteAt = -Infinity;
   let warmSnapshotLoadedFromRedis = false;
+  let corridorCursor = 0;
 
   function tryConsumeRateToken(tsMs = now()) {
     const windowCutoff = tsMs - 60_000;
@@ -1914,6 +2253,26 @@ export function createOpenWatersVesselsMiddleware({
       return false;
     }
     requestTimestamps.push(tsMs);
+    return true;
+  }
+
+  function applyStaticVesselPatch(patch) {
+    if (!patch?.mmsi) return false;
+    const key = String(patch.mmsi);
+    const existing = warmVesselStore.get(key);
+    if (!existing?.row) return false;
+    const merged = mergeVesselParticulars(existing.row, patch);
+    warmVesselStore.set(key, {
+      ...existing,
+      row: merged,
+    });
+    const streamEntry = streamVessels.get(key);
+    if (streamEntry?.row) {
+      streamVessels.set(key, {
+        ...streamEntry,
+        row: mergeVesselParticulars(streamEntry.row, patch),
+      });
+    }
     return true;
   }
 
@@ -1946,7 +2305,7 @@ export function createOpenWatersVesselsMiddleware({
         (cleanName && cleanName !== raw.name) ||
         cleanDest !== (raw.destination || '') ||
         (specMmsi && raw.mmsi_class !== specMmsi.code);
-      const cleanRow = needsPatch
+      let cleanRow = needsPatch
         ? {
             ...raw,
             ...(cleanName ? { name: cleanName } : {}),
@@ -1970,6 +2329,27 @@ export function createOpenWatersVesselsMiddleware({
           }
         : raw;
       const key = String(cleanRow.mmsi);
+      const existing = warmVesselStore.get(key);
+      if (existing?.row) {
+        const incomingEpoch = finiteNum(cleanRow.last_position_epoch) ?? 0;
+        const existingEpoch = finiteNum(existing.row.last_position_epoch) ?? 0;
+        // Monotonic `position_at` guard: NEVER let an older REST/snapshot frame
+        // overwrite fresher live WebSocket coordinates — merge static fields only.
+        if (
+          existingEpoch > 0 &&
+          incomingEpoch > 0 &&
+          incomingEpoch < existingEpoch
+        ) {
+          const patched = mergeVesselParticulars(existing.row, cleanRow);
+          warmVesselStore.set(key, {
+            row: patched,
+            ingestedAtMs: existing.ingestedAtMs,
+          });
+          updated += 1;
+          continue;
+        }
+        cleanRow = mergeVesselParticulars(cleanRow, existing.row);
+      }
       warmVesselStore.delete(key);
       warmVesselStore.set(key, {
         row: cleanRow,
@@ -1991,7 +2371,7 @@ export function createOpenWatersVesselsMiddleware({
         lastWarmSnapshotWriteAt = ingestedAtMs;
         const compactRows = [];
         for (const entry of warmVesselStore.values()) {
-          if (compactRows.length >= 2_500) break;
+          if (compactRows.length >= OPENWATERS_FULL_HEMISPHERE_MAX_ROWS) break;
           compactRows.push(entry.row);
         }
         void trackRedis
@@ -2009,7 +2389,36 @@ export function createOpenWatersVesselsMiddleware({
     return updated;
   }
 
-  function queryWarmStore(bboxes, maxRows, tsMs = now()) {
+  function scoreVesselPriority(row, cameraCenter) {
+    const movingScore =
+      Number.isFinite(row.speed) && row.speed > OPENWATERS_MOVING_SPEED_GUARD_KT
+        ? 40 + Math.min(30, row.speed * 1.2)
+        : 0;
+    const tonnageScore =
+      Number.isFinite(row.length) && row.length > 0
+        ? Math.min(30, row.length / 10)
+        : 0;
+    let proximityScore = 0;
+    if (
+      cameraCenter &&
+      Number.isFinite(cameraCenter.lat) &&
+      Number.isFinite(cameraCenter.lon)
+    ) {
+      const dDeg = Math.hypot(
+        row.lat - cameraCenter.lat,
+        row.lon - cameraCenter.lon,
+      );
+      proximityScore = Math.max(0, 35 - dDeg * 0.4);
+    }
+    return movingScore + tonnageScore + proximityScore;
+  }
+
+  function queryWarmStore(
+    bboxes,
+    maxRows,
+    tsMs = now(),
+    { cameraCenter = null, prioritize = false } = {},
+  ) {
     const out = [];
     const nowSec = Math.floor(tsMs / 1000);
     let newestPositionAt = null;
@@ -2028,8 +2437,13 @@ export function createOpenWatersVesselsMiddleware({
       const isMoving =
         Number.isFinite(row.speed) &&
         row.speed > OPENWATERS_MOVING_SPEED_GUARD_KT;
-      // Stationary/anchored vessels live up to 2h; moving (> 2.2 kt) stay active for 30m
-      if (isMoving && storeAgeMs > OPENWATERS_MOVING_TTL_MS) {
+      const isClassB = row.ais_class === 'B';
+      // Moving Class-B hulls live 35m; moving Class-A hulls live 20m (up to 30m default);
+      // stationary/anchored hulls stay cached up to 2h.
+      const movingTtlMs = isClassB
+        ? OPENWATERS_CLASS_B_TTL_MS
+        : Math.max(OPENWATERS_CLASS_A_TTL_MS, OPENWATERS_MOVING_TTL_MS);
+      if (isMoving && storeAgeMs > movingTtlMs) {
         continue;
       }
       if (!isPointInBboxes(row.lat, row.lon, bboxes)) continue;
@@ -2043,9 +2457,19 @@ export function createOpenWatersVesselsMiddleware({
         newestPositionAt = obsMs;
       }
     }
-    out.sort(
-      (a, b) => (b.last_position_epoch || 0) - (a.last_position_epoch || 0),
-    );
+    if (prioritize && out.length > maxRows) {
+      out.sort((a, b) => {
+        const diff =
+          scoreVesselPriority(b, cameraCenter) -
+          scoreVesselPriority(a, cameraCenter);
+        if (Math.abs(diff) > 0.5) return diff;
+        return (b.last_position_epoch || 0) - (a.last_position_epoch || 0);
+      });
+    } else {
+      out.sort(
+        (a, b) => (b.last_position_epoch || 0) - (a.last_position_epoch || 0),
+      );
+    }
     return {
       rows: out.slice(0, Math.max(1, Math.min(maxRows, 25_000))),
       newestPositionAt,
@@ -2128,13 +2552,29 @@ export function createOpenWatersVesselsMiddleware({
       warmVesselStore.delete(String(row.mmsi));
       return;
     }
+    const existingStream = streamVessels.get(row.mmsi);
+    let storedRow = row;
+    if (existingStream?.row) {
+      const incomingEpoch = finiteNum(row.last_position_epoch) ?? 0;
+      const existingEpoch =
+        finiteNum(existingStream.row.last_position_epoch) ?? 0;
+      if (
+        existingEpoch > 0 &&
+        incomingEpoch > 0 &&
+        incomingEpoch < existingEpoch
+      ) {
+        storedRow = mergeVesselParticulars(existingStream.row, row);
+      } else {
+        storedRow = mergeVesselParticulars(row, existingStream.row);
+      }
+    }
     streamVessels.delete(row.mmsi);
-    streamVessels.set(row.mmsi, { row, receivedAt: tsMs });
+    streamVessels.set(row.mmsi, { row: storedRow, receivedAt: tsMs });
     while (streamVessels.size > MAX_STREAM_VESSELS) {
       streamVessels.delete(streamVessels.keys().next().value);
     }
-    hydrateWarmStore([row], tsMs);
-    recordTrackSamples([row]);
+    hydrateWarmStore([storedRow], tsMs);
+    recordTrackSamples([storedRow]);
   }
 
   function shouldRunLiveStream() {
@@ -2156,6 +2596,7 @@ export function createOpenWatersVesselsMiddleware({
         webSocketImpl: ctor,
         bboxes,
         onVessel: recordStreamVessel,
+        onStaticPatch: applyStaticVesselPatch,
         now,
       });
       streamClient.start();
@@ -2194,8 +2635,10 @@ export function createOpenWatersVesselsMiddleware({
         !prev ||
         (row.last_position_epoch || 0) >= (prev.last_position_epoch || 0)
       ) {
-        byKey.set(mmsi, row);
+        byKey.set(mmsi, prev ? mergeVesselParticulars(row, prev) : row);
         mergedStreamCount += 1;
+      } else {
+        byKey.set(mmsi, mergeVesselParticulars(prev, row));
       }
     }
     if (mergedStreamCount === 0) {
@@ -2239,12 +2682,15 @@ export function createOpenWatersVesselsMiddleware({
     }
   }
 
-  function buildPayload(rows, newestPositionAt) {
+  function buildPayload(
+    rows,
+    newestPositionAt,
+    { scope = 'configured-region' } = {},
+  ) {
     const ts = now();
-    // Stage 3.0.8 / Phase 3B.2 (1B): Exact stock vesselSnapshot envelope with
-    // `rawRowCount`, `complete: true`, `freshness: 'current'`, and
-    // `emptyViewportAuthoritative` so valid empty inland viewports (`features: []`,
-    // `200 OK`) NEVER trigger `UNAVAILABLE / DEGRADED` or dead `aisstream.io` loops.
+    // Stage 3.0.8 / Phase 3B.2 / Phase 3B.4: Exact stock vesselSnapshot envelope
+    // with `rawRowCount`, `complete: true`, `freshness: 'current'`,
+    // `emptyViewportAuthoritative`, and `typeCounts` bucket parity.
     const cleanRows = Array.isArray(rows)
       ? rows.map((r) =>
           r && typeof r === 'object'
@@ -2263,13 +2709,14 @@ export function createOpenWatersVesselsMiddleware({
     return {
       rows: cleanRows,
       rawRowCount: cleanRows.length,
+      typeCounts: countVesselTypeBuckets(cleanRows),
       complete: true,
       freshness: 'current',
       emptyViewportAuthoritative: cleanRows.length === 0,
       aisstreamShutdownGuard: isAisStreamShutdown(ts),
       source: OPENWATERS_SOURCE_LABEL,
       attribution: OPENWATERS_ATTRIBUTION,
-      countScope: 'configured-region',
+      countScope: scope,
       windowDeg: MAX_BBOX_SPAN_DEG,
       status: 'live',
       error: null,
@@ -2282,23 +2729,34 @@ export function createOpenWatersVesselsMiddleware({
   }
 
   async function buildWarmFallbackEntry(
-    bboxes,
+    outgoingBboxes,
     maxRows,
     currentEnv,
     mem,
     cacheStatus,
+    { isWideHemisphere = false, cameraCenter = null } = {},
   ) {
     const ts = now();
-    const warm = queryWarmStore(bboxes, maxRows, ts);
+    const effectiveLimit = isWideHemisphere
+      ? Math.min(maxRows, OPENWATERS_FULL_HEMISPHERE_MAX_ROWS)
+      : maxRows;
+    const warm = queryWarmStore(outgoingBboxes, effectiveLimit, ts, {
+      cameraCenter,
+      prioritize: isWideHemisphere,
+    });
     const rows =
       warm.rows.length > 0
         ? warm.rows
         : Array.isArray(mem?.rows)
-          ? mem.rows.slice(0, maxRows)
+          ? mem.rows
+              .filter((r) => isPointInBboxes(r.lat, r.lon, outgoingBboxes))
+              .slice(0, effectiveLimit)
           : [];
     const newestPositionAt =
       warm.newestPositionAt ?? mem?.newestPositionAt ?? ts;
-    const payload = buildPayload(rows, newestPositionAt);
+    const payload = buildPayload(rows, newestPositionAt, {
+      scope: isWideHemisphere ? 'full-hemisphere' : 'configured-region',
+    });
     const body = JSON.stringify(payload);
     const storeAgeMs =
       lastWarmHydratedAt > 0
@@ -2316,16 +2774,63 @@ export function createOpenWatersVesselsMiddleware({
       cacheStatus,
       staleAgeMs: storeAgeMs,
     };
-    return finalizeWithStream(entry, bboxes, maxRows);
+    return finalizeWithStream(entry, outgoingBboxes, effectiveLimit, {
+      isWideHemisphere,
+      cameraCenter,
+    });
   }
 
-  async function finalizeWithStream(entry, bboxes, maxRows) {
+  async function finalizeWithStream(
+    entry,
+    outgoingBboxes,
+    maxRows,
+    { isWideHemisphere = false, cameraCenter = null } = {},
+  ) {
+    const effectiveLimit = isWideHemisphere
+      ? Math.min(maxRows, OPENWATERS_FULL_HEMISPHERE_MAX_ROWS)
+      : maxRows;
+    let baseRows = Array.isArray(entry.rows) ? entry.rows : [];
+    let expandedWithWarm = false;
+    if (isWideHemisphere && warmVesselStore.size > baseRows.length) {
+      const warm = queryWarmStore(outgoingBboxes, effectiveLimit, now(), {
+        cameraCenter,
+        prioritize: true,
+      });
+      if (warm.rows.length > baseRows.length) {
+        const byMmsi = new Map();
+        for (const r of warm.rows) {
+          if (r?.mmsi) byMmsi.set(r.mmsi, r);
+        }
+        for (const r of baseRows) {
+          if (!r?.mmsi) continue;
+          const prev = byMmsi.get(r.mmsi);
+          if (
+            !prev ||
+            (r.last_position_epoch || 0) >= (prev.last_position_epoch || 0)
+          ) {
+            byMmsi.set(r.mmsi, prev ? mergeVesselParticulars(r, prev) : r);
+          } else {
+            byMmsi.set(r.mmsi, mergeVesselParticulars(prev, r));
+          }
+        }
+        baseRows = [...byMmsi.values()]
+          .sort((a, b) => {
+            const diff =
+              scoreVesselPriority(b, cameraCenter) -
+              scoreVesselPriority(a, cameraCenter);
+            if (Math.abs(diff) > 0.5) return diff;
+            return (b.last_position_epoch || 0) - (a.last_position_epoch || 0);
+          })
+          .slice(0, effectiveLimit);
+        expandedWithWarm = true;
+      }
+    }
     const { rows, mergedStreamCount } = mergeWithStreamVessels(
-      entry.rows || [],
-      bboxes,
-      maxRows,
+      baseRows,
+      outgoingBboxes,
+      effectiveLimit,
     );
-    if (mergedStreamCount === 0) return entry;
+    if (mergedStreamCount === 0 && !expandedWithWarm) return entry;
     let newest = entry.newestPositionAt ?? null;
     for (const r of rows) {
       if (r.last_position_epoch) {
@@ -2333,7 +2838,11 @@ export function createOpenWatersVesselsMiddleware({
         if (newest === null || ms > newest) newest = ms;
       }
     }
-    const body = JSON.stringify(buildPayload(rows, newest));
+    const body = JSON.stringify(
+      buildPayload(rows, newest, {
+        scope: isWideHemisphere ? 'full-hemisphere' : 'configured-region',
+      }),
+    );
     return {
       ...entry,
       rows,
@@ -2343,7 +2852,95 @@ export function createOpenWatersVesselsMiddleware({
     };
   }
 
-  async function fetchSnapshotForArea(bboxes, cacheKey, maxRows, currentEnv) {
+  /**
+   * Rotate 1–2 of the 8 major shipping corridors (`45s` per-sector cooldown,
+   * auth-aware `<= 18°` / `<= 9°` clamp) into `warmVesselStore` without
+   * opening background timers. Called lazily on `/api/oliv/cron/heartbeat` or
+   * wide hemisphere sweeps.
+   */
+  async function rotateCorridors({
+    count = 2,
+    currentEnv = env() || {},
+    nowMs = now(),
+  } = {}) {
+    const hydrated = [];
+    const safeCount = Math.max(1, Math.min(3, Math.floor(Number(count) || 1)));
+    if (nowMs < cooldownUntil) {
+      return { ok: true, skipped: 'cooldown', hydrated };
+    }
+    const { headers, authMode } = buildAuthHeaders(currentEnv);
+    const hasToken = authMode === 'token';
+    for (
+      let i = 0;
+      i < OPENWATERS_MAJOR_CORRIDORS.length && hydrated.length < safeCount;
+      i += 1
+    ) {
+      const corridor =
+        OPENWATERS_MAJOR_CORRIDORS[
+          corridorCursor % OPENWATERS_MAJOR_CORRIDORS.length
+        ];
+      corridorCursor = (corridorCursor + 1) % OPENWATERS_MAJOR_CORRIDORS.length;
+      const lastFetched = sectorLastFetchedAt.get(corridor.id) || 0;
+      if (nowMs - lastFetched < OPENWATERS_CORRIDOR_COOLDOWN_MS) {
+        continue;
+      }
+      if (!tryConsumeRateToken(now())) break;
+      sectorLastFetchedAt.set(corridor.id, now());
+      const [s, w, n, e] = corridor.bbox;
+      const clampedBoxes = clampOpenWatersBboxForAuth(s, w, n, e, hasToken);
+      const url = buildOpenWatersVesselsUrl(clampedBoxes);
+      try {
+        await paceUpstream();
+        const signal = AbortSignal.timeout(Math.min(timeoutMs, 3_500));
+        const upstream = await fetchImpl(url, { headers, signal });
+        if (!upstream.ok) {
+          if (upstream.status === 429 || upstream.status >= 500) {
+            cooldownUntil = now() + parseRetryAfterMs(upstream, cooldownMs);
+            void upstream.body?.cancel?.().catch?.(() => {});
+            break;
+          }
+          void upstream.body?.cancel?.().catch?.(() => {});
+          continue;
+        }
+        const raw = await readResponseJsonCapped(
+          upstream,
+          MAX_RESPONSE_BYTES,
+          signal,
+        );
+        const tsMs = now();
+        const normalized = normalizeOpenWatersPayload(raw, {
+          maxRows: 1_500,
+          nowMs: tsMs,
+        });
+        const added = hydrateWarmStore(normalized.rows, tsMs);
+        recordTrackSamples(normalized.rows);
+        hydrated.push({
+          corridorId: corridor.id,
+          name: corridor.name,
+          rows: added,
+        });
+      } catch {
+        /* non-fatal corridor rotation failure */
+      }
+    }
+    return {
+      ok: true,
+      warmStoreSize: warmVesselStore.size,
+      hydrated,
+    };
+  }
+
+  async function fetchSnapshotForArea(
+    bboxes,
+    cacheKey,
+    maxRows,
+    currentEnv,
+    {
+      outgoingBboxes = bboxes,
+      isWideHemisphere = false,
+      cameraCenter = null,
+    } = {},
+  ) {
     ensureStreamForBboxes(bboxes, currentEnv);
 
     // 1. Immediate RAM hit (< 30 ms) when viewport was refreshed within 20s
@@ -2351,8 +2948,9 @@ export function createOpenWatersVesselsMiddleware({
     if (mem && now() - mem.cachedAt < cacheMs) {
       return finalizeWithStream(
         { ...mem, cacheStatus: 'HIT', staleAgeMs: 0 },
-        bboxes,
+        outgoingBboxes,
         maxRows,
+        { isWideHemisphere, cameraCenter },
       );
     }
 
@@ -2394,8 +2992,9 @@ export function createOpenWatersVesselsMiddleware({
         snapshotCache.set(cacheKey, entry);
         return finalizeWithStream(
           { ...entry, cacheStatus: 'UPSTASH-HIT' },
-          bboxes,
+          outgoingBboxes,
           maxRows,
+          { isWideHemisphere, cameraCenter },
         );
       }
     }
@@ -2419,21 +3018,23 @@ export function createOpenWatersVesselsMiddleware({
     // 3. Cooldown or <= 50 req/min token-bucket guard: serve immediately from warm store
     if (now() < cooldownUntil) {
       return buildWarmFallbackEntry(
-        bboxes,
+        outgoingBboxes,
         maxRows,
         currentEnv,
         mem,
         mem || warmVesselStore.size > 0 ? 'WARM-COOLDOWN' : 'COOLDOWN',
+        { isWideHemisphere, cameraCenter },
       );
     }
 
     if (!inFlight.has(cacheKey) && !tryConsumeRateToken(now())) {
       return buildWarmFallbackEntry(
-        bboxes,
+        outgoingBboxes,
         maxRows,
         currentEnv,
         mem,
         'WARM-RATECAP',
+        { isWideHemisphere, cameraCenter },
       );
     }
 
@@ -2442,7 +3043,13 @@ export function createOpenWatersVesselsMiddleware({
     const request = coalesceProxyRequest(inFlight, cacheKey, async () => {
       await paceUpstream();
       const { headers, authMode } = buildAuthHeaders(currentEnv);
-      const url = buildOpenWatersVesselsUrl(bboxes);
+      const upstreamBboxes =
+        authMode === 'token'
+          ? bboxes
+          : bboxes.flatMap(([s, w, n, e]) =>
+              clampOpenWatersBboxForAuth(s, w, n, e, false),
+            );
+      const url = buildOpenWatersVesselsUrl(upstreamBboxes);
       const signal = AbortSignal.timeout(timeoutMs);
       const upstream = await fetchImpl(url, { headers, signal });
       if (!upstream.ok) {
@@ -2516,25 +3123,28 @@ export function createOpenWatersVesselsMiddleware({
       const winner = await Promise.race([request.promise, deadlinePromise]);
       if (winner === DEADLINE_SENTINEL) {
         return buildWarmFallbackEntry(
-          bboxes,
+          outgoingBboxes,
           maxRows,
           currentEnv,
           mem,
           'WARM-DEADLINE',
+          { isWideHemisphere, cameraCenter },
         );
       }
       return finalizeWithStream(
         { ...winner, cacheStatus: request.shared ? 'INFLIGHT' : 'MISS' },
-        bboxes,
+        outgoingBboxes,
         maxRows,
+        { isWideHemisphere, cameraCenter },
       );
     } catch {
       return buildWarmFallbackEntry(
-        bboxes,
+        outgoingBboxes,
         maxRows,
         currentEnv,
         mem,
         warmVesselStore.size > 0 || mem ? 'WARM-FALLBACK' : 'WARM-EMPTY',
+        { isWideHemisphere, cameraCenter },
       );
     } finally {
       if (deadlineTimer !== null) clearTimeout(deadlineTimer);
@@ -2768,12 +3378,14 @@ export function createOpenWatersVesselsMiddleware({
       Number.isFinite(rawMax) && rawMax > 0
         ? Math.min(25_000, Math.floor(rawMax))
         : DEFAULT_MAX_ROWS;
-    const { bboxes, cacheKey } = resolveOpenWatersBboxes(incoming.searchParams);
+    const { bboxes, outgoingBboxes, isWideHemisphere, cameraCenter, cacheKey } =
+      resolveOpenWatersBboxes(incoming.searchParams);
     const result = await fetchSnapshotForArea(
       bboxes,
       cacheKey,
       maxRows,
       currentEnv,
+      { outgoingBboxes, isWideHemisphere, cameraCenter },
     );
     const encoded = encodedBody(req, result.body, result.gzip);
     const staleAgeMs = Number(result.staleAgeMs) || 0;
@@ -2796,6 +3408,8 @@ export function createOpenWatersVesselsMiddleware({
   };
 
   middleware.trackHandler = trackHandler;
+  middleware.rotateCorridors = rotateCorridors;
+  middleware.applyStaticVesselPatch = applyStaticVesselPatch;
   middleware.getRollingTrack = (mmsi) => {
     const key = String(mmsi || '')
       .replace(/\D/g, '')
@@ -2825,6 +3439,7 @@ export function createOpenWatersVesselsMiddleware({
     lastWarmHydratedAt,
     recentReqCount: requestTimestamps.length,
     maxReqPerMin,
+    corridorsCount: OPENWATERS_MAJOR_CORRIDORS.length,
   });
   return middleware;
 }

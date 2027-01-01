@@ -967,7 +967,7 @@ test(
         }
       }
       assert.equal(res.badgeText, 'PHASE 3B.3 · 8 ENGINES');
-      assert.equal(res.subphaseText, '3B.3.1');
+      assert.match(res.subphaseText, /^3B\.(?:3\.1|[4-9]\d*(?:\.\d+)?)$/);
       assert.equal(res.presetLabel, 'Preset: Phoenix Sky 1764–1908 (1d=1yr)');
       assert.equal(
         res.probeContainerName,

@@ -497,6 +497,7 @@ export function createBlackBoxStoryStore({
   upstashCache = null,
   getWarmFlightsSnapshot = () => [],
   getWarmVesselsSnapshot = () => [],
+  rotateVesselCorridors = null,
   regionalHazardsScanner = null,
   anomalyScanner = null,
 } = {}) {
@@ -531,14 +532,22 @@ export function createBlackBoxStoryStore({
         }),
       ]).catch(() => null);
 
-    const [hazards, anomalies] = await Promise.all([
+    const [hazards, anomalies, corridorRotation] = await Promise.all([
       regionalHazardsScanner?.scan
         ? fastCap(regionalHazardsScanner.scan({ forceRefresh: false }))
         : Promise.resolve(null),
       anomalyScanner?.scan
         ? fastCap(anomalyScanner.scan({ forceRefresh: false }))
         : Promise.resolve(null),
+      typeof rotateVesselCorridors === 'function'
+        ? fastCap(rotateVesselCorridors({ count: 2, nowMs }))
+        : Promise.resolve(null),
     ]);
+
+    const refreshedVessels =
+      corridorRotation && Array.isArray(getWarmVesselsSnapshot())
+        ? getWarmVesselsSnapshot().slice(0, 128)
+        : vessels;
 
     const snapshot = {
       capturedAtUtc: new Date(nowMs).toISOString(),
@@ -546,7 +555,8 @@ export function createBlackBoxStoryStore({
       source,
       counts: {
         flights: flights.length,
-        vessels: vessels.length,
+        vessels: refreshedVessels.length,
+        corridorsHydrated: corridorRotation?.hydrated?.length ?? 0,
         gaSeismic: hazards?.gaSeismicCount ?? 0,
         saEmergency: hazards?.saEmergencyCount ?? 0,
         anomalyFeeds: anomalies?.feedCount ?? 13,

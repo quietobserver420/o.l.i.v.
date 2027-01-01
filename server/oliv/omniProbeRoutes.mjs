@@ -371,6 +371,7 @@ export function createOmniProbeMiddleware({
   fetchImpl = (...args) => globalThis.fetch(...args),
   getWarmFlightsSnapshot = () => [],
   getWarmVesselsSnapshot = () => [],
+  getNearestMetarStation = null,
 } = {}) {
   const weatherCache = new Map();
   let cachedSnapshot = null;
@@ -485,6 +486,22 @@ export function createOmniProbeMiddleware({
         : 'wgs84_geoid_estimate';
     const sw = snapshot?.spaceWeatherG2 || {};
     const swToday = sw.today || {};
+    const metarStation =
+      typeof getNearestMetarStation === 'function'
+        ? getNearestMetarStation(lat, lon)
+        : null;
+    const effectiveQnh = Number.isFinite(metarStation?.qnhHpa)
+      ? metarStation.qnhHpa
+      : weather.pressureMslHpa;
+    const effectiveTempC = Number.isFinite(metarStation?.tempC)
+      ? metarStation.tempC
+      : weather.temperatureC;
+    const effectiveWindKmh = Number.isFinite(metarStation?.wspdKt)
+      ? Math.round(metarStation.wspdKt * 1.852 * 10) / 10
+      : weather.windSpeedKmh;
+    const effectiveWindDir = Number.isFinite(metarStation?.wdirDeg)
+      ? metarStation.wdirDeg
+      : weather.windDirectionDeg;
 
     return {
       schemaVersion: 'oliv.stage31.omni_probe.v1',
@@ -510,12 +527,23 @@ export function createOmniProbeMiddleware({
       trafficWithin50km: contacts,
       infrastructure,
       atmosphere: {
-        source: weather.source,
+        source: metarStation ? `metar:${metarStation.icaoId}` : weather.source,
         cached: Boolean(weather.cached),
-        windSpeedKmh: weather.windSpeedKmh,
-        windDirectionDeg: weather.windDirectionDeg,
-        qnhPressureHpa: weather.pressureMslHpa,
-        temperatureC: weather.temperatureC,
+        windSpeedKmh: effectiveWindKmh,
+        windDirectionDeg: effectiveWindDir,
+        qnhPressureHpa: effectiveQnh,
+        temperatureC: effectiveTempC,
+        ...(metarStation
+          ? {
+              metarStation: {
+                icaoId: metarStation.icaoId,
+                name: metarStation.name,
+                distanceKm: metarStation.distanceKm,
+                fltCat: metarStation.fltCat,
+                qnhHpa: metarStation.qnhHpa,
+              },
+            }
+          : {}),
       },
       spaceWeather: {
         engineId:
