@@ -696,6 +696,23 @@ export function installH3ArchiveLayer(targetWindow = globalThis, options = {}) {
     if (!listEl) return;
     listEl.textContent = '';
     const filtered = getFilteredNodes();
+    const formatCleanTitle = (rawTitle, displayDate, yearVal) => {
+      const t = String(rawTitle || '').trim();
+      const d = String(displayDate || '').trim();
+      const yInt = Number.isFinite(Number(yearVal))
+        ? Math.trunc(Number(yearVal))
+        : NaN;
+      if (!t) return d;
+      if (Number.isFinite(yInt) && Math.abs(yInt) >= 100) {
+        const absY = String(Math.abs(yInt));
+        const dupRe = new RegExp(`\\s*\\(${absY}(?:\\s*(?:CE|BCE))?\\)$`, 'i');
+        if (dupRe.test(t)) {
+          const base = t.replace(dupRe, '').trim();
+          if (new RegExp(`\\b${absY}\\b`).test(base)) return base;
+        }
+      }
+      return t;
+    };
     for (const node of filtered.slice(0, 60)) {
       const btn = createOlivNode(doc, 'button', {
         type: 'button',
@@ -705,7 +722,11 @@ export function installH3ArchiveLayer(targetWindow = globalThis, options = {}) {
       btn.append(
         createOlivNode(doc, 'span', {
           className: 'ohv-item-title',
-          textContent: node.title,
+          textContent: formatCleanTitle(
+            node.title,
+            node.displayDate,
+            node.year,
+          ),
         }),
         createOlivNode(doc, 'span', {
           className: 'ohv-item-meta',

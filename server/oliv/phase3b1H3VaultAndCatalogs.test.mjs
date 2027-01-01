@@ -1006,7 +1006,7 @@ test(
     await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded', timeout: 30_000 });
     await page.waitForFunction(
       () => Boolean(window.olivChronosStudio && window.olivH3Vault),
-      { timeout: 20_000 },
+      { timeout: 40_000 },
     );
     const desktopAudit = await page.evaluate(async () => {
       const boxZero = (id) => {

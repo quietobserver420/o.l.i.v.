@@ -414,14 +414,38 @@ export function buildObjectOntologySubgraph({
       weight: 1.0,
     });
 
+    const formatChronicleTitle = (rawTitle, displayDate, yearVal) => {
+      const title = String(rawTitle || '').trim();
+      const dateTag = String(displayDate || '').trim();
+      if (!title) return dateTag;
+      if (!dateTag) return title;
+      if (title.toLowerCase().includes(dateTag.toLowerCase())) return title;
+      const yearInt = Number.isFinite(Number(yearVal))
+        ? Math.trunc(Number(yearVal))
+        : NaN;
+      if (
+        Number.isFinite(yearInt) &&
+        Math.abs(yearInt) >= 100 &&
+        new RegExp(`\\b${Math.abs(yearInt)}\\b`).test(title)
+      ) {
+        return title;
+      }
+      return `${title} (${dateTag})`;
+    };
+
     for (const mn of (w.matchedNodes || []).slice(0, 3)) {
       const cKey = `archive:${mn.id}`;
       addedArchiveIds.add(mn.id);
       const distKm = Math.round(
         haversineKm(cleanLat, cleanLon, mn.lat, mn.lon),
       );
+      const cleanLabel = formatChronicleTitle(
+        mn.title,
+        mn.displayDate,
+        mn.year,
+      );
       graph.mergeNode(cKey, {
-        label: `${mn.title} (${mn.displayDate})`,
+        label: cleanLabel,
         shortLabel: `${mn.title.slice(0, 18)} (${mn.year})`,
         nodeClass: 'HISTORICAL_CHRONICLE',
         color: ONTOLOGY_NODE_CLASSES.HISTORICAL_CHRONICLE.color,
@@ -466,11 +490,35 @@ export function buildObjectOntologySubgraph({
     .sort((a, b) => a.distKm - b.distKm)
     .slice(0, 7);
 
+  const formatSpatialChronicleTitle = (rawTitle, displayDate, yearVal) => {
+    const title = String(rawTitle || '').trim();
+    const dateTag = String(displayDate || '').trim();
+    if (!title) return dateTag;
+    if (!dateTag) return title;
+    if (title.toLowerCase().includes(dateTag.toLowerCase())) return title;
+    const yearInt = Number.isFinite(Number(yearVal))
+      ? Math.trunc(Number(yearVal))
+      : NaN;
+    if (
+      Number.isFinite(yearInt) &&
+      Math.abs(yearInt) >= 100 &&
+      new RegExp(`\\b${Math.abs(yearInt)}\\b`).test(title)
+    ) {
+      return title;
+    }
+    return `${title} (${dateTag})`;
+  };
+
   for (const cn of spatialChronicles) {
     const cKey = `archive:${cn.id}`;
     const distKm = Math.round(cn.distKm);
+    const cleanLabel = formatSpatialChronicleTitle(
+      cn.title,
+      cn.displayDate,
+      cn.year,
+    );
     graph.mergeNode(cKey, {
-      label: `${cn.title} (${cn.displayDate})`,
+      label: cleanLabel,
       shortLabel: `${cn.title.slice(0, 18)} (${cn.year})`,
       nodeClass: 'HISTORICAL_CHRONICLE',
       color: ONTOLOGY_NODE_CLASSES.HISTORICAL_CHRONICLE.color,

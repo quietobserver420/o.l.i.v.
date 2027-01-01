@@ -778,15 +778,91 @@ export function installSimulacrumScrubber(
           }),
         );
       } else {
+        const CATALOG_DISPLAY_NAMES = {
+          evolv2k_sulfate: 'eVolv2k',
+          noaa_tsunami: 'NOAA Tsunami',
+          smithsonian_gvp: 'Smithsonian GVP',
+          gvp_volcanoes: 'GVP Volcanoes',
+          noaa_ngdc_quakes: 'NOAA Quakes',
+          usgs_historical_quakes: 'USGS Quakes',
+          nasa_eclipses: 'NASA Eclipses',
+          cneos_impacts: 'CNEOS Impacts',
+          ground_megalithic: 'Megalithic',
+          high_pressure_bio: 'High-Pressure Bio',
+          archaix_antiquarian: 'Archaix Archive',
+          solar_aurora: 'Solar & Aurora',
+          chronicon_epochs: 'Chronicon',
+        };
+        const formatCatalogDisplay = (catId) => {
+          const k = String(catId || '').trim();
+          if (!k) return '';
+          if (CATALOG_DISPLAY_NAMES[k]) return CATALOG_DISPLAY_NAMES[k];
+          return k
+            .replace(/_/g, ' ')
+            .replace(/\b\w/g, (ch) => ch.toUpperCase());
+        };
+        const formatScrubberMatchRow = (mn) => {
+          const catLabel = formatCatalogDisplay(mn.catalogId);
+          const dateTag = String(mn.displayDate || '').trim();
+          let cleanTitle = String(mn.title || '').trim();
+          const escapeRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+          if (mn.catalogId) {
+            cleanTitle = cleanTitle.replace(
+              new RegExp(
+                `^${escapeRe(String(mn.catalogId))}\\s*[:·—–-]?\\s*`,
+                'i',
+              ),
+              '',
+            );
+          }
+          if (catLabel) {
+            cleanTitle = cleanTitle.replace(
+              new RegExp(`^${escapeRe(catLabel)}\\s*[:·—–-]?\\s*`, 'i'),
+              '',
+            );
+          }
+          if (dateTag) {
+            cleanTitle = cleanTitle.replace(
+              new RegExp(`^${escapeRe(dateTag)}\\s*[:·—–-]?\\s*`, 'i'),
+              '',
+            );
+          }
+          cleanTitle =
+            cleanTitle.replace(/^[\s\-—–·:]+/, '').trim() ||
+            String(mn.title || '');
+          const headerParts = [catLabel, dateTag].filter(Boolean).join(' · ');
+          return `[E=${mn.viaEpicenter} → ${mn.mirrorYear}] ${headerParts ? `${headerParts} — ` : ''}${cleanTitle}`;
+        };
+        const formatTitleWithoutDupYear = (rawTitle, displayDate, yearVal) => {
+          const t = String(rawTitle || '').trim();
+          const d = String(displayDate || '').trim();
+          if (!d || t.toLowerCase().includes(d.toLowerCase())) return t;
+          const yInt = Number.isFinite(Number(yearVal))
+            ? Math.trunc(Number(yearVal))
+            : NaN;
+          if (
+            Number.isFinite(yInt) &&
+            Math.abs(yInt) >= 100 &&
+            new RegExp(`\\b${Math.abs(yInt)}\\b`).test(t)
+          ) {
+            return t;
+          }
+          return `${t} (${d})`;
+        };
         for (const mn of matchedNodes.slice(0, 12)) {
           const row = createOlivNode(doc, 'div', {
             className: 'oss-match-row',
           });
+          const cleanLabelWithDate = formatTitleWithoutDupYear(
+            mn.title,
+            mn.displayDate,
+            mn.year,
+          );
           const itemBtn = createOlivNode(doc, 'button', {
             type: 'button',
             className: 'oss-match-item',
             'data-match-node-id': mn.id,
-            textContent: `[E=${mn.viaEpicenter} → ${mn.mirrorYear}] ${mn.catalogId} ${mn.displayDate} — ${mn.title}`, // i18n-ignore: O.L.I.V. 4D scrubber match
+            textContent: formatScrubberMatchRow(mn), // i18n-ignore: O.L.I.V. 4D scrubber match
           });
           itemBtn.addEventListener('click', () => {
             targetWindow.__olivRenderBridge?.flyTo?.(
@@ -797,7 +873,7 @@ export function installSimulacrumScrubber(
             );
             showOlivHudToast(
               doc,
-              `FLYING TO MIRROR MATCH: ${mn.title} (${mn.displayDate})`, // i18n-ignore: O.L.I.V. scrubber match fly toast
+              `FLYING TO MIRROR MATCH: ${cleanLabelWithDate}`, // i18n-ignore: O.L.I.V. scrubber match fly toast
               { durationMs: 2200, tone: 'cyan' },
             );
           });
@@ -813,7 +889,7 @@ export function installSimulacrumScrubber(
             void targetWindow.olivOntologyGraph?.open?.({
               lat: mn.lat,
               lon: mn.lon,
-              label: `${mn.title} (${mn.displayDate})`,
+              label: cleanLabelWithDate,
               targetYear: forwardYear,
               epicenter: mn.viaEpicenter,
             });

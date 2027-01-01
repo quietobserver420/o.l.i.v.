@@ -25,7 +25,7 @@ export const ONTOLOGY_NODE_CLASSES = Object.freeze({
     label: 'Critical Infrastructure', // i18n-ignore: O.L.I.V. ontology class label
     shortLabel: 'Infra',
     color: '#38BDF8',
-    ringRadius: 0.54,
+    ringRadius: 0.55,
     sectorIndex: 1,
   }),
   HISTORICAL_CHRONICLE: Object.freeze({
@@ -33,7 +33,7 @@ export const ONTOLOGY_NODE_CLASSES = Object.freeze({
     label: 'Historical Chronicle', // i18n-ignore: O.L.I.V. ontology class label
     shortLabel: 'Archive',
     color: '#D4AF37',
-    ringRadius: 0.76,
+    ringRadius: 0.8,
     sectorIndex: 2,
   }),
   CHRONOS_MIRROR_EPOCH: Object.freeze({
@@ -41,15 +41,15 @@ export const ONTOLOGY_NODE_CLASSES = Object.freeze({
     label: 'Chronos Mirror Epoch', // i18n-ignore: O.L.I.V. ontology class label
     shortLabel: 'Mirror',
     color: '#A855F7',
-    ringRadius: 0.82,
-    sectorIndex: 3,
+    ringRadius: 0.8,
+    sectorIndex: 5,
   }),
   LIVE_SENSOR_ANOMALY: Object.freeze({
     id: 'LIVE_SENSOR_ANOMALY',
     label: 'Live Sensor & Anomaly', // i18n-ignore: O.L.I.V. ontology class label
     shortLabel: 'Sensor',
     color: '#F97316',
-    ringRadius: 0.62,
+    ringRadius: 0.55,
     sectorIndex: 4,
   }),
   SCRIPTORIUM_FORECAST: Object.freeze({
@@ -57,8 +57,8 @@ export const ONTOLOGY_NODE_CLASSES = Object.freeze({
     label: 'Scriptorium Forecast', // i18n-ignore: O.L.I.V. ontology class label
     shortLabel: 'Scriptorium',
     color: '#10B981',
-    ringRadius: 0.48,
-    sectorIndex: 5,
+    ringRadius: 0.55,
+    sectorIndex: 3,
   }),
 });
 
@@ -527,18 +527,22 @@ export class OlivOntologyGraph {
     }
 
     const pos = new Map();
+    const homeRadiusByKey = new Map();
     pos.set(anchorKey, { x: 0, y: 0 });
+    homeRadiusByKey.set(anchorKey, 0);
     for (const [clsId, list] of byClass.entries()) {
       const meta =
         ONTOLOGY_NODE_CLASSES[clsId] || ONTOLOGY_NODE_CLASSES.H3_CELL;
       const sectorCenter = (meta.sectorIndex * Math.PI) / 3 - Math.PI / 2;
-      const sectorSpan = (Math.PI / 3) * 0.84;
+      const sectorSpan = (Math.PI / 3) * 0.88;
       const count = list.length;
       for (let i = 0; i < count; i += 1) {
         const t = count === 1 ? 0.5 : i / (count - 1);
         const angle = sectorCenter - sectorSpan * 0.5 + sectorSpan * t;
-        const ringJitter = (i % 2 === 0 ? -0.06 : 0.08) * (count > 3 ? 1 : 0.4);
-        const r = Math.max(0.22, Math.min(0.92, meta.ringRadius + ringJitter));
+        const ringJitter =
+          (i % 2 === 0 ? -0.045 : 0.055) * (count > 3 ? 1 : 0.35);
+        const r = Math.max(0.24, Math.min(0.88, meta.ringRadius + ringJitter));
+        homeRadiusByKey.set(list[i], r);
         pos.set(list[i], {
           x: Math.cos(angle) * r,
           y: Math.sin(angle) * r,
@@ -546,15 +550,17 @@ export class OlivOntologyGraph {
       }
     }
 
-    // Damped Fruchterman-Reingold relaxation
+    // Damped Fruchterman-Reingold relaxation with radial home-ring restoring
+    // force so constellation rings stay spread across ~82% of the viewport
+    // (`0.28`, `0.55`, `0.80`) instead of bunching at the center anchor.
     const area = 4.0;
-    const kIdeal = Math.sqrt(area / Math.max(4, n)) * 0.58;
+    const kIdeal = Math.sqrt(area / Math.max(4, n)) * 0.64;
     const disp = new Map();
     const edgeList = [...this._edges.values()];
     const maxIters = Math.max(0, Math.min(80, Math.floor(iterations)));
 
     for (let iter = 0; iter < maxIters; iter += 1) {
-      const temp = 0.085 * (1 - iter / Math.max(1, maxIters));
+      const temp = 0.075 * (1 - iter / Math.max(1, maxIters));
       for (const k of keys) disp.set(k, { x: 0, y: 0 });
 
       // Repulsive forces
@@ -573,8 +579,8 @@ export class OlivOntologyGraph {
             d = Math.hypot(dx, dy);
           }
           const force = (kIdeal * kIdeal) / d;
-          const fx = (dx / d) * force * 0.25;
-          const fy = (dy / d) * force * 0.25;
+          const fx = (dx / d) * force * 0.28;
+          const fy = (dy / d) * force * 0.28;
           disp.get(u).x += fx;
           disp.get(u).y += fy;
           disp.get(v).x -= fx;
@@ -582,7 +588,7 @@ export class OlivOntologyGraph {
         }
       }
 
-      // Attractive forces along edges
+      // Gentle attractive forces along edges (reduced pull to prevent center collapse)
       for (let i = 0; i < edgeList.length; i += 1) {
         const e = edgeList[i];
         const pu = pos.get(e.source);
@@ -591,16 +597,18 @@ export class OlivOntologyGraph {
         const dx = pu.x - pv.x;
         const dy = pu.y - pv.y;
         const d = Math.max(0.01, Math.hypot(dx, dy));
+        const isAnchorEdge = e.source === anchorKey || e.target === anchorKey;
+        const pullScale = isAnchorEdge ? 0.08 : 0.14;
         const force = (d * d) / kIdeal;
-        const fx = (dx / d) * force * 0.22;
-        const fy = (dy / d) * force * 0.22;
+        const fx = (dx / d) * force * pullScale;
+        const fy = (dy / d) * force * pullScale;
         disp.get(e.source).x -= fx;
         disp.get(e.source).y -= fy;
         disp.get(e.target).x += fx;
         disp.get(e.target).y += fy;
       }
 
-      // Mild radial home-ring restoring force so sectors stay legible
+      // Radial home-ring restoring force so rings stay clearly separated
       for (const k of keys) {
         if (k === anchorKey) {
           pos.set(k, { x: 0, y: 0 });
@@ -614,12 +622,34 @@ export class OlivOntologyGraph {
           p.x += (dVec.x / dLen) * step;
           p.y += (dVec.y / dLen) * step;
         }
-        // Soft containment inside unit disc
         const rad = Math.hypot(p.x, p.y);
-        if (rad > 0.94) {
-          p.x = (p.x / rad) * 0.94;
-          p.y = (p.y / rad) * 0.94;
+        const homeR = homeRadiusByKey.get(k) ?? 0.55;
+        if (rad > 1e-4) {
+          const restoredR = rad + (homeR - rad) * 0.42;
+          const clampedR = Math.max(0.22, Math.min(0.9, restoredR));
+          p.x = (p.x / rad) * clampedR;
+          p.y = (p.y / rad) * clampedR;
         }
+      }
+    }
+
+    // Normalize non-anchor constellation span if max radius shrank below 0.80
+    let maxNonAnchorR = 0;
+    for (const k of keys) {
+      if (k === anchorKey) continue;
+      const p = pos.get(k);
+      if (!p) continue;
+      const r = Math.hypot(p.x, p.y);
+      if (r > maxNonAnchorR) maxNonAnchorR = r;
+    }
+    if (maxNonAnchorR > 0.05 && maxNonAnchorR < 0.8) {
+      const boost = Math.min(1.8, 0.84 / maxNonAnchorR);
+      for (const k of keys) {
+        if (k === anchorKey) continue;
+        const p = pos.get(k);
+        if (!p) continue;
+        p.x = Math.max(-0.92, Math.min(0.92, p.x * boost));
+        p.y = Math.max(-0.92, Math.min(0.92, p.y * boost));
       }
     }
 

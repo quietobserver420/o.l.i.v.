@@ -197,7 +197,7 @@ const GUIDE_SECTIONS = Object.freeze({
     cards: [
       {
         title: 'What O.L.I.V. Does', // i18n-ignore: O.L.I.V. guide card title
-        body: 'O.L.I.V. combines live 3D geospatial OSINT (flights, AIS ships, earthquakes, satellites, weather, infrastructure) with deterministic chronological math, a 206-node H3 historical archive, a 13-feed geophysical anomaly hunter, 4D black-box replay, and a 6-class Object Ontology graph.',
+        body: 'O.L.I.V. combines live 3D geospatial OSINT (flights, AIS ships, earthquakes, satellites, weather, infrastructure) with deterministic chronological math, an 82-node (10-catalog) H3 historical archive streamed via HTTP 206 PMTiles v3, a 13-feed geophysical anomaly hunter, 4D black-box replay, and a 6-class Object Ontology graph.',
       },
       {
         title: 'Strict Epistemic & Provenance Separation', // i18n-ignore: O.L.I.V. guide card title
@@ -237,11 +237,11 @@ const GUIDE_SECTIONS = Object.freeze({
     cards: [
       {
         title: 'Tab 1 — Ophis v12 Forward & Year-Unit Engine', // i18n-ignore: O.L.I.V. guide card title
-        body: 'Enter ISO dates (Day mode) or toggle "1d = 1yr Historical Scale" for multi-century years (e.g. 1833, 1859, 1902, 1908). Use the 3-mode Z-Horizon Filter (After Latest X default, Future Only >= current year, or All) and read the Formula Provenance line on every Z-card to inspect the exact (X1 -> X2, Y) pair behind each projection. Half-year .5 fractal outputs are labeled ~Mid-Year.',
+        body: 'Enter ISO dates (Day mode) or toggle "1d = 1yr Historical Scale" for multi-century years (e.g. 1764, 1833, 1859, 1902, 1908). Use the 3-mode Z-Horizon Filter (After Latest X default, Future Only >= current year, or All) and read the Formula Provenance line on every Z-card to inspect the exact (X1 -> X2, Y) pair behind each projection. Half-year .5 fractal outputs are labeled ~Mid-Year, and Holoflective Sums stay strictly limited to the 63 canonical pairs (with MSRF-631 reversals separated).',
       },
       {
-        title: 'Tabs 2–4 — Geodetic Pin, Planetary Grid & Scriptorium', // i18n-ignore: O.L.I.V. guide card title
-        body: 'Tab 2 analyzes live plate-boundary stress (ENG_07) and Bartels 27d space weather (ENG_08). Tab 3 runs sports/venue calibration (ENG_01..ENG_06). Tab 4 is the WebCrypto SHA-256 pre-registration ledger: every locked forecast stores a cryptographic hash, target window (e.g. 7d H3 Convergence), and Ville Martingale M_t score. Resolved/VOID cards lock grading buttons permanently.',
+        title: 'Tabs 2–4 — Sports, Seismic/Hurst Radar & Scriptorium', // i18n-ignore: O.L.I.V. guide card title
+        body: 'Tab 2 runs 181-Club Sports (ENG_01..ENG_06) fixture calibration, venue solar alignment, and CLV tracking. Tab 3 runs Seismic & G2+ Radar + Hurst Weekly DCA (ENG_07..ENG_08) for live plate-boundary stress, Bartels 27d space weather, and bullion/macro regimes. Tab 4 is the WebCrypto SHA-256 pre-registration ledger: every locked forecast stores a cryptographic hash, target window (e.g. 7d H3 Convergence), and Ville Martingale M_t score. Resolved/VOID cards lock grading buttons permanently.',
       },
     ],
   },
@@ -482,7 +482,7 @@ export function installQuickGuideModal(targetWindow = globalThis) {
       {
         btnId: 'oliv-demo-preset-1',
         presetId: 'demo_1_phoenix_year_scale',
-        label: 'Run Demo 1: Phoenix 1833–1908 → 1971/1998/2040 Year Scale', // i18n-ignore: O.L.I.V. Demo Preset 1
+        label: 'Run Demo 1: Phoenix 1764–1908 → 1971/1998/2040 Year Scale', // i18n-ignore: O.L.I.V. Demo Preset 1
         tag: 'TAB 1', // i18n-ignore: O.L.I.V. preset tag
       },
       {

@@ -31,6 +31,7 @@ import {
   OLIV_VESSELS_WARM_SNAPSHOT_KEY,
   sanitizeEnvSecret,
 } from './upstashCache.mjs';
+import { resolveH3Pair } from './h3PlanetaryGrid.mjs';
 
 export const OPENWATERS_API_BASE = 'https://ais.openwaters.io';
 export const OPENWATERS_VESSELS_URL = `${OPENWATERS_API_BASE}/v1/vessels`;
@@ -106,9 +107,10 @@ function cleanText(value, maxLen = 96) {
 }
 
 /**
- * Stage 3.0.8 / 3.1 — AIS 6-Bit Vessel Name & Destination Sanitizer
- * (`SUSANI???0` -> `SUSANI`, `MEL\uFFFDGEX` -> `MEL GEX`):
- * Strips/replaces `\uFFFD` replacement diamonds, C0/C1 control artifacts,
+ * Stage 3.0.8 / 3.1 / Phase 3B.3.1 — AIS 6-Bit Vessel Name & Destination Sanitizer
+ * (`SUSANI???0` -> `SUSANI`, `MEL\uFFFDGEX` -> `MEL GEX`, `MEL<>GEX` -> `MEL ↔ GEX`):
+ * Normalizes bidirectional shuttle tokens (`<>`, `<->`, `<=>`) to ` ↔ `,
+ * strips/replaces `\uFFFD` replacement diamonds, C0/C1 control artifacts,
  * trailing `@` padding, and corrupt `???` transponder decode tails.
  */
 export function sanitizeAisVesselName(rawName) {
@@ -116,6 +118,7 @@ export function sanitizeAisVesselName(rawName) {
   return String(rawName)
     .replace(/[\uFFFD\x00-\x1F\x7F-\x9F]+/g, ' ')
     .replace(/[\r\n\t]+/g, ' ')
+    .replace(/\s*<(?:=|-)?\s*>\s*/g, ' ↔ ')
     .replace(/@+$/g, '')
     .replace(/\s*\?{2,}[0-9@?]*$/g, '')
     .replace(/\?{2,}/g, ' ')
@@ -124,6 +127,353 @@ export function sanitizeAisVesselName(rawName) {
 }
 
 export const sanitizeAisText = sanitizeAisVesselName;
+
+/**
+ * Phase 3B.3.1 (2B) — Deterministic ITU-R M.585 Special MMSI Classification:
+ *  - `99xxxxxxx`: `AID TO NAV (ATON)` (`ATON BEACON`, stationary, wake suppressed)
+ *  - `00xxxxxxx`: `COAST STATION` (`SHORE STATION`, stationary, wake suppressed)
+ *  - `98xxxxxxx`: `AUXILIARY CRAFT`
+ *  - `970/972/974xxxxxx`: `AIS-SART / MOB / EPIRB` (wake suppressed)
+ *  - `111xxxxxx`: `SAR AIRCRAFT`
+ */
+export function classifySpecialMmsi(mmsi) {
+  const d = String(mmsi ?? '').replace(/\D/g, '');
+  if (/^99\d{7}$/.test(d)) {
+    return Object.freeze({
+      code: 'ATON',
+      type: 'AID TO NAV (ATON)',
+      statusBadge: 'ATON BEACON',
+      stationary: true,
+      suppressWake: true,
+      isAton: true,
+    });
+  }
+  if (/^00\d{7}$/.test(d)) {
+    return Object.freeze({
+      code: 'COAST_STATION',
+      type: 'COAST STATION',
+      statusBadge: 'SHORE STATION',
+      stationary: true,
+      suppressWake: true,
+      isAton: false,
+    });
+  }
+  if (/^98\d{7}$/.test(d)) {
+    return Object.freeze({
+      code: 'AUXILIARY_CRAFT',
+      type: 'AUXILIARY CRAFT',
+      statusBadge: 'AUXILIARY CRAFT',
+      stationary: false,
+      suppressWake: false,
+      isAton: false,
+    });
+  }
+  if (/^(970|972|974)\d{6}$/.test(d)) {
+    return Object.freeze({
+      code: 'DISTRESS_BEACON',
+      type: 'AIS-SART / MOB / EPIRB',
+      statusBadge: 'AIS-SART / MOB / EPIRB',
+      stationary: false,
+      suppressWake: true,
+      isAton: false,
+    });
+  }
+  if (/^111\d{6}$/.test(d)) {
+    return Object.freeze({
+      code: 'SAR_AIRCRAFT',
+      type: 'SAR AIRCRAFT',
+      statusBadge: 'SAR AIRCRAFT',
+      stationary: false,
+      suppressWake: false,
+      isAton: false,
+    });
+  }
+  return null;
+}
+
+// Phase 3B.3.1 (2A): Harbour, estuary, river & canal allowlist envelopes so
+// navigable inland ports and canals are NEVER falsely quarantined.
+const NAVIGABLE_WATERWAY_ALLOWLIST = Object.freeze([
+  // Port Phillip Bay, Hobsons Bay, Yarra River (Swanson/Webb Dock), Corio Bay Geelong
+  [-38.42, 144.3, -37.76, 145.14],
+  // Port Adelaide River / Inner & Outer Harbor / Gulf St Vincent / Spencer Gulf
+  [-35.65, 136.75, -32.45, 138.65],
+  // Murray Mouth / Lower Lakes / Goolwa
+  [-35.7, 138.7, -35.18, 139.65],
+  // Sydney Harbour / Port Jackson / Parramatta River / Botany Bay
+  [-34.08, 150.94, -33.76, 151.36],
+  // Newcastle / Hunter River
+  [-32.98, 151.66, -32.82, 151.86],
+  // Brisbane River / Moreton Bay
+  [-27.58, 152.94, -27.0, 153.52],
+  // Gladstone / Port Curtis
+  [-24.02, 151.14, -23.7, 151.46],
+  // Townsville / Ross River
+  [-19.35, 146.74, -19.1, 147.02],
+  // Darwin Harbour
+  [-12.62, 130.72, -12.28, 131.0],
+  // Swan River / Fremantle
+  [-32.14, 115.68, -31.88, 115.96],
+  // Derwent River / Hobart
+  [-43.16, 147.22, -42.76, 147.56],
+  // Tamar River / Launceston
+  [-41.5, 146.74, -41.0, 147.2],
+  // Suez Canal
+  [29.85, 32.2, 31.36, 32.64],
+  // Panama Canal
+  [8.84, -80.06, 9.46, -79.44],
+  // Rhine / Maas / Rotterdam-Europort corridor
+  [47.5, 3.85, 52.12, 8.65],
+  // Danube navigable corridor
+  [44.45, 16.0, 48.55, 29.85],
+  // Elbe / Hamburg & Kiel Canal
+  [53.45, 8.55, 54.44, 10.25],
+  // Thames / London
+  [51.4, -0.18, 51.62, 0.98],
+  // Great Lakes & St. Lawrence Seaway
+  [41.2, -92.6, 49.05, -69.9],
+  // Mississippi / Lower Ohio / Houston Ship Channel
+  [28.8, -95.6, 39.0, -88.4],
+  // Yangtze & Pearl River Delta
+  [21.75, 112.4, 32.35, 122.25],
+  // Amazon River corridor
+  [-4.6, -70.1, 1.6, -48.4],
+  // Rio de la Plata / Parana
+  [-35.6, -61.6, -31.4, -56.4],
+  // Bosporus / Dardanelles / Sea of Marmara
+  [40.0, 26.05, 41.35, 29.35],
+]);
+
+// Deep-inland continental interior polygons inset >= 8–25 km from coastlines
+// so coastal shipping, bays, spits, and islands never trigger false positives.
+const DEEP_INLAND_CONTINENTAL_POLYGONS = Object.freeze([
+  // Australian Mainland Deep Interior (inset >= 10 km from coast; carves out
+  // Spencer Gulf, Gulf St Vincent, Port Phillip, Moreton Bay, Shark Bay, Gulf of Carpentaria)
+  Object.freeze({
+    id: 'au_mainland_deep_interior',
+    minLat: -37.85,
+    maxLat: -12.95,
+    minLon: 114.55,
+    maxLon: 152.75,
+    ring: Object.freeze([
+      [-16.2, 124.2],
+      [-15.2, 127.8],
+      [-13.0, 131.5],
+      [-13.0, 135.8],
+      [-15.5, 135.5],
+      [-16.9, 137.8],
+      [-17.9, 140.8],
+      [-13.2, 142.4],
+      [-15.5, 144.8],
+      [-19.6, 146.5],
+      [-21.4, 148.8],
+      [-24.2, 151.0],
+      [-27.5, 152.6],
+      [-30.2, 152.7],
+      [-33.6, 150.7],
+      [-35.4, 149.8],
+      [-37.3, 149.2],
+      [-37.6, 146.0],
+      [-37.4, 144.3],
+      [-37.8, 142.5],
+      [-37.0, 140.2],
+      [-35.2, 139.6],
+      [-34.6, 138.8],
+      [-33.6, 138.3],
+      [-32.5, 138.0],
+      [-32.4, 137.5],
+      [-33.0, 136.5],
+      [-32.2, 133.9],
+      [-31.4, 131.2],
+      [-31.9, 127.5],
+      [-33.3, 123.5],
+      [-34.3, 118.2],
+      [-34.0, 115.5],
+      [-31.7, 116.1],
+      [-28.6, 115.0],
+      [-25.5, 114.6],
+      [-22.2, 114.6],
+      [-21.1, 117.5],
+      [-19.8, 120.8],
+      [-17.5, 122.7],
+    ]),
+  }),
+  // Sahara / North-Central Africa Deep Interior
+  Object.freeze({
+    id: 'africa_sahara_deep_interior',
+    minLat: 11.5,
+    maxLat: 30.2,
+    minLon: -8.5,
+    maxLon: 30.5,
+    ring: Object.freeze([
+      [11.5, -8.5],
+      [11.5, 30.5],
+      [29.5, 30.5],
+      [30.2, 10.0],
+      [28.0, -7.5],
+    ]),
+  }),
+  // Southern Africa Deep Interior (Kalahari / Botswana / Karoo)
+  Object.freeze({
+    id: 'africa_southern_deep_interior',
+    minLat: -29.0,
+    maxLat: -14.0,
+    minLon: 16.5,
+    maxLon: 28.5,
+    ring: Object.freeze([
+      [-29.0, 17.0],
+      [-29.0, 27.5],
+      [-14.0, 28.5],
+      [-14.0, 16.5],
+    ]),
+  }),
+  // Central Asia / Gobi / Siberian Deep Interior
+  Object.freeze({
+    id: 'eurasia_central_deep_interior',
+    minLat: 35.5,
+    maxLat: 63.0,
+    minLon: 56.0,
+    maxLon: 118.0,
+    ring: Object.freeze([
+      [35.5, 62.0],
+      [35.5, 108.0],
+      [44.0, 118.0],
+      [63.0, 118.0],
+      [63.0, 56.0],
+      [46.0, 56.0],
+    ]),
+  }),
+  // North American Rocky / Great Plains Deep Interior
+  Object.freeze({
+    id: 'namerica_plains_deep_interior',
+    minLat: 33.5,
+    maxLat: 56.0,
+    minLon: -118.0,
+    maxLon: -98.5,
+    ring: Object.freeze([
+      [33.5, -114.0],
+      [33.5, -98.5],
+      [56.0, -98.5],
+      [56.0, -118.0],
+      [42.0, -118.0],
+    ]),
+  }),
+  // South America Interior Altiplano / Gran Chaco / Cerrado
+  Object.freeze({
+    id: 'samerica_deep_interior',
+    minLat: -25.0,
+    maxLat: -10.5,
+    minLon: -67.5,
+    maxLon: -46.0,
+    ring: Object.freeze([
+      [-25.0, -66.0],
+      [-25.0, -52.0],
+      [-15.0, -46.0],
+      [-10.5, -48.0],
+      [-10.5, -67.5],
+    ]),
+  }),
+]);
+
+function pointInRing(lat, lon, ring) {
+  let inside = false;
+  for (let i = 0, j = ring.length - 1; i < ring.length; j = i++) {
+    const yi = ring[i][0];
+    const xi = ring[i][1];
+    const yj = ring[j][0];
+    const xj = ring[j][1];
+    const intersects =
+      yi > lat !== yj > lat &&
+      lon < ((xj - xi) * (lat - yi)) / (yj - yi || 1e-15) + xi;
+    if (intersects) inside = !inside;
+  }
+  return inside;
+}
+
+/**
+ * Phase 3B.3.1 (2A) — Fast, Deterministic, Harbour-Safe Overland S-AIS Ghost Detector.
+ * Returns `true` ONLY when `(lat, lon)` lies deeply inside a continental landmass
+ * (`> 5.5 km` inland) AND outside every navigable harbour, estuary, river, and canal
+ * corridor (Port Phillip/Yarra/Swanson Dock/Corio Bay, Port Adelaide/Gulf St Vincent/
+ * Spencer Gulf, Sydney, Brisbane, Swan, Derwent, Suez, Panama, Rhine/Danube, Great Lakes).
+ */
+export function isDeepInlandGhostAis(lat, lon) {
+  const nLat = finiteNum(lat);
+  const nLon = finiteNum(lon);
+  if (nLat === null || nLon === null) return false;
+  if (Math.abs(nLat) > 90 || Math.abs(nLon) > 180) return false;
+  // Navigable harbours, estuaries, rivers & canals always pass immediately
+  for (let i = 0; i < NAVIGABLE_WATERWAY_ALLOWLIST.length; i += 1) {
+    const b = NAVIGABLE_WATERWAY_ALLOWLIST[i];
+    if (nLat >= b[0] && nLat <= b[2] && nLon >= b[1] && nLon <= b[3]) {
+      return false;
+    }
+  }
+  if (nLat < -79.5) return true;
+  for (let i = 0; i < DEEP_INLAND_CONTINENTAL_POLYGONS.length; i += 1) {
+    const poly = DEEP_INLAND_CONTINENTAL_POLYGONS[i];
+    if (
+      nLat < poly.minLat ||
+      nLat > poly.maxLat ||
+      nLon < poly.minLon ||
+      nLon > poly.maxLon
+    ) {
+      continue;
+    }
+    if (pointInRing(nLat, nLon, poly.ring)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+const QUARANTINED_OVERLAND_AIS_MAX = 128;
+const quarantinedOverlandAisRing = new Map();
+
+/**
+ * Record a quarantined deep-inland S-AIS ghost packet in the bounded ring buffer
+ * consumed by `anomalyHunter.mjs` (`AIS_SPOOF_SUSPECTED` / `AIS_OVERLAND_CORRUPT_PACKET`).
+ */
+export function recordQuarantinedOverlandAisEvent(row, nowMs = Date.now()) {
+  if (!row || !Number.isFinite(row.lat) || !Number.isFinite(row.lon)) {
+    return null;
+  }
+  const mmsi = String(row.mmsi || row.id || 'UNKNOWN');
+  const h3 = resolveH3Pair(row.lat, row.lon);
+  const tsMs = Number.isFinite(nowMs) ? nowMs : Date.now();
+  const speedKt = finiteNum(row.speed ?? row.speedKt ?? row.sog);
+  const entry = {
+    id: `ais-overland-ghost-${mmsi}`,
+    mmsi,
+    name: sanitizeAisVesselName(row.name || `MMSI ${mmsi}`),
+    lat: Math.round(row.lat * 1e5) / 1e5,
+    lon: Math.round(row.lon * 1e5) / 1e5,
+    speedKt: speedKt !== null ? Math.round(speedKt * 10) / 10 : null,
+    h3Res4: h3.res4,
+    h3Res7: h3.res7,
+    tag: 'AIS_SPOOF_SUSPECTED',
+    reason: 'AIS_OVERLAND_CORRUPT_PACKET',
+    quarantined: true,
+    timestamp: new Date(tsMs).toISOString(),
+    timestampMs: tsMs,
+  };
+  quarantinedOverlandAisRing.delete(mmsi);
+  quarantinedOverlandAisRing.set(mmsi, entry);
+  while (quarantinedOverlandAisRing.size > QUARANTINED_OVERLAND_AIS_MAX) {
+    quarantinedOverlandAisRing.delete(
+      quarantinedOverlandAisRing.keys().next().value,
+    );
+  }
+  return entry;
+}
+
+export function getQuarantinedOverlandAisEvents() {
+  return [...quarantinedOverlandAisRing.values()].map((e) => ({ ...e }));
+}
+
+export function clearQuarantinedOverlandAisEvents() {
+  quarantinedOverlandAisRing.clear();
+}
 
 function parseEpochSeconds(value, fallbackMs = null) {
   if (typeof value === 'number' && Number.isFinite(value)) {
@@ -330,14 +680,27 @@ export function normalizeOpenWatersFeature(featureOrRow, nowMs = Date.now()) {
       ? Math.round(rawMsgType)
       : null;
 
+  const mmsiKey = mmsiText || idKey;
+  const specMmsi = classifySpecialMmsi(mmsiKey);
+  const resolvedType =
+    specMmsi &&
+    (!type ||
+      type === '0' ||
+      type === '90' ||
+      type.toUpperCase() === 'OTHER' ||
+      specMmsi.code === 'ATON' ||
+      specMmsi.code === 'COAST_STATION')
+      ? specMmsi.type
+      : type;
+
   const row = {
     lat,
     lon,
-    mmsi: mmsiText || idKey,
+    mmsi: mmsiKey,
     name: rawName || (mmsiText ? `MMSI ${mmsiText}` : idKey),
     imo,
-    type,
-    ...(typeSpecific && typeSpecific !== type
+    type: resolvedType,
+    ...(typeSpecific && typeSpecific !== resolvedType
       ? { type_specific: typeSpecific }
       : {}),
     destination,
@@ -358,6 +721,15 @@ export function normalizeOpenWatersFeature(featureOrRow, nowMs = Date.now()) {
     ...(props.virtual === true || props.virtual_aid === true
       ? { virtual: true }
       : {}),
+    ...(specMmsi
+      ? {
+          mmsi_class: specMmsi.code,
+          status_badge: specMmsi.statusBadge,
+          stationary: specMmsi.stationary,
+          suppress_wake: specMmsi.suppressWake,
+          ...(specMmsi.isAton ? { is_aton: true } : {}),
+        }
+      : {}),
   };
 
   return row;
@@ -366,6 +738,8 @@ export function normalizeOpenWatersFeature(featureOrRow, nowMs = Date.now()) {
 /**
  * Normalize an Open Waters `/v1/vessels` GeoJSON FeatureCollection (or array
  * payload) into deduplicated rows ordered by most recent observation.
+ * Quarantines deep-inland ghost S-AIS packets out of `/api/vessels` into the
+ * bounded overland anomaly ring buffer.
  */
 export function normalizeOpenWatersPayload(
   payload,
@@ -385,9 +759,15 @@ export function normalizeOpenWatersPayload(
 
   const byKey = new Map();
   let newestPositionAt = null;
+  let quarantinedCount = 0;
   for (const item of list) {
     const row = normalizeOpenWatersFeature(item, nowMs);
     if (!row) continue;
+    if (isDeepInlandGhostAis(row.lat, row.lon)) {
+      recordQuarantinedOverlandAisEvent(row, nowMs);
+      quarantinedCount += 1;
+      continue;
+    }
     const key = row.mmsi;
     const prev = byKey.get(key);
     if (
@@ -408,7 +788,7 @@ export function normalizeOpenWatersPayload(
     .sort((a, b) => (b.last_position_epoch || 0) - (a.last_position_epoch || 0))
     .slice(0, Math.max(1, Math.min(maxRows, 25_000)));
 
-  return { rows, newestPositionAt };
+  return { rows, newestPositionAt, quarantinedCount };
 }
 
 /**
@@ -1554,9 +1934,41 @@ export function createOpenWatersVesselsMiddleware({
       ) {
         continue;
       }
+      if (isDeepInlandGhostAis(raw.lat, raw.lon)) {
+        recordQuarantinedOverlandAisEvent(raw, ingestedAtMs);
+        warmVesselStore.delete(String(raw.mmsi));
+        continue;
+      }
       const cleanName = sanitizeAisVesselName(raw.name || '');
-      const cleanRow =
-        cleanName && cleanName !== raw.name ? { ...raw, name: cleanName } : raw;
+      const cleanDest = sanitizeAisVesselName(raw.destination || '');
+      const specMmsi = classifySpecialMmsi(raw.mmsi);
+      const needsPatch =
+        (cleanName && cleanName !== raw.name) ||
+        cleanDest !== (raw.destination || '') ||
+        (specMmsi && raw.mmsi_class !== specMmsi.code);
+      const cleanRow = needsPatch
+        ? {
+            ...raw,
+            ...(cleanName ? { name: cleanName } : {}),
+            destination: cleanDest,
+            ...(specMmsi
+              ? {
+                  type:
+                    !raw.type ||
+                    String(raw.type).toUpperCase() === 'OTHER' ||
+                    specMmsi.code === 'ATON' ||
+                    specMmsi.code === 'COAST_STATION'
+                      ? specMmsi.type
+                      : raw.type,
+                  mmsi_class: specMmsi.code,
+                  status_badge: specMmsi.statusBadge,
+                  stationary: specMmsi.stationary,
+                  suppress_wake: specMmsi.suppressWake,
+                  ...(specMmsi.isAton ? { is_aton: true } : {}),
+                }
+              : {}),
+          }
+        : raw;
       const key = String(cleanRow.mmsi);
       warmVesselStore.delete(key);
       warmVesselStore.set(key, {
@@ -1608,6 +2020,11 @@ export function createOpenWatersVesselsMiddleware({
         continue;
       }
       const { row } = entry;
+      if (isDeepInlandGhostAis(row.lat, row.lon)) {
+        recordQuarantinedOverlandAisEvent(row, tsMs);
+        warmVesselStore.delete(mmsi);
+        continue;
+      }
       const isMoving =
         Number.isFinite(row.speed) &&
         row.speed > OPENWATERS_MOVING_SPEED_GUARD_KT;
@@ -1651,6 +2068,10 @@ export function createOpenWatersVesselsMiddleware({
     for (const row of rows) {
       if (!row?.mmsi || !Number.isFinite(row.lat) || !Number.isFinite(row.lon))
         continue;
+      if (isDeepInlandGhostAis(row.lat, row.lon)) {
+        recordQuarantinedOverlandAisEvent(row, now());
+        continue;
+      }
       const t = row.last_position_epoch || Math.floor(now() / 1000);
       vesselMetaStore.delete(row.mmsi);
       vesselMetaStore.set(row.mmsi, {
@@ -1701,6 +2122,12 @@ export function createOpenWatersVesselsMiddleware({
   function recordStreamVessel(row) {
     if (!row?.mmsi) return;
     const tsMs = now();
+    if (isDeepInlandGhostAis(row.lat, row.lon)) {
+      recordQuarantinedOverlandAisEvent(row, tsMs);
+      streamVessels.delete(row.mmsi);
+      warmVesselStore.delete(String(row.mmsi));
+      return;
+    }
     streamVessels.delete(row.mmsi);
     streamVessels.set(row.mmsi, { row, receivedAt: tsMs });
     while (streamVessels.size > MAX_STREAM_VESSELS) {

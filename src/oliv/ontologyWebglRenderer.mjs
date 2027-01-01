@@ -24,7 +24,7 @@ uniform float u_zoom;
 out vec4 v_color;
 void main() {
   vec2 center = u_resolution * 0.5 + u_pan;
-  float scale = min(u_resolution.x, u_resolution.y) * 0.41 * u_zoom;
+  float scale = min(u_resolution.x, u_resolution.y) * 0.5 * u_zoom;
   vec2 px = center + a_pos * scale;
   vec2 clip = (px / u_resolution) * 2.0 - 1.0;
   gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
@@ -55,7 +55,7 @@ out vec4 v_color;
 out float v_flags;
 void main() {
   vec2 center = u_resolution * 0.5 + u_pan;
-  float scale = min(u_resolution.x, u_resolution.y) * 0.41 * u_zoom;
+  float scale = min(u_resolution.x, u_resolution.y) * 0.5 * u_zoom;
   vec2 px = center + a_pos * scale;
   vec2 clip = (px / u_resolution) * 2.0 - 1.0;
   gl_Position = vec4(clip.x, -clip.y, 0.0, 1.0);
@@ -251,6 +251,9 @@ export function createOntologyConstellationRenderer(
   let settleSafetyTimer = null;
   let isAnimating = false;
   let disposed = false;
+  let lastDrawnLabelBoxes = [];
+  let lastLabelOverlapCount = 0;
+  let lastNodeSpanRatio = 0;
 
   const stopAnimation = () => {
     if (
@@ -311,7 +314,7 @@ export function createOntologyConstellationRenderer(
   };
 
   const worldToScreen = (wx, wy) => {
-    const scale = Math.min(width, height) * 0.41 * zoom;
+    const scale = Math.min(width, height) * 0.5 * zoom;
     return {
       x: width * 0.5 + panX + wx * scale,
       y: height * 0.5 + panY + wy * scale,
@@ -478,17 +481,38 @@ export function createOntologyConstellationRenderer(
     ctx2d.setTransform(dpr, 0, 0, dpr, 0, 0);
     ctx2d.clearRect(0, 0, width, height);
 
-    // Subtle concentric orbital guide rings
+    // Subtle concentric orbital guide rings matching 0.28 / 0.55 / 0.80 constellation tiers
     const cx = width * 0.5 + panX;
     const cy = height * 0.5 + panY;
-    const scale = Math.min(width, height) * 0.41 * zoom;
+    const scale = Math.min(width, height) * 0.46 * zoom;
     ctx2d.strokeStyle = 'rgba(0, 229, 255, 0.08)';
     ctx2d.lineWidth = 1;
-    for (const rFrac of [0.3, 0.6, 0.92]) {
+    for (const rFrac of [0.28, 0.55, 0.8]) {
       ctx2d.beginPath();
       ctx2d.arc(cx, cy, rFrac * scale, 0, Math.PI * 2);
       ctx2d.stroke();
     }
+
+    // Track projected constellation span across viewport min-dimension
+    let minScrX = Infinity;
+    let maxScrX = -Infinity;
+    let minScrY = Infinity;
+    let maxScrY = -Infinity;
+    for (let i = 0; i < visibleNodes.length; i += 1) {
+      const dc = nodeDisplayCoords(visibleNodes[i]);
+      const sp = worldToScreen(dc.x, dc.y);
+      if (sp.x < minScrX) minScrX = sp.x;
+      if (sp.x > maxScrX) maxScrX = sp.x;
+      if (sp.y < minScrY) minScrY = sp.y;
+      if (sp.y > maxScrY) maxScrY = sp.y;
+    }
+    const minDim = Math.max(1, Math.min(width, height));
+    lastNodeSpanRatio =
+      visibleNodes.length >= 2 && Number.isFinite(minScrX)
+        ? Math.round(
+            (Math.max(maxScrX - minScrX, maxScrY - minScrY) / minDim) * 1000,
+          ) / 1000
+        : 0;
 
     // Canvas2D fallback draws crisp edges & glowing nodes when WebGL2 is inactive
     if (!webglOk) {
@@ -583,11 +607,14 @@ export function createOntologyConstellationRenderer(
       }
     }
 
-    // Screen-space decluttered monospace labels (anchor, selected, path, then top centrality)
+    // Screen-space decluttered monospace labels:
+    // Priority order: Selected Node -> Primary Anchor -> Shortest-Path endpoints -> Highest centrality.
+    // Runs strict 2D bounding-box non-overlap pass (with multi-slot fallback for priority labels
+    // and strict suppression for colliding unselected labels while keeping every node dot clickable).
     const prioritized = [...visibleNodes].sort((a, b) => {
       const score = (n) =>
-        (n.key === selectedKey ? 1000 : 0) +
-        (n.isAnchor ? 900 : 0) +
+        (n.key === selectedKey ? 1200 : 0) +
+        (n.isAnchor ? 1000 : 0) +
         (highlightedNodeKeys.has(n.key) ? 800 : 0) +
         (Number(n.centrality) || 0) * 100 +
         (Number(n.degree) || 0);
@@ -595,9 +622,24 @@ export function createOntologyConstellationRenderer(
     });
 
     const occupied = [];
+    const collidesAny = (lx, ly, w, h, padX = 5, padY = 3) => {
+      for (let b = 0; b < occupied.length; b += 1) {
+        const r = occupied[b];
+        if (
+          lx < r.x2 + padX &&
+          lx + w > r.x1 - padX &&
+          ly < r.y2 + padY &&
+          ly + h > r.y1 - padY
+        ) {
+          return true;
+        }
+      }
+      return false;
+    };
+
     ctx2d.font = '600 10px ui-monospace, SFMono-Regular, Menlo, monospace';
     ctx2d.textBaseline = 'middle';
-    const maxLabels = zoom >= 1.45 ? 24 : 14;
+    const maxLabels = zoom >= 1.45 ? 24 : 16;
     let drawnLabels = 0;
 
     for (let i = 0; i < prioritized.length && drawnLabels < maxLabels; i += 1) {
@@ -609,32 +651,60 @@ export function createOntologyConstellationRenderer(
       }
       const rawText = String(n.shortLabel || n.label || n.key);
       const text = rawText.length > 22 ? `${rawText.slice(0, 21)}~` : rawText;
-      const textW = Math.min(148, ctx2d.measureText(text).width + 8);
+      const textW = Math.min(148, Math.ceil(ctx2d.measureText(text).width) + 8);
       const boxH = 14;
-      const lx = Math.max(4, Math.min(width - textW - 4, sp.x - textW * 0.5));
-      const ly = sp.y + (n.isAnchor ? 14 : 11);
-      if (ly + boxH > height - 4) continue;
+      const clampX = (x) => Math.max(4, Math.min(width - textW - 4, x));
+      const clampY = (y) => Math.max(4, Math.min(height - boxH - 4, y));
 
-      const mustDraw =
+      const isPriority =
         n.key === selectedKey || n.isAnchor || highlightedNodeKeys.has(n.key);
-      if (!mustDraw) {
-        let collides = false;
-        for (let b = 0; b < occupied.length; b += 1) {
-          const r = occupied[b];
-          if (
-            lx < r.x2 + 4 &&
-            lx + textW > r.x1 - 4 &&
-            ly < r.y2 + 2 &&
-            ly + boxH > r.y1 - 2
-          ) {
-            collides = true;
-            break;
-          }
+
+      // Try below, above, right, left candidate slots so center & priority labels never stack
+      const candidates = [
+        {
+          x: clampX(sp.x - textW * 0.5),
+          y: clampY(sp.y + (n.isAnchor ? 15 : 12)),
+        },
+        {
+          x: clampX(sp.x - textW * 0.5),
+          y: clampY(sp.y - boxH - (n.isAnchor ? 15 : 12)),
+        },
+        {
+          x: clampX(sp.x + 13),
+          y: clampY(sp.y - boxH * 0.5),
+        },
+        {
+          x: clampX(sp.x - textW - 13),
+          y: clampY(sp.y - boxH * 0.5),
+        },
+      ];
+
+      let chosen = null;
+      for (let c = 0; c < candidates.length; c += 1) {
+        const cand = candidates[c];
+        if (!collidesAny(cand.x, cand.y, textW, boxH)) {
+          chosen = cand;
+          break;
         }
-        if (collides) continue;
+      }
+      if (!chosen) {
+        if (!isPriority) continue;
+        // Even for priority labels, only force draw anchor or explicitly selected node
+        if (n.key !== selectedKey && !n.isAnchor) continue;
+        chosen = candidates[0];
       }
 
-      occupied.push({ x1: lx, y1: ly, x2: lx + textW, y2: ly + boxH });
+      const lx = chosen.x;
+      const ly = chosen.y;
+      occupied.push({
+        key: n.key,
+        selected: n.key === selectedKey,
+        isAnchor: Boolean(n.isAnchor),
+        x1: lx,
+        y1: ly,
+        x2: lx + textW,
+        y2: ly + boxH,
+      });
       ctx2d.fillStyle =
         n.key === selectedKey
           ? 'rgba(8, 12, 20, 0.94)'
@@ -657,6 +727,19 @@ export function createOntologyConstellationRenderer(
       ctx2d.fillText(text, lx + 4, ly + boxH * 0.5);
       drawnLabels += 1;
     }
+
+    let overlapPairs = 0;
+    for (let i = 0; i < occupied.length; i += 1) {
+      for (let j = i + 1; j < occupied.length; j += 1) {
+        const a = occupied[i];
+        const b = occupied[j];
+        if (a.x1 < b.x2 && a.x2 > b.x1 && a.y1 < b.y2 && a.y2 > b.y1) {
+          overlapPairs += 1;
+        }
+      }
+    }
+    lastDrawnLabelBoxes = occupied;
+    lastLabelOverlapCount = overlapPairs;
 
     ctx2d.restore();
   };
@@ -898,6 +981,10 @@ export function createOntologyConstellationRenderer(
         settleProgress,
         nodeCount: nodesList.length,
         edgeCount: edgesList.length,
+        drawnLabelCount: lastDrawnLabelBoxes.length,
+        labelOverlapCount: lastLabelOverlapCount,
+        nodeScreenSpanRatio: lastNodeSpanRatio,
+        drawnLabelBoxes: lastDrawnLabelBoxes.map((b) => ({ ...b })),
         zoom: Math.round(zoom * 100) / 100,
         panX: Math.round(panX),
         panY: Math.round(panY),

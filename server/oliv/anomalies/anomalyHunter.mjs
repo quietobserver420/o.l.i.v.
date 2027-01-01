@@ -27,6 +27,10 @@ import {
   isAuthGateEnabled,
 } from '../cloudAuthGate.mjs';
 import { h3KRing, haversineKm, resolveH3Pair } from '../h3PlanetaryGrid.mjs';
+import {
+  getQuarantinedOverlandAisEvents,
+  isDeepInlandGhostAis,
+} from '../openWatersAis.mjs';
 import { computeCombinedHurst } from '../ophis/regimePhaseGating.mjs';
 import { sanitizeEnvSecret } from '../upstashCache.mjs';
 import { deconstructAixBurst } from './aixDeconstructor.mjs';
@@ -269,12 +273,16 @@ export function detectAisSpoofing(
     const h3 = resolveH3Pair(v.lat, v.lon);
     const speedKt = Number(v.jumpSpeedKt ?? v.speedKt ?? v.speed ?? v.sog ?? 0);
     const nearGnssJam = jamH3Set.has(h3.res4) || Boolean(v.nearGnssJamming);
-    const overlandFix = Boolean(v.isOverland === true || v.onLand === true);
+    const deepInlandGhost = isDeepInlandGhostAis(v.lat, v.lon);
+    const overlandFix = Boolean(
+      v.isOverland === true || v.onLand === true || deepInlandGhost,
+    );
     const impossibleJump = Number.isFinite(speedKt) && speedKt > maxSpeedKt;
 
     if (impossibleJump || (overlandFix && nearGnssJam) || overlandFix) {
       const reasons = [];
       if (impossibleJump) reasons.push(`SPEED_JUMP_${Math.round(speedKt)}KT`);
+      if (deepInlandGhost) reasons.push('AIS_OVERLAND_CORRUPT_PACKET');
       if (overlandFix) reasons.push('OVERLAND_SHIP_FIX');
       if (nearGnssJam) reasons.push('GNSS_NACP_NIC_DEGRADATION');
       flagged.push({
@@ -987,7 +995,35 @@ export function createAnomalyHunterScanner({
         label: 'Baltic GNSS NACp/NIC Interference Cell',
       },
     ];
-    const aisSpoofAlerts = detectAisSpoofing(warmVessels, gnssJamCells);
+    const quarantinedOverlandAis = getQuarantinedOverlandAisEvents();
+    const detectedSpoofAlerts = detectAisSpoofing(warmVessels, gnssJamCells);
+    const spoofByMmsi = new Map();
+    for (const a of detectedSpoofAlerts) {
+      spoofByMmsi.set(String(a.mmsi || ''), a);
+    }
+    for (const q of quarantinedOverlandAis) {
+      const k = String(q.mmsi || '');
+      if (!k || spoofByMmsi.has(k)) continue;
+      spoofByMmsi.set(k, {
+        mmsi: k,
+        name: q.name || `MMSI ${k}`,
+        lat: q.lat,
+        lon: q.lon,
+        h3Res4: q.h3Res4,
+        h3Res7: q.h3Res7,
+        speedKt: q.speedKt,
+        nearGnssJamming: false,
+        tag: q.tag || 'AIS_SPOOF_SUSPECTED',
+        reasons: [
+          q.reason || 'AIS_OVERLAND_CORRUPT_PACKET',
+          'OVERLAND_SHIP_FIX',
+        ],
+        quarantined: true,
+        timestamp: q.timestamp,
+        epistemicBadge: 'QUARANTINED_NOISE',
+      });
+    }
+    const aisSpoofAlerts = [...spoofByMmsi.values()];
     const feed09 = {
       id: 'feed_09_sar_rfi_gnss_jamming',
       feedNumber: 9,
@@ -995,13 +1031,16 @@ export function createAnomalyHunterScanner({
       domainLabel: 'Airspace, RF/GNSS, Maritime & Vibro-Acoustic',
       name: 'Sentinel-1 SAR C-Band RFI & Live GNSS NACp/NIC Jamming',
       provenance:
-        noaaScales || warmFlights.length > 0
+        noaaScales ||
+        warmFlights.length > 0 ||
+        quarantinedOverlandAis.length > 0
           ? PROVENANCE.LIVE_WARM_STORE
           : PROVENANCE.REFERENCE_BASELINE,
       epistemicBadge: 'VERIFIED_TELEMETRY',
       filterGate: 'Cross-correlated with AIS_SPOOF_SUSPECTED anti-ghost filter',
       anomalyActive: aisSpoofAlerts.length > 0,
       aisSpoofAlerts,
+      quarantinedOverlandCount: quarantinedOverlandAis.length,
       events: gnssJamCells,
     };
 
@@ -1187,6 +1226,8 @@ export function createAnomalyHunterScanner({
       }, {}),
       antiGhostHygiene: {
         aisSpoofSuspectedCount: aisSpoofAlerts.length,
+        quarantinedOverlandAisCount: quarantinedOverlandAis.length,
+        quarantinedOverlandAis,
         aisSpoofAlerts,
         industrialSmelterMaskedCount: smelterMask.maskedCount,
         smelterMask,
@@ -1199,7 +1240,12 @@ export function createAnomalyHunterScanner({
       feeds,
     };
 
-    if (!customVessels && !customFirmsHotspots && qnhOverrideHpa === null) {
+    if (
+      !customVessels &&
+      !customFirmsHotspots &&
+      qnhOverrideHpa === null &&
+      quarantinedOverlandAis.length === 0
+    ) {
       cachedScan = {
         expiresAt: nowMs + cacheTtlMs,
         payload,

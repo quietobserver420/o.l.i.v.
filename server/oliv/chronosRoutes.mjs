@@ -230,6 +230,7 @@ export function evaluateChronosOphisPayload(body = {}) {
       inputs: rawInputs,
       name: String(body.name || 'O.L.I.V. Year-Unit Fractal Container').trim(),
       layer,
+      referenceNow: body.referenceNow ?? null,
     });
     return {
       ...yrRes,

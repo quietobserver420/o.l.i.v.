@@ -892,26 +892,70 @@ export function smoothWaterSafeMaritimeSegment(
       const t2 = Number.isFinite(p2.t) ? p2.t : t1;
 
       const candidates = [];
-      for (let k = 1; k < subCount; k += 1) {
-        const u = k / subCount;
-        const xy = evalCentripetalCatmullRom2D(
-          x0,
-          y0,
-          x1,
-          y1,
-          x2,
-          y2,
-          x3,
-          y3,
-          u,
-        );
-        candidates.push({
-          t: Math.round((t1 + (t2 - t1) * u) * 10) / 10,
-          lat: Math.round((lat0 + xy.y / METERS_PER_DEG_LAT) * 1e6) / 1e6,
-          lon: Math.round(wrapLon180(uLon0 + xy.x / mPerDegLon) * 1e6) / 1e6,
-          altMeters: 0,
-          source: 'maritime_catmull_rom',
-        });
+      const isFinalSternSegment = i === n - 2;
+      if (isFinalSternSegment && segDists[i] > 1) {
+        // Phase 3B.3.1 (1A): Clamp final stern-approach spline tangents to
+        // <= 0.28 * lastSegmentMeters so slow 4.8 kt channel turns (`ICS TENACIOUS`)
+        // join the stern smoothly without wide J-hooks.
+        const maxTan = segDists[i] * 0.28;
+        const dxChord = x2 - x1;
+        const dyChord = y2 - y1;
+        const chordLen = Math.max(1e-6, Math.hypot(dxChord, dyChord));
+        const uxC = dxChord / chordLen;
+        const uyC = dyChord / chordLen;
+        let m0x = x2 - x0;
+        let m0y = y2 - y0;
+        const m0Len = Math.hypot(m0x, m0y);
+        if (m0Len > 1e-6) {
+          const scale0 = Math.min(maxTan, m0Len * 0.28) / m0Len;
+          m0x *= scale0;
+          m0y *= scale0;
+        } else {
+          m0x = uxC * maxTan;
+          m0y = uyC * maxTan;
+        }
+        const m1x = uxC * maxTan;
+        const m1y = uyC * maxTan;
+        for (let k = 1; k < subCount; k += 1) {
+          const u = k / subCount;
+          const u2 = u * u;
+          const u3 = u2 * u;
+          const h00 = 2 * u3 - 3 * u2 + 1;
+          const h10 = u3 - 2 * u2 + u;
+          const h01 = -2 * u3 + 3 * u2;
+          const h11 = u3 - u2;
+          const hx = h00 * x1 + h10 * m0x + h01 * x2 + h11 * m1x;
+          const hy = h00 * y1 + h10 * m0y + h01 * y2 + h11 * m1y;
+          candidates.push({
+            t: Math.round((t1 + (t2 - t1) * u) * 10) / 10,
+            lat: Math.round((lat0 + hy / METERS_PER_DEG_LAT) * 1e6) / 1e6,
+            lon: Math.round(wrapLon180(uLon0 + hx / mPerDegLon) * 1e6) / 1e6,
+            altMeters: 0,
+            source: 'maritime_damped_stern_hermite',
+          });
+        }
+      } else {
+        for (let k = 1; k < subCount; k += 1) {
+          const u = k / subCount;
+          const xy = evalCentripetalCatmullRom2D(
+            x0,
+            y0,
+            x1,
+            y1,
+            x2,
+            y2,
+            x3,
+            y3,
+            u,
+          );
+          candidates.push({
+            t: Math.round((t1 + (t2 - t1) * u) * 10) / 10,
+            lat: Math.round((lat0 + xy.y / METERS_PER_DEG_LAT) * 1e6) / 1e6,
+            lon: Math.round(wrapLon180(uLon0 + xy.x / mPerDegLon) * 1e6) / 1e6,
+            altMeters: 0,
+            source: 'maritime_catmull_rom',
+          });
+        }
       }
 
       // Enforce coastal land-mask check on non-harbour segments; for observed

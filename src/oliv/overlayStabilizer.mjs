@@ -786,18 +786,43 @@ export function backgroundPillBudgetForWidth(viewportWidth) {
  * @param {number} [cameraAltitudeM] Camera altitude above ellipsoid in meters.
  * @returns {number} New compacted active row count.
  */
+export const TOP_LEFT_SEARCH_EXCLUSION_MAX_X = 350;
+export const TOP_LEFT_SEARCH_EXCLUSION_MAX_Y = 138;
+
+/**
+ * Phase 3B.3.1 (2B) — Zero-allocation top-left Search bar exclusion zone check
+ * (`x < 350 && y < 138`) so background unselected shoreline vessel/aircraft
+ * pills (e.g. `MMSI 503132910 8 kt`) never collide with the Search input bar.
+ */
+export function isInTopLeftSearchExclusionZone(x, y, w = 0, h = 0) {
+  const rx = Number(x);
+  const ry = Number(y);
+  if (!Number.isFinite(rx) || !Number.isFinite(ry)) return false;
+  const rw = Number.isFinite(Number(w)) && Number(w) > 0 ? Number(w) : 0;
+  const rh = Number.isFinite(Number(h)) && Number(h) > 0 ? Number(h) : 0;
+  return (
+    rx < TOP_LEFT_SEARCH_EXCLUSION_MAX_X &&
+    rx + rw >= 0 &&
+    ry < TOP_LEFT_SEARCH_EXCLUSION_MAX_Y &&
+    ry + rh >= 0
+  );
+}
+
 export function budgetDetectionCallouts(
   calloutPool,
   count,
   viewportWidth,
   viewportHeight,
   cameraAltitudeM = NaN,
+  options = null,
 ) {
   if (!Array.isArray(calloutPool) || count <= 0) return 0;
   const n = count > MAX_CALLOUT_SCRATCH ? MAX_CALLOUT_SCRATCH : count;
   const budget = backgroundPillBudgetForWidth(viewportWidth);
   const cx = (Number.isFinite(viewportWidth) ? viewportWidth : 1024) * 0.5;
   const cy = (Number.isFinite(viewportHeight) ? viewportHeight : 768) * 0.5;
+  const browserActive = typeof globalThis.document === 'object';
+  const forceTopLeftZone = Boolean(options?.excludeTopLeftSearchZone);
 
   let unselectedCount = 0;
 
@@ -817,6 +842,18 @@ export function budgetDetectionCallouts(
     if (
       overlapsSelectedCardRect(row.x, row.y, row.w, row.h) ||
       overlapsOriginPillRect(row.x, row.y, row.w, row.h)
+    ) {
+      _scratchKeepFlags[i] = 0;
+      continue;
+    }
+    // Phase 3B.3.1 (2B): Keep background unselected vessel/aircraft pills clear
+    // of the top-left Search bar exclusion zone (`x < 350 && y < 138`).
+    if (
+      (browserActive ||
+        forceTopLeftZone ||
+        row.layerId === 'vessels' ||
+        row.layerId === 'ais-live-vessels') &&
+      isInTopLeftSearchExclusionZone(row.x, row.y, row.w, row.h)
     ) {
       _scratchKeepFlags[i] = 0;
       continue;

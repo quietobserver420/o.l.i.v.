@@ -400,9 +400,33 @@ export function installOntologyDrawer(targetWindow = globalThis) {
       ONTOLOGY_NODE_CLASSES[attrs.nodeClass] || ONTOLOGY_NODE_CLASSES.H3_CELL;
     const head = doc.createElement('div');
     head.className = 'oliv-onto-card-head';
+    const dedupeYearSuffix = (rawLabel, yearVal) => {
+      const label = String(rawLabel || '').trim();
+      const yInt = Number.isFinite(Number(yearVal))
+        ? Math.trunc(Number(yearVal))
+        : NaN;
+      if (!label || !Number.isFinite(yInt) || Math.abs(yInt) < 100) {
+        return label;
+      }
+      const absY = String(Math.abs(yInt));
+      const trailingRe = new RegExp(
+        `\\s*\\(${absY}(?:\\s*(?:CE|BCE))?\\)$`,
+        'i',
+      );
+      if (trailingRe.test(label)) {
+        const prefix = label.replace(trailingRe, '').trim();
+        if (new RegExp(`\\b${absY}\\b`).test(prefix)) {
+          return prefix;
+        }
+      }
+      return label;
+    };
     const title = doc.createElement('div');
     title.className = 'oliv-onto-card-title';
-    title.textContent = String(attrs.label || selectedNodeKey);
+    title.textContent = dedupeYearSuffix(
+      attrs.label || selectedNodeKey,
+      attrs.year,
+    );
     const badges = doc.createElement('div');
     badges.style.display = 'inline-flex';
     badges.style.gap = '4px';

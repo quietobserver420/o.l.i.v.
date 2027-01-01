@@ -1103,6 +1103,7 @@ export function evaluateOphisYearUnitMode({
   inputs = [],
   name = 'O.L.I.V. Year-Unit Fractal Container',
   layer = 'OBJECTIVE_EVENT',
+  referenceNow = null,
 } = {}) {
   const c = getV12RuntimeConstants();
   const OPH_PI = Number(c.OPH_PI) || 3.14;
@@ -1158,9 +1159,29 @@ export function evaluateOphisYearUnitMode({
     },
     { id: 'O13', label: 'Y * 0.360 (Sacred)', fn: (y) => y * 0.36 },
     { id: 'O14', label: 'Y / 0.360 (Sacred)', fn: (y) => y / 0.36 },
-    { id: 'O15', label: 'Y * (PHI^2)', fn: (y) => y * OPH_PHI * OPH_PHI },
-    { id: 'O16', label: 'Y / (PHI^2)', fn: (y) => y / (OPH_PHI * OPH_PHI) },
+    {
+      id: 'O15',
+      label: 'Y * PHI2 (2.618034)',
+      fn: (y) => y * OPH_PHI * OPH_PHI,
+    },
+    {
+      id: 'O16',
+      label: 'Y / PHI2 (2.618034)',
+      fn: (y) => y / (OPH_PHI * OPH_PHI),
+    },
   ];
+
+  // Phase 3B.3.1 (4B): Canonical Holoflective Sums/Projections strictly cover
+  // the 63 canonical Holoflective Sum pairs, the 2178 Immortal Loop, and
+  // explicit Z = X2 + rev(Y) Holofractal Projections. Non-canonical 631-MSRF
+  // reversible pairs (e.g. 89↔98, 396↔693) are separated into `msrf631Reversals`.
+  const isCanonicalHoloflectiveHit = (hit) =>
+    Boolean(
+      hit?.matched &&
+      (hit.classification === 'CANONICAL_HOLOFLECTIVE_SUM_63' ||
+        hit.classification === 'IMMORTAL_LOOP_2178' ||
+        hit.classification === 'HOLOFRACTAL_PROJECTION'),
+    );
 
   const buckets = new Map();
   const pairDiagnostics = [];
@@ -1187,7 +1208,9 @@ export function evaluateOphisYearUnitMode({
         msrfTier: yMsrf?.tier ?? null,
         sixFilters: ySix.matchedFamilies || [],
         isMacroAnchor6of6: yMacroAnchor,
-        holoflective: yHolo.matched ? yHolo : null,
+        holoflective: isCanonicalHoloflectiveHit(yHolo) ? yHolo : null,
+        msrf631Reversal:
+          yHolo.matched && !isCanonicalHoloflectiveHit(yHolo) ? yHolo : null,
         harmonics: yHarmonics,
       });
 
@@ -1220,6 +1243,7 @@ export function evaluateOphisYearUnitMode({
             msrfNumbers: new Set(),
             macroAnchors: new Set(),
             holoflectiveHits: [],
+            msrf631Reversals: [],
             operators: [],
           });
         }
@@ -1246,19 +1270,39 @@ export function evaluateOphisYearUnitMode({
         }
         if (yHolo.matched) {
           pts += yHolo.isMajorOrderOfMagnitude ? 4 : 2;
-          b.holoflectiveHits.push({
+          const rec = {
             value: yInt,
             classification: yHolo.classification,
             pair: yHolo.pair,
-          });
+          };
+          if (isCanonicalHoloflectiveHit(yHolo)) {
+            b.holoflectiveHits.push(rec);
+          } else {
+            b.msrf631Reversals.push(rec);
+          }
         }
         if (deltaHolo.matched) {
           pts += deltaHolo.isMajorOrderOfMagnitude ? 4 : 2;
-          b.holoflectiveHits.push({
+          const rec = {
             value: deltaInt,
             classification: deltaHolo.classification,
             pair: deltaHolo.pair,
-          });
+          };
+          if (isCanonicalHoloflectiveHit(deltaHolo)) {
+            b.holoflectiveHits.push(rec);
+          } else {
+            b.msrf631Reversals.push(rec);
+          }
+        }
+        if (op.id === 'O12') {
+          const revVal = Math.round(deltaProj);
+          if (revVal > 0 && revVal !== yInt) {
+            b.holoflectiveHits.push({
+              value: revVal,
+              classification: 'HOLOFRACTAL_PROJECTION',
+              pair: [yInt, revVal],
+            });
+          }
         }
         b.score += pts;
         if (b.operators.length < 12) {
@@ -1276,6 +1320,21 @@ export function evaluateOphisYearUnitMode({
     }
   }
 
+  const YEAR_OP_SYMBOL_MAP = {
+    O4: 'Y * PHI',
+    O5: 'Y / PHI',
+    O6: 'Y * PI',
+    O7: 'Y / PI',
+    O8: 'Y * CRV',
+    O9: 'Y / CRV',
+    O10: 'Y * HEP',
+    O11: 'Y / HEP',
+    O13: 'Y * 0.360',
+    O14: 'Y / 0.360',
+    O15: 'Y * PHI2',
+    O16: 'Y / PHI2',
+  };
+
   const formatYearOpProvenance = (opRec) => {
     if (!opRec) return '';
     const yStr = String(opRec.yYears);
@@ -1292,15 +1351,33 @@ export function evaluateOphisYearUnitMode({
     if (opRec.op === 'O12') {
       return `From ${opRec.x1}→${opRec.x2} (Y=${yStr}): ${opRec.x2} + rev(${Math.round(opRec.yYears)})=${opRec.deltaYears} → ${zStr}`;
     }
-    const shortOp = String(opRec.label || opRec.op).replace(
-      /\s*\([^)]*\)/g,
-      '',
-    );
+    const shortOp =
+      YEAR_OP_SYMBOL_MAP[opRec.op] ||
+      String(opRec.label || opRec.op)
+        .replace(/\s*\([^)]*\)/g, '')
+        .trim();
     return `From ${opRec.x1}→${opRec.x2} (Y=${yStr}): ${opRec.x2} + ${shortOp} (${opRec.deltaYears}) = ${zStr}`;
   };
 
   const xEarliestYear = uniqueYears[0].year;
   const xLatestYear = uniqueYears[uniqueYears.length - 1].year;
+  const refNowMs =
+    referenceNow !== null && Number.isFinite(Number(referenceNow))
+      ? Number(referenceNow)
+      : Date.now();
+  const referenceYear = new Date(refNowMs).getUTCFullYear();
+
+  const dedupePairList = (list) => {
+    const seen = new Set();
+    const out = [];
+    for (const h of list) {
+      const key = `${h.value}|${Array.isArray(h.pair) ? h.pair.join('/') : h.classification}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      out.push(h);
+    }
+    return out;
+  };
 
   const topYearProjections = [...buckets.values()]
     .sort(
@@ -1316,14 +1393,8 @@ export function evaluateOphisYearUnitMode({
         number: num,
         ...classifyMsrfSixFilters(num),
       }));
-      const seenHolo = new Set();
-      const dedupHolo = [];
-      for (const h of b.holoflectiveHits) {
-        const key = `${h.value}|${Array.isArray(h.pair) ? h.pair.join('/') : h.classification}`;
-        if (seenHolo.has(key)) continue;
-        seenHolo.add(key);
-        dedupHolo.push(h);
-      }
+      const dedupHolo = dedupePairList(b.holoflectiveHits);
+      const dedupMsrfRev = dedupePairList(b.msrf631Reversals);
       const isHalfYearFractal = !Number.isInteger(b.projectedYear);
       const formulaProvenance = [
         ...new Set(b.operators.slice(0, 3).map(formatYearOpProvenance)),
@@ -1334,6 +1405,7 @@ export function evaluateOphisYearUnitMode({
         isHalfYearFractal,
         halfYearLabel: isHalfYearFractal ? '~Mid-Year' : null,
         afterLatestX: b.projectedYear > xLatestYear,
+        isForwardTarget: b.projectedYear >= referenceYear,
         score: b.score,
         hitCount: b.hitCount,
         msrfHits: b.msrfHits,
@@ -1341,6 +1413,7 @@ export function evaluateOphisYearUnitMode({
         sixFilterTags,
         macroAnchors: [...b.macroAnchors],
         holoflectiveHits: dedupHolo.slice(0, 8),
+        msrf631Reversals: dedupMsrfRev.slice(0, 8),
         operators: b.operators,
         formulaProvenance,
         primaryProvenance: formulaProvenance[0] || '',
@@ -1362,6 +1435,7 @@ export function evaluateOphisYearUnitMode({
     xCount: uniqueYears.length,
     xEarliestYear,
     xLatestYear,
+    referenceYear,
     parsedYears: uniqueYears,
     totalProjectedDates: buckets.size,
     pairDiagnostics,

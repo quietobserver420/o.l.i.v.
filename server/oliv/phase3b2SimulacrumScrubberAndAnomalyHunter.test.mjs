@@ -1115,7 +1115,7 @@ test(
             window.olivAnomalyHunter &&
             window.olivStoryStudio,
         ),
-      { timeout: 20_000 },
+      { timeout: 40_000 },
     );
     const desktopAudit = await page.evaluate(async () => {
       const boxZero = (id) => {

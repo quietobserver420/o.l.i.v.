@@ -2340,6 +2340,7 @@ export function shouldHidePickupDot(distMeters = NaN, screenDistPx = NaN) {
 export function sanitizeClientVesselName(rawName) {
   if (rawName === null || rawName === undefined) return '';
   return String(rawName)
+    .replace(/\s*<(?:=|-)?\s*>\s*/g, ' ↔ ')
     .replace(/[\uFFFD\x00-\x1F\x7F-\x9F]+/g, ' ')
     .replace(/@+$/g, '')
     .replace(/\s*\?{2,}[0-9@?]*$/g, '')
@@ -4671,13 +4672,15 @@ export function declutterStationaryVesselLabels(
     if (!obj || obj.skipLabel) continue;
     if (selectedId != null && obj.sourceId === selectedId) continue;
 
-    // Phase 3B.3 (1G): Suppress unselected background vessel pills behind the
-    // bottom-center LIVE clock pill (e.g. GOLDEN WAVE) without heap allocations.
+    // Phase 3B.3 / 3B.3.1 (1G / 2B): Suppress unselected background vessel pills
+    // behind the bottom-center LIVE clock pill OR top-left Search bar (`x < 350 && y < 138`).
     if (
       typeof obj.lat === 'number' &&
       typeof obj.lon === 'number' &&
-      typeof globalThis.__OLIV_IS_IN_LIVE_CLOCK_ZONE__ === 'function' &&
-      globalThis.__OLIV_IS_IN_LIVE_CLOCK_ZONE__(obj.lat, obj.lon)
+      ((typeof globalThis.__OLIV_IS_IN_LIVE_CLOCK_ZONE__ === 'function' &&
+        globalThis.__OLIV_IS_IN_LIVE_CLOCK_ZONE__(obj.lat, obj.lon)) ||
+        (typeof globalThis.__OLIV_IS_IN_TOP_LEFT_SEARCH_ZONE__ === 'function' &&
+          globalThis.__OLIV_IS_IN_TOP_LEFT_SEARCH_ZONE__(obj.lat, obj.lon)))
     ) {
       obj.skipLabel = true;
       suppressed += 1;
@@ -5244,11 +5247,250 @@ export function splitActiveMaritimeVoyageLeg(
   };
 }
 
+export const VESSEL_STERN_TANGENT_MAX_RATIO = 0.28;
+export const VESSEL_COG_LEADER_MAX_M = 1_800;
+export const VESSEL_COG_LEADER_MIN_SPEED_KT = 2.0;
+
 /**
- * Phase 3B.3 (1A) — Underway Forward-of-Bow Ghost Filter (`PM EMPRESS`):
+ * Phase 3B.3.1 (1A) — Exact vessel stern-offset anchor (`hullCenter - halfHullLengthM * unitHeadingVec`).
+ * NEVER falls back to due-north (`0°`) when heading is missing during turns.
+ */
+export function computeVesselSternPoint(
+  hullPoint,
+  { headingDeg = null, hullLengthM = null, prevPoint = null } = {},
+) {
+  if (
+    !hullPoint ||
+    !Number.isFinite(hullPoint.lat) ||
+    !Number.isFinite(hullPoint.lon)
+  ) {
+    return hullPoint || null;
+  }
+  const rawLen = finiteNum(
+    hullLengthM ?? hullPoint.length ?? hullPoint.hullLengthM,
+  );
+  const halfHullLengthM =
+    rawLen !== null && rawLen > 0 ? Math.min(200, rawLen * 0.5) : 0;
+  let effHeading = finiteNum(
+    headingDeg ??
+      hullPoint.headingDeg ??
+      hullPoint.heading ??
+      hullPoint.cog ??
+      hullPoint.course,
+  );
+  if (
+    effHeading !== null &&
+    (effHeading < 0 || effHeading >= 360.5 || effHeading === 511)
+  ) {
+    effHeading = null;
+  }
+  if (
+    effHeading === null &&
+    prevPoint &&
+    Number.isFinite(prevPoint.lat) &&
+    Number.isFinite(prevPoint.lon) &&
+    haversineMeters(
+      prevPoint.lat,
+      prevPoint.lon,
+      hullPoint.lat,
+      hullPoint.lon,
+    ) >= 15
+  ) {
+    const derived = initialBearingDeg(prevPoint, hullPoint);
+    if (Number.isFinite(derived)) effHeading = derived;
+  }
+  if (effHeading === null || halfHullLengthM <= 0) {
+    return {
+      ...hullPoint,
+      sternOffsetM: 0,
+      usedHeadingDeg: effHeading,
+    };
+  }
+  const hdgNorm = ((effHeading % 360) + 360) % 360;
+  const hdgRad = (hdgNorm * Math.PI) / 180;
+  const dNorthM = -halfHullLengthM * Math.cos(hdgRad);
+  const dEastM = -halfHullLengthM * Math.sin(hdgRad);
+  const cosLat = Math.max(0.05, Math.cos((hullPoint.lat * Math.PI) / 180));
+  const sternLat = hullPoint.lat + dNorthM / 111_320;
+  const sternLon =
+    ((((hullPoint.lon + dEastM / (111_320 * cosLat) + 180) % 360) + 360) %
+      360) -
+    180;
+  return {
+    ...hullPoint,
+    lat: Math.round(sternLat * 1e6) / 1e6,
+    lon: Math.round(sternLon * 1e6) / 1e6,
+    sternOffsetM: Math.round(halfHullLengthM * 10) / 10,
+    usedHeadingDeg: Math.round(hdgNorm * 10) / 10,
+  };
+}
+
+/**
+ * Phase 3B.3.1 (1A) — Damped Stern-Weld Spline Builder (`ICS TENACIOUS` 4.8 kt
+ * 114° channel turn fix): clamps stern-weld spline tangents strictly to
+ * `<= 0.28 * lastSegmentMeters` (`<= 0.22` when `< 6 kt`) and enforces zero
+ * forward-of-stern bulge or due-north `0°` fallback fin.
+ */
+export function buildDampedMaritimeSternWeld(
+  points = [],
+  {
+    shipPoint = null,
+    headingDeg = null,
+    speedKt = null,
+    hullLengthM = null,
+    maxTangentRatio = VESSEL_STERN_TANGENT_MAX_RATIO,
+    steps = 4,
+  } = {},
+) {
+  const pts = Array.isArray(points)
+    ? points.filter(
+        (p) => p && Number.isFinite(p.lat) && Number.isFinite(p.lon),
+      )
+    : [];
+  if (pts.length < 2) {
+    return {
+      points: pts,
+      tangentRatioUsed: 0,
+      tangentMeters: 0,
+      lastSegmentMeters: 0,
+      sternPoint: pts[pts.length - 1] || null,
+    };
+  }
+  const baseHull =
+    shipPoint &&
+    Number.isFinite(shipPoint.lat) &&
+    Number.isFinite(shipPoint.lon)
+      ? shipPoint
+      : pts[pts.length - 1];
+  const prevRef = pts[pts.length - 2];
+  const stern = computeVesselSternPoint(baseHull, {
+    headingDeg,
+    hullLengthM,
+    prevPoint: prevRef,
+  });
+  const lastSegM = haversineMeters(
+    prevRef.lat,
+    prevRef.lon,
+    stern.lat,
+    stern.lon,
+  );
+  const ratioCap = Math.min(
+    VESSEL_STERN_TANGENT_MAX_RATIO,
+    Number.isFinite(Number(maxTangentRatio)) && Number(maxTangentRatio) > 0
+      ? Number(maxTangentRatio)
+      : VESSEL_STERN_TANGENT_MAX_RATIO,
+  );
+  const effSpd = finiteNum(speedKt ?? baseHull.speed ?? baseHull.speedKt);
+  const appliedRatio =
+    effSpd !== null && effSpd < 6.0 ? Math.min(ratioCap, 0.22) : ratioCap;
+  const tangentM = lastSegM * appliedRatio;
+  if (lastSegM < 25 || steps < 2) {
+    return {
+      points: [...pts.slice(0, -1), stern],
+      tangentRatioUsed: appliedRatio,
+      tangentMeters: Math.round(tangentM * 100) / 100,
+      lastSegmentMeters: Math.round(lastSegM * 100) / 100,
+      sternPoint: stern,
+    };
+  }
+  const lat0 = (prevRef.lat + stern.lat) * 0.5;
+  const lon0 = (prevRef.lon + stern.lon) * 0.5;
+  const cosLat = Math.max(0.05, Math.cos((lat0 * Math.PI) / 180));
+  const mPerDegLon = 111_320 * cosLat;
+  const toXY = (p) => ({
+    x: (p.lon - lon0) * mPerDegLon,
+    y: (p.lat - lat0) * 111_320,
+  });
+  const p1 = toXY(prevRef);
+  const p2 = toXY(stern);
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const chord = Math.max(1e-6, Math.hypot(dx, dy));
+  const uxC = dx / chord;
+  const uyC = dy / chord;
+
+  let m0x = uxC * tangentM;
+  let m0y = uyC * tangentM;
+  if (pts.length >= 3) {
+    const p0 = toXY(pts[pts.length - 3]);
+    const tx = p2.x - p0.x;
+    const ty = p2.y - p0.y;
+    const tLen = Math.hypot(tx, ty);
+    if (tLen > 1e-6) {
+      const u0x = tx / tLen;
+      const u0y = ty / tLen;
+      if (u0x * uxC + u0y * uyC > 0.15) {
+        m0x = u0x * tangentM;
+        m0y = u0y * tangentM;
+      }
+    }
+  }
+
+  let m1x = uxC * tangentM;
+  let m1y = uyC * tangentM;
+  const usedHdg = stern.usedHeadingDeg;
+  if (usedHdg !== null && Number.isFinite(usedHdg)) {
+    const rad = (usedHdg * Math.PI) / 180;
+    const hx = Math.sin(rad);
+    const hy = Math.cos(rad);
+    if (hx * uxC + hy * uyC > 0.1) {
+      m1x = hx * tangentM;
+      m1y = hy * tangentM;
+    }
+  }
+
+  const welded = pts.slice(0, -1);
+  const t1 = Number.isFinite(prevRef.t) ? prevRef.t : 0;
+  const t2 = Number.isFinite(stern.t) ? stern.t : t1;
+  const uEastH =
+    usedHdg !== null && Number.isFinite(usedHdg)
+      ? Math.sin((usedHdg * Math.PI) / 180)
+      : uxC;
+  const uNorthH =
+    usedHdg !== null && Number.isFinite(usedHdg)
+      ? Math.cos((usedHdg * Math.PI) / 180)
+      : uyC;
+
+  for (let k = 1; k < steps; k += 1) {
+    const u = k / steps;
+    const u2 = u * u;
+    const u3 = u2 * u;
+    const h00 = 2 * u3 - 3 * u2 + 1;
+    const h10 = u3 - 2 * u2 + u;
+    const h01 = -2 * u3 + 3 * u2;
+    const h11 = u3 - u2;
+    let hx = h00 * p1.x + h10 * m0x + h01 * p2.x + h11 * m1x;
+    let hy = h00 * p1.y + h10 * m0y + h01 * p2.y + h11 * m1y;
+    const aheadM = (hx - p2.x) * uEastH + (hy - p2.y) * uNorthH;
+    if (aheadM > 0) {
+      hx -= aheadM * uEastH;
+      hy -= aheadM * uNorthH;
+    }
+    welded.push({
+      t: Math.round((t1 + (t2 - t1) * u) * 10) / 10,
+      lat: Math.round((lat0 + hy / 111_320) * 1e6) / 1e6,
+      lon: Math.round((lon0 + hx / mPerDegLon) * 1e6) / 1e6,
+      altMeters: 0,
+      source: 'damped_stern_weld',
+    });
+  }
+  welded.push(stern);
+  return {
+    points: welded,
+    tangentRatioUsed: appliedRatio,
+    tangentMeters: Math.round(tangentM * 100) / 100,
+    lastSegmentMeters: Math.round(lastSegM * 100) / 100,
+    sternPoint: stern,
+  };
+}
+
+/**
+ * Phase 3B.3 / 3B.3.1 (1A) — Underway Forward-of-Stern Ghost Filter (`PM EMPRESS`,
+ * `RIO GRANDE`, `SEVEN SEAS EXPLORER`, `CANVASBACK`):
  * For underway ships (`speed >= 2.0 kt` with valid `cog`/`heading`), strips
- * trailing/cached fixes lying forward of the bow (`angleDiff < 70°` and
- * `dist > 120 m`) so wakes trail strictly aft of the stern.
+ * ANY historical/cached vertex lying forward of the vessel's stern plane so
+ * O.L.I.V.'s solid cyan wake + slate under-wake contain ZERO points forward
+ * of the vessel's stern.
  */
 export function stripUnderwayForwardOfBowGhosts(
   points = [],
@@ -5256,9 +5498,11 @@ export function stripUnderwayForwardOfBowGhosts(
     shipPoint = null,
     speedKt = null,
     headingDeg = null,
+    hullLengthM = null,
     minSpeedKt = VESSEL_BOW_GHOST_MIN_SPEED_KT,
     maxForwardAngleDeg = VESSEL_BOW_GHOST_MAX_ANGLE_DEG,
     minDistanceM = VESSEL_BOW_GHOST_MIN_DIST_M,
+    sternToleranceM = 5,
   } = {},
 ) {
   const pts = Array.isArray(points)
@@ -5289,10 +5533,22 @@ export function stripUnderwayForwardOfBowGhosts(
     effSpeed < minSpeedKt ||
     effHeading === null ||
     effHeading < 0 ||
-    effHeading >= 360.5
+    effHeading >= 360.5 ||
+    effHeading === 511
   ) {
     return { points: pts, strippedCount: 0 };
   }
+
+  const sternRef = computeVesselSternPoint(ref, {
+    headingDeg: effHeading,
+    hullLengthM,
+    prevPoint: pts.length >= 2 ? pts[pts.length - 2] : null,
+  });
+  const hdgRad = ((((effHeading % 360) + 360) % 360) * Math.PI) / 180;
+  const uEast = Math.sin(hdgRad);
+  const uNorth = Math.cos(hdgRad);
+  const cosLat = Math.max(0.05, Math.cos((sternRef.lat * Math.PI) / 180));
+  const degToRad = Math.PI / 180;
 
   const kept = [];
   let strippedCount = 0;
@@ -5300,12 +5556,33 @@ export function stripUnderwayForwardOfBowGhosts(
   for (let i = 0; i < pts.length; i += 1) {
     const pt = pts[i];
     if (refIsLast && i === lastIdx) {
-      kept.push(pt);
+      if (sternRef && sternRef.sternOffsetM > 0) {
+        kept.push({
+          ...pt,
+          lat: sternRef.lat,
+          lon: sternRef.lon,
+          sternOffsetM: sternRef.sternOffsetM,
+          usedHeadingDeg: sternRef.usedHeadingDeg,
+        });
+      } else {
+        kept.push(pt);
+      }
       continue;
     }
-    const distM = haversineMeters(ref.lat, ref.lon, pt.lat, pt.lon);
+    const distM = haversineMeters(sternRef.lat, sternRef.lon, pt.lat, pt.lon);
+    const eastM =
+      shortestDeltaLon(sternRef.lon, pt.lon) *
+      degToRad *
+      EARTH_RADIUS_M *
+      cosLat;
+    const northM = (pt.lat - sternRef.lat) * degToRad * EARTH_RADIUS_M;
+    const alongHeadingM = eastM * uEast + northM * uNorth;
+    if (alongHeadingM > sternToleranceM) {
+      strippedCount += 1;
+      continue;
+    }
     if (distM > minDistanceM) {
-      const brg = initialBearingDeg(ref, pt);
+      const brg = initialBearingDeg(sternRef, pt);
       if (
         Number.isFinite(brg) &&
         angleDiffDeg(brg, effHeading) < maxForwardAngleDeg
@@ -5319,6 +5596,7 @@ export function stripUnderwayForwardOfBowGhosts(
   return {
     points: kept.length >= 1 ? kept : pts.slice(-1),
     strippedCount,
+    sternPoint: sternRef,
   };
 }
 
@@ -5772,6 +6050,9 @@ export function installCraftTrails(
     finalPosition = null,
     finalCartesian = null,
     totalWakeLengthKm = null,
+    vesselSpeedKt = null,
+    vesselHeadingDeg = null,
+    hullLengthM = null,
     iconLockMeta = null,
     landCrossingsSuppressed = 0,
     estimatedChannelCount = 0,
@@ -5809,6 +6090,9 @@ export function installCraftTrails(
         finalPosition,
         finalCartesian,
         totalWakeLengthKm,
+        vesselSpeedKt,
+        vesselHeadingDeg,
+        hullLengthM,
       }) ?? 0;
     if (kind === 'aircraft') {
       if (routeLabel || rejectedAll) {
@@ -6753,29 +7037,88 @@ export function installCraftTrails(
             jitter.cardStatusBadge ||
             jitter.statusBadge ||
             (isBeacon ? 'STATIONARY' : '');
+      const specialMmsi = (() => {
+        const d = String(id || '').replace(/\D/g, '');
+        if (/^99\d{7}$/.test(d)) {
+          return {
+            code: 'ATON',
+            type: 'AID TO NAV (ATON)',
+            badge: 'ATON BEACON',
+            stationary: true,
+            suppressWake: true,
+            isAton: true,
+          };
+        }
+        if (/^00\d{7}$/.test(d)) {
+          return {
+            code: 'COAST_STATION',
+            type: 'COAST STATION',
+            badge: 'SHORE STATION',
+            stationary: true,
+            suppressWake: true,
+            isAton: false,
+          };
+        }
+        if (/^98\d{7}$/.test(d)) {
+          return {
+            code: 'AUXILIARY_CRAFT',
+            type: 'AUXILIARY CRAFT',
+            badge: 'AUXILIARY CRAFT',
+            stationary: false,
+            suppressWake: false,
+            isAton: false,
+          };
+        }
+        if (/^(970|972|974)\d{6}$/.test(d)) {
+          return {
+            code: 'DISTRESS_BEACON',
+            type: 'AIS-SART / MOB / EPIRB',
+            badge: 'AIS-SART / MOB / EPIRB',
+            stationary: false,
+            suppressWake: true,
+            isAton: false,
+          };
+        }
+        if (/^111\d{6}$/.test(d)) {
+          return {
+            code: 'SAR_AIRCRAFT',
+            type: 'SAR AIRCRAFT',
+            badge: 'SAR AIRCRAFT',
+            stationary: false,
+            suppressWake: false,
+            isAton: false,
+          };
+        }
+        return null;
+      })();
+      const effectiveIsAton = Boolean(isAton || specialMmsi?.isAton);
       const cardBadge =
-        physicallyUnderway &&
+        specialMmsi?.badge ||
+        (physicallyUnderway &&
         /ANCHORED|STATIONARY|ATON|NAVIGATION AID/i.test(rawCardBadge)
           ? ''
-          : rawCardBadge;
-      const headerStatusBadge = formatVesselCardHeaderStatus({
-        isAton,
-        isAnchored: Boolean(
-          !physicallyUnderway &&
-          (jitter.isAnchored || cardBadge === 'ANCHORED'),
-        ),
-        isStationaryBeacon: isBeacon,
-        speedKt: vesselSpeedVal,
-        posEpochSec: effPosEpochSec,
-        nowSec,
-        stalePill,
-      });
+          : rawCardBadge);
+      const headerStatusBadge =
+        specialMmsi?.badge ||
+        formatVesselCardHeaderStatus({
+          isAton: effectiveIsAton,
+          isAnchored: Boolean(
+            !physicallyUnderway &&
+            (jitter.isAnchored || cardBadge === 'ANCHORED'),
+          ),
+          isStationaryBeacon: isBeacon || Boolean(specialMmsi?.stationary),
+          speedKt: vesselSpeedVal,
+          posEpochSec: effPosEpochSec,
+          nowSec,
+          stalePill,
+        });
 
       const shouldSuppressSpike =
-        !physicallyUnderway &&
-        (isAton ||
-          jitter.suppressWakeSpike ||
-          (serverAnchoredSuppressed && !jitter.hasVerifiedRecentTransit));
+        Boolean(specialMmsi?.suppressWake) ||
+        (!physicallyUnderway &&
+          (effectiveIsAton ||
+            jitter.suppressWakeSpike ||
+            (serverAnchoredSuppressed && !jitter.hasVerifiedRecentTransit)));
 
       if (isStaleGeneration(kind, gen, id) || ac?.signal?.aborted) return null;
 
@@ -6785,9 +7128,11 @@ export function installCraftTrails(
           livePoint ||
           mergedRaw[mergedRaw.length - 1] ||
           null;
-        const badgeWord = isAton
-          ? 'NAVIGATION AID (ATON)'
-          : cardBadge || (isBeacon ? 'STATIONARY' : 'ANCHORED');
+        const badgeWord =
+          specialMmsi?.badge ||
+          (effectiveIsAton
+            ? 'ATON BEACON'
+            : cardBadge || (isBeacon ? 'STATIONARY' : 'ANCHORED'));
         const badge = resolvedVesselName
           ? `${resolvedVesselName} · ${badgeWord}`
           : badgeWord;
@@ -6801,7 +7146,7 @@ export function installCraftTrails(
           originLabel: badge,
           anchoredOnly: true,
           hideStartDot: true,
-          isAton,
+          isAton: effectiveIsAton,
           statusBadge: badge,
           cardStatusBadge: badgeWord,
           headerStatusBadge,
@@ -6815,9 +7160,12 @@ export function installCraftTrails(
         });
       }
 
-      // Lock moving/verified-transit vessel wake flush to rendered hull P_icon
+      // Lock moving/verified-transit vessel wake flush to rendered hull stern
       const liveVesselState =
         targetWindow.__OLIV_GET_SELECTED_VESSEL_STATE__?.() || null;
+      const hullLengthM = finiteNum(
+        liveVesselState?.length ?? liveVesselState?.hullLengthM,
+      );
       const vesselIconState =
         liveVesselState &&
         String(liveVesselState.mmsi || '').replace(/\D/g, '') === id &&
@@ -6834,6 +7182,7 @@ export function installCraftTrails(
               headingDeg: finiteNum(
                 liveVesselState.headingDeg ?? liveVesselState.course,
               ),
+              hullLengthM,
             }
           : null;
       const voyageSplit = splitActiveMaritimeVoyageLeg(jitter.points, {
@@ -6844,6 +7193,7 @@ export function installCraftTrails(
         shipPoint: vesselIconState,
         speedKt: vesselSpeedVal,
         headingDeg: vesselIconState?.headingDeg ?? null,
+        hullLengthM,
       });
       const sternCleanedVesselPoints = vesselIconState
         ? trimTrailingVesselSternWeldSpikes(bowFiltered.points, vesselIconState)
@@ -6855,10 +7205,20 @@ export function installCraftTrails(
             priorCount: sternCleanedVesselPoints.length,
             iconPoint: null,
           };
-      const finalVesselPoints =
+      const rawFinalVesselPoints =
         vesselLocked.priorCount >= 1
           ? vesselLocked.points
           : sternCleanedVesselPoints;
+      const dampedStern = buildDampedMaritimeSternWeld(rawFinalVesselPoints, {
+        shipPoint: vesselIconState,
+        headingDeg: vesselIconState?.headingDeg ?? null,
+        speedKt: vesselSpeedVal,
+        hullLengthM,
+      });
+      const finalVesselPoints =
+        dampedStern.points.length >= 2
+          ? dampedStern.points
+          : rawFinalVesselPoints;
 
       // Stage 3.1 Gate 1B: Terminal 1-2 fix hull-approach U-turn trim (`PV WARNA`
       // wake retention) + <= 2 km geodesic ocean chord subdivision (`MSC KATYA R.`)
@@ -6871,12 +7231,34 @@ export function installCraftTrails(
         racetrack.hasReversal || clientTrimmedLeg
           ? racetrack.segments
           : serverSegments && serverSegments.length > 0
-            ? serverSegments
+            ? serverSegments.map((seg, idx, arr) => {
+                const segCleaned = stripUnderwayForwardOfBowGhosts(
+                  seg.points || [],
+                  {
+                    shipPoint: vesselIconState,
+                    speedKt: vesselSpeedVal,
+                    headingDeg: vesselIconState?.headingDeg ?? null,
+                    hullLengthM,
+                  },
+                ).points;
+                const weldedSegPts =
+                  idx === arr.length - 1 && seg.kind !== 'PRE_REVERSAL_DIM'
+                    ? buildDampedMaritimeSternWeld(segCleaned, {
+                        shipPoint: vesselIconState,
+                        headingDeg: vesselIconState?.headingDeg ?? null,
+                        speedKt: vesselSpeedVal,
+                        hullLengthM,
+                      }).points
+                    : segCleaned;
+                return { ...seg, points: weldedSegPts };
+              })
             : racetrack.segments;
-      const resolvedVesselSegments = rawResolvedVesselSegments.map((seg) => ({
-        ...seg,
-        points: densifyClientGeodesicWakeChords(seg.points || []),
-      }));
+      const resolvedVesselSegments = rawResolvedVesselSegments
+        .map((seg) => ({
+          ...seg,
+          points: densifyClientGeodesicWakeChords(seg.points || []),
+        }))
+        .filter((seg) => seg.points.length >= 2);
       const totalWakeLengthKm = racetrack.totalWakeLengthKm;
 
       const depLabel = resolvedVesselName
@@ -6904,6 +7286,9 @@ export function installCraftTrails(
         isAton: false,
         hideStartDot: racetrack.hideStartDot,
         totalWakeLengthKm,
+        vesselSpeedKt: vesselSpeedVal,
+        vesselHeadingDeg: vesselIconState?.headingDeg ?? null,
+        hullLengthM,
         finalCartesian:
           vesselIconState && liveVesselState?.meshCartesian
             ? liveVesselState.meshCartesian

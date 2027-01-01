@@ -356,10 +356,12 @@ export function buildCloudRunKeySetupStatus(currentEnv = process.env) {
         ...entry,
         title: 'OPEN WATERS AIS',
         unlocks:
-          'Live ships, 18° regional window (Open Waters AIS active; optional OPENWATERS_API_KEY enables /v0/stream & higher limits)',
+          'Superseded by Open Waters AIS (healthy; aisstream.io retired Dec 31, 2026; optional OPENWATERS_API_KEY enables /v0/stream & higher limits)',
         getUrl: 'https://openwaters.io/api/ais/',
         envVars: ['OPENWATERS_API_KEY'],
         set: true,
+        status: 'superseded_healthy',
+        supersededBy: 'Open Waters AIS',
         managed: 'external',
       };
     }

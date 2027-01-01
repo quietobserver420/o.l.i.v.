@@ -34,6 +34,62 @@ const TIER_RI_GAIN_MAP = Object.freeze({
   NOMINAL: 1.0,
 });
 
+/**
+ * Phase 3B.3.1 (4D) — Dynamic UTC-clock Z-Horizon Filter & Forward/Retrodiction
+ * Classifier (`Date.now()` live; optional `referenceNow` override for unit tests,
+ * zero hardcoded 2026 cutoffs).
+ */
+export function isOphisHitForwardTarget(
+  hit,
+  { isYearUnit = false, referenceNow = Date.now() } = {},
+) {
+  const refMs = Number.isFinite(Number(referenceNow))
+    ? Number(referenceNow)
+    : Date.now();
+  const refDate = new Date(refMs);
+  if (isYearUnit) {
+    const yr = Number(hit?.projectedYear);
+    return Number.isFinite(yr) && yr >= refDate.getUTCFullYear();
+  }
+  const todayIso = refDate.toISOString().slice(0, 10);
+  return String(hit?.date || '').slice(0, 10) >= todayIso;
+}
+
+export function filterOphisZHorizonHits(
+  res,
+  horizon = 'AFTER_LATEST_X',
+  { referenceNow = Date.now() } = {},
+) {
+  const list = Array.isArray(res?.topHits) ? res.topHits : [];
+  const isYr = res?.unitScale === 'YEAR_UNIT';
+  const refMs = Number.isFinite(Number(referenceNow))
+    ? Number(referenceNow)
+    : Date.now();
+  const refDate = new Date(refMs);
+  const nowYear = refDate.getUTCFullYear();
+  const todayIso = refDate.toISOString().slice(0, 10);
+  const xLatestYr = Number.isFinite(Number(res?.xLatestYear))
+    ? Number(res.xLatestYear)
+    : null;
+  const xLatestIso =
+    typeof res?.xLatestDate === 'string' && res.xLatestDate
+      ? res.xLatestDate
+      : null;
+  return list.filter((hit) => {
+    if (horizon === 'ALL') return true;
+    if (isYr) {
+      const yr = Number(hit?.projectedYear);
+      if (!Number.isFinite(yr)) return true;
+      if (horizon === 'FUTURE_ONLY') return yr >= nowYear;
+      return xLatestYr === null ? true : yr > xLatestYr;
+    }
+    const dStr = String(hit?.date || '').slice(0, 10);
+    if (horizon === 'FUTURE_ONLY') return dStr >= todayIso;
+    if (hit?.afterLatestX !== undefined) return Boolean(hit.afterLatestX);
+    return xLatestIso === null ? true : dStr > xLatestIso;
+  });
+}
+
 const DHV_FALLBACK_TITLES = Object.freeze({
   NECRO_01_DAILY_MLB_BETTING: 'DHV-01 · Daily MLB Standalone Moneyline',
   NECRO_02_RULE_54_2_3_XDATE_CAP: 'DHV-02 · Rule 54 (2–3 X-Date Cap)',
@@ -175,6 +231,7 @@ const STUDIO_CSS = `
 }
 #${ROOT_ID} .ocs-header {
   display: flex;
+  flex-wrap: nowrap;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
@@ -189,6 +246,7 @@ const STUDIO_CSS = `
   gap: 2px;
   min-width: 0;
   flex: 1 1 auto;
+  order: 1;
 }
 #${ROOT_ID} .ocs-kicker {
   font: 700 10px/1.25 var(--font-mono, ui-monospace, monospace);
@@ -212,17 +270,43 @@ const STUDIO_CSS = `
   gap: 6px;
   flex: 0 0 auto;
   min-width: 0;
+  order: 2;
 }
 #${ROOT_ID} .ocs-close-btn {
   width: 34px;
   height: 34px;
   flex: 0 0 34px;
+  order: 3;
   border-radius: 8px;
   border: 1px solid rgba(148, 163, 184, 0.36);
   background: #0f172a;
   color: #e2e8f0;
   font: 700 16px/1 var(--font-mono, ui-monospace, monospace);
   cursor: pointer;
+}
+@media (max-width: 639.98px) {
+  #${ROOT_ID} .ocs-header {
+    flex-wrap: wrap;
+    align-items: flex-start;
+    padding: 10px 12px;
+    gap: 6px 8px;
+  }
+  #${ROOT_ID} .ocs-title-wrap {
+    flex: 1 1 calc(100% - 46px);
+    order: 1;
+  }
+  #${ROOT_ID} .ocs-close-btn {
+    order: 2;
+    align-self: flex-start;
+  }
+  #${ROOT_ID} .ocs-header-actions {
+    flex: 1 0 100%;
+    order: 3;
+    flex-wrap: wrap;
+    justify-content: flex-start;
+    gap: 6px;
+    padding-top: 2px;
+  }
 }
 #${ROOT_ID} .ocs-close-btn:hover {
   border-color: rgba(0, 229, 255, 0.65);
@@ -1311,6 +1395,12 @@ export function installChronosStudio(
       textContent: 'PHASE 3B.3 · 8 ENGINES',
     });
 
+    const subphaseBadge = el(doc, 'span', {
+      id: 'oliv-chronos-subphase-badge',
+      className: 'ocs-badge ocs-badge-gold',
+      textContent: '3B.3.1', // i18n-ignore: O.L.I.V. subphase badge
+    });
+
     const guideBtn = el(doc, 'button', {
       id: 'oliv-chronos-guide-btn',
       type: 'button',
@@ -1336,9 +1426,10 @@ export function installChronosStudio(
       ]),
       el(doc, 'div', { className: 'ocs-header-actions' }, [
         statusBadge,
+        subphaseBadge,
         guideBtn,
-        closeBtn,
       ]),
+      closeBtn,
     ]);
 
     const tabDefs = [
@@ -1641,33 +1732,8 @@ export function installChronosStudio(
       let activeZHorizon = 'AFTER_LATEST_X';
       let lastForwardOphisRes = null;
 
-      const filterOphisTopHits = (res, horizon) => {
-        const list = Array.isArray(res?.topHits) ? res.topHits : [];
-        const isYr = res?.unitScale === 'YEAR_UNIT';
-        const nowYear = new Date().getUTCFullYear();
-        const todayIso = new Date().toISOString().slice(0, 10);
-        const xLatestYr = Number.isFinite(Number(res?.xLatestYear))
-          ? Number(res.xLatestYear)
-          : null;
-        const xLatestIso =
-          typeof res?.xLatestDate === 'string' && res.xLatestDate
-            ? res.xLatestDate
-            : null;
-        return list.filter((hit) => {
-          if (horizon === 'ALL') return true;
-          if (isYr) {
-            const yr = Number(hit.projectedYear);
-            if (!Number.isFinite(yr)) return true;
-            if (horizon === 'FUTURE_ONLY') return yr >= nowYear;
-            // Default: After Latest X (Z > X_last)
-            return xLatestYr === null ? true : yr > xLatestYr;
-          }
-          const dStr = String(hit.date || '').slice(0, 10);
-          if (horizon === 'FUTURE_ONLY') return dStr >= todayIso;
-          if (hit.afterLatestX !== undefined) return Boolean(hit.afterLatestX);
-          return xLatestIso === null ? true : dStr > xLatestIso;
-        });
-      };
+      const filterOphisTopHits = (res, horizon) =>
+        filterOphisZHorizonHits(res, horizon);
 
       const zHorizonModes = [
         {
@@ -1691,10 +1757,11 @@ export function installChronosStudio(
         outputBox.replaceChildren();
         const caution = res.smallMsrfCaution;
         const isYearUnit = res.unitScale === 'YEAR_UNIT';
-        const filteredHits = filterOphisTopHits(res, activeZHorizon);
+        const refNowMs = Date.now();
+        const filteredHits = filterOphisZHorizonHits(res, activeZHorizon, {
+          referenceNow: refNowMs,
+        });
         const topHit = filteredHits[0] || res.topHits?.[0] || null;
-        const nowYear = new Date().getUTCFullYear();
-        const todayIso = new Date().toISOString().slice(0, 10);
 
         const lockFwdBtn = el(doc, 'button', {
           id: 'oliv-oph-lock-forward',
@@ -1797,10 +1864,14 @@ export function installChronosStudio(
           return;
         }
 
+        const isCanonicalHoloEntry = (h) =>
+          Boolean(h && h.classification !== 'MSRF631_REVERSIBLE_PAIR');
+
         for (const hit of filteredHits.slice(0, 12)) {
-          const isForwardTarget = isYearUnit
-            ? Number(hit.projectedYear) >= nowYear
-            : String(hit.date || '').slice(0, 10) >= todayIso;
+          const isForwardTarget = isOphisHitForwardTarget(hit, {
+            isYearUnit,
+            referenceNow: refNowMs,
+          });
           const isHalfYear = Boolean(
             isYearUnit &&
             (hit.isHalfYearFractal ||
@@ -1813,12 +1884,29 @@ export function installChronosStudio(
                 `${t.number}[${(t.matchedFamilies || []).join('/') || 'STD'}]`,
             )
             .join(', ');
-          const rawHoloTags = Array.isArray(hit.holoflectiveHits)
-            ? hit.holoflectiveHits.map(
-                (h) => `${h.value}(${h.pair?.join('/') || h.classification})`,
-              )
+          const rawHoloList = Array.isArray(hit.holoflectiveHits)
+            ? hit.holoflectiveHits
             : [];
-          const holoLabels = [...new Set(rawHoloTags)].slice(0, 6).join(', ');
+          const canonicalHoloTags = rawHoloList
+            .filter(isCanonicalHoloEntry)
+            .map((h) => `${h.value}(${h.pair?.join('/') || h.classification})`);
+          const holoLabels = [...new Set(canonicalHoloTags)]
+            .slice(0, 6)
+            .join(', ');
+          const rawMsrfRevList = [
+            ...(Array.isArray(hit.msrf631Reversals)
+              ? hit.msrf631Reversals
+              : []),
+            ...rawHoloList.filter((h) => !isCanonicalHoloEntry(h)),
+          ];
+          const msrfRevTags = rawMsrfRevList.map((h) =>
+            Array.isArray(h.pair) && h.pair.length >= 2
+              ? `${h.pair[0]}↔${h.pair[1]}`
+              : `${h.value}`,
+          );
+          const msrfRevLabels = [...new Set(msrfRevTags)]
+            .slice(0, 6)
+            .join(', ');
           const macroLabels = Array.isArray(hit.macroAnchors)
             ? hit.macroAnchors.join(', ')
             : '';
@@ -1885,8 +1973,15 @@ export function installChronosStudio(
                   : null,
                 holoLabels
                   ? el(doc, 'div', {
-                      className: 'ocs-mono',
+                      className: 'ocs-mono ocs-holoflective-line',
                       textContent: `Holoflective Sums/Projections: ${holoLabels}`, // i18n-ignore: O.L.I.V. holoflective readout
+                    })
+                  : null,
+                msrfRevLabels
+                  ? el(doc, 'div', {
+                      className: 'ocs-mono ocs-msrf-reversals',
+                      style: 'color:#94a3b8;',
+                      textContent: `MSRF-631 Reversals: ${msrfRevLabels}`, // i18n-ignore: O.L.I.V. non-canonical MSRF reversal readout
                     })
                   : null,
               ],
@@ -1968,15 +2063,17 @@ export function installChronosStudio(
 
     const tab1Presets = [
       {
-        id: 'phoenix_1833_1908',
+        id: 'phoenix_1764_1908',
+        aliases: ['phoenix_1833_1908'],
         btnId: 'oliv-oph-preset-phoenix',
-        label: 'Preset: Phoenix Sky 1833–1908 (1d=1yr)', // i18n-ignore: O.L.I.V. Tab 1 preset chip
-        name: 'Phoenix Sky 1833–1908 (1d=1yr)',
+        label: 'Preset: Phoenix Sky 1764–1908 (1d=1yr)', // i18n-ignore: O.L.I.V. Tab 1 preset chip
+        name: 'Phoenix Sky 1764–1908 (1d=1yr)',
         yearUnit: true,
-        dates: '1833\n1859\n1902\n1908',
+        dates: '1764\n1833\n1859\n1902\n1908',
       },
       {
         id: 'lisbon_1551_1755',
+        aliases: [],
         btnId: 'oliv-oph-preset-lisbon',
         label: 'Preset: 1551–1755 Lisbon/Nuremberg (1d=1yr)', // i18n-ignore: O.L.I.V. Tab 1 preset chip
         name: '1551–1755 Lisbon/Nuremberg (1d=1yr)',
@@ -1985,6 +2082,7 @@ export function installChronosStudio(
       },
       {
         id: 'daily_8_sample',
+        aliases: [],
         btnId: 'oliv-oph-preset-daily',
         label: 'Preset: Daily 8-Date Sample', // i18n-ignore: O.L.I.V. Tab 1 preset chip
         name: 'Daily 8-Date Equinox/Solstice',
@@ -1994,7 +2092,11 @@ export function installChronosStudio(
       },
     ];
     const applyTab1Preset = async (presetId) => {
-      const p = tab1Presets.find((item) => item.id === presetId);
+      const p = tab1Presets.find(
+        (item) =>
+          item.id === presetId ||
+          (Array.isArray(item.aliases) && item.aliases.includes(presetId)),
+      );
       if (!p) return null;
       nameInput.value = p.name;
       datesArea.value = p.dates;
@@ -2250,11 +2352,15 @@ export function installChronosStudio(
         const an = target.nearestArchiveNode;
         const anTitle = String(an.title || '').trim();
         const rawDateTag = String(an.displayDate || an.year || '').trim();
-        const bareYear = rawDateTag.replace(/[^0-9-]/g, '');
+        const yearInt = Number.isFinite(Number(an.year))
+          ? Math.trunc(Number(an.year))
+          : Number.parseInt(rawDateTag.replace(/[^0-9-]/g, ''), 10);
         const alreadyHasDate =
           !rawDateTag ||
           anTitle.toLowerCase().includes(rawDateTag.toLowerCase()) ||
-          (bareYear.length >= 3 && anTitle.includes(bareYear));
+          (Number.isFinite(yearInt) &&
+            Math.abs(yearInt) >= 100 &&
+            new RegExp(`\\b${Math.abs(yearInt)}\\b`).test(anTitle));
         const dateSuffix = alreadyHasDate ? '' : ` (${rawDateTag})`;
         // i18n-ignore: O.L.I.V. nearest H3 archive readout
         pinArchiveVal.textContent = `Archive: ${anTitle}${dateSuffix} · ${an.distanceKm ?? 0} km [${an.epistemicBadge || 'ARCHIVE'}]`;
@@ -2283,7 +2389,7 @@ export function installChronosStudio(
 
       if (target.populateContainerName !== false) {
         const alreadyHasCoords =
-          /\(\s*-?\d+(?:\.\d+)?\s*,\s*-?\d+(?:\.\d+)?\s*\)/.test(label) ||
+          /[-+]?\d{1,2}\.\d{2,}\s*,\s*[-+]?\d{1,3}\.\d{2,}/.test(label) ||
           (label.includes(target.lat.toFixed(3)) &&
             label.includes(target.lon.toFixed(3)));
         nameInput.value = alreadyHasCoords
@@ -3737,8 +3843,12 @@ export function installChronosStudio(
     }
     snap.outcome = rec.outcome;
     rec.telemetrySnapshot = snap;
-    await persistScriptorium();
     refs.renderScriptorium?.();
+    try {
+      await persistScriptorium();
+    } catch {
+      /* retain in-memory graded state if IndexedDB write fails */
+    }
     return rec;
   };
 
@@ -3754,8 +3864,12 @@ export function installChronosStudio(
     const snap = normalizeTelemetrySnapshot(rec);
     snap.outcome = 'VOID';
     rec.telemetrySnapshot = snap;
-    await persistScriptorium();
     refs.renderScriptorium?.();
+    try {
+      await persistScriptorium();
+    } catch {
+      /* retain in-memory voided state if IndexedDB write fails */
+    }
     showOlivHudToast(
       doc,
       wasQuietBaseline
@@ -4856,9 +4970,15 @@ export function installChronosStudio(
     if (refs.root) refs.root.scrollTop = 0;
 
     if (target) {
+      const toastHasCoords =
+        /[-+]?\d{1,2}\.\d{2,}\s*,\s*[-+]?\d{1,3}\.\d{2,}/.test(
+          String(target.label || ''),
+        );
       showOlivHudToast(
         doc,
-        `CHRONOS TARGET: ${target.label} (${target.lat.toFixed(4)}, ${target.lon.toFixed(4)})`,
+        toastHasCoords
+          ? `CHRONOS TARGET: ${target.label}`
+          : `CHRONOS TARGET: ${target.label} (${target.lat.toFixed(4)}, ${target.lon.toFixed(4)})`,
         { durationMs: 2600, tone: 'gold' },
       );
 

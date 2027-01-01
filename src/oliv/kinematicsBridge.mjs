@@ -407,8 +407,8 @@ export function installKinematicsBridge(
     activeContact.baroAltM =
       Number(spec.baroAltM ?? activeContact.renderAltM) || 0;
     activeContact.speedKt = Number(spec.speedKt) || 0;
-    activeContact.headingDeg =
-      Number(spec.headingDeg ?? spec.trackDeg ?? 0) || 0;
+    const rawHdg = Number(spec.headingDeg ?? spec.trackDeg);
+    activeContact.headingDeg = Number.isFinite(rawHdg) ? rawHdg : Number.NaN;
     activeContact.verticalRateMps = Number(spec.verticalRateMps) || 0;
     activeContact.onGround = spec.onGround === true;
     activeContact.isAnchored = spec.isAnchored === true;
@@ -450,24 +450,8 @@ export function installKinematicsBridge(
       });
       return;
     }
-    const ves = targetWindow.__OLIV_GET_SELECTED_VESSEL_STATE__?.();
-    if (ves && Number.isFinite(ves.lat) && Number.isFinite(ves.lon)) {
-      const vesStatus = targetWindow.__OLIV_SELECTED_VESSEL_STATUS__;
-      setActiveContact({
-        kind: 'vessel',
-        id: ves.mmsi,
-        lat: ves.lat,
-        lon: ves.lon,
-        renderAltM: 0,
-        baroAltM: 0,
-        speedKt: ves.speedKt,
-        headingDeg: ves.headingDeg ?? ves.course,
-        isAnchored: Boolean(vesStatus?.isAnchored || vesStatus?.anchoredOnly),
-        isAton: Boolean(vesStatus?.isAton || ves.virtual),
-        virtual: ves.virtual === true,
-      });
-      return;
-    }
+    // Phase 3B.3.1 (1A): Upstream v0.4.0 never projects vessels past their newest AIS fix,
+    // so forward vessel dead-reckoning must NOT drag the cyan wake tip ahead of the bow.
     clearActiveContact();
   };
 

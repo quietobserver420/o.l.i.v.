@@ -1250,6 +1250,21 @@ const CREST_MENU_STYLES = `
   border-color: var(--oliv-gold, #D4AF37);
   color: var(--oliv-gold, #D4AF37);
 }
+
+/* Phase 3B.3.1 (1C): Disable JetBrains Mono contextual ligatures on telemetry cards & overlay canvas so <> never morphs into a hollow diamond */
+#entity-card,
+.entity-card,
+.entity-card *,
+.tracked-readout,
+.tracked-readout *,
+.nearby-lists,
+.nearby-lists *,
+#selected-vessel-hud,
+#selected-flight-hud,
+canvas {
+  font-variant-ligatures: none !important;
+  font-feature-settings: "calt" 0, "liga" 0 !important;
+}
 `;
 
 /**

@@ -60,8 +60,11 @@ import {
   OPENWATERS_TRACK_TIMEOUT_MS,
   OPENWATERS_USER_AGENT,
   OPENWATERS_VESSELS_URL,
+  classifySpecialMmsi,
   fetchOpenWatersVesselTrack24h,
+  isDeepInlandGhostAis,
   normalizeOpenWatersTrackPayload,
+  recordQuarantinedOverlandAisEvent,
   sanitizeAisVesselName,
 } from './openWatersAis.mjs';
 import {
@@ -3271,11 +3274,259 @@ export function splitActiveMaritimeVoyageLeg(
   };
 }
 
+export const VESSEL_STERN_TANGENT_MAX_RATIO = 0.28;
+export const VESSEL_COG_LEADER_MAX_M = 1_800;
+export const VESSEL_COG_LEADER_MIN_SPEED_KT = 2.0;
+
 /**
- * Phase 3B.3 (1A) — Underway Forward-of-Bow Ghost Filter (`PM EMPRESS`):
+ * Phase 3B.3.1 (1A) — Exact vessel stern-offset anchor (`hullCenter - halfHullLengthM * unitHeadingVec`).
+ * NEVER falls back to due-north (`0°`) when heading is missing during turns:
+ * falls back to last observed track bearing when `prevPoint` is >= 15 m away,
+ * else returns `hullPoint` with 0 m offset.
+ */
+export function computeVesselSternPoint(
+  hullPoint,
+  { headingDeg = null, hullLengthM = null, prevPoint = null } = {},
+) {
+  if (
+    !hullPoint ||
+    !Number.isFinite(hullPoint.lat) ||
+    !Number.isFinite(hullPoint.lon)
+  ) {
+    return hullPoint || null;
+  }
+  const rawLen = finiteNum(
+    hullLengthM ?? hullPoint.length ?? hullPoint.hullLengthM,
+  );
+  const halfHullLengthM =
+    rawLen !== null && rawLen > 0 ? Math.min(200, rawLen * 0.5) : 0;
+  let effHeading = finiteNum(
+    headingDeg ??
+      hullPoint.headingDeg ??
+      hullPoint.heading ??
+      hullPoint.cog ??
+      hullPoint.course,
+  );
+  if (
+    effHeading !== null &&
+    (effHeading < 0 || effHeading >= 360.5 || effHeading === 511)
+  ) {
+    effHeading = null;
+  }
+  if (
+    effHeading === null &&
+    prevPoint &&
+    Number.isFinite(prevPoint.lat) &&
+    Number.isFinite(prevPoint.lon) &&
+    haversineMeters(
+      prevPoint.lat,
+      prevPoint.lon,
+      hullPoint.lat,
+      hullPoint.lon,
+    ) >= 15
+  ) {
+    const derived = vesselLegBearingDeg(prevPoint, hullPoint);
+    if (Number.isFinite(derived)) effHeading = derived;
+  }
+  if (effHeading === null || halfHullLengthM <= 0) {
+    return {
+      ...hullPoint,
+      sternOffsetM: 0,
+      usedHeadingDeg: effHeading,
+    };
+  }
+  const hdgNorm = ((effHeading % 360) + 360) % 360;
+  const hdgRad = (hdgNorm * Math.PI) / 180;
+  // Stern is opposite the bow heading vector: -halfHullLengthM * unitHeadingVec
+  const dNorthM = -halfHullLengthM * Math.cos(hdgRad);
+  const dEastM = -halfHullLengthM * Math.sin(hdgRad);
+  const cosLat = Math.max(0.05, Math.cos((hullPoint.lat * Math.PI) / 180));
+  const sternLat = hullPoint.lat + dNorthM / 111_320;
+  const sternLon =
+    ((((hullPoint.lon + dEastM / (111_320 * cosLat) + 180) % 360) + 360) %
+      360) -
+    180;
+  return {
+    ...hullPoint,
+    lat: Math.round(sternLat * 1e6) / 1e6,
+    lon: Math.round(sternLon * 1e6) / 1e6,
+    sternOffsetM: Math.round(halfHullLengthM * 10) / 10,
+    usedHeadingDeg: Math.round(hdgNorm * 10) / 10,
+  };
+}
+
+/**
+ * Phase 3B.3.1 (1A) — Damped Stern-Weld Spline Builder (`ICS TENACIOUS` 4.8 kt
+ * 114° channel turn fix): joins the final approach vertex smoothly into the
+ * vessel's stern anchor with tangent magnitude strictly clamped to
+ * `<= 0.28 * lastSegmentMeters` (and `<= 0.22` for `< 6 kt` turns), guaranteeing
+ * zero forward-of-stern overshoot and zero due-north `0°` fin artifacts.
+ */
+export function buildDampedMaritimeSternWeld(
+  points = [],
+  {
+    shipPoint = null,
+    headingDeg = null,
+    speedKt = null,
+    hullLengthM = null,
+    maxTangentRatio = VESSEL_STERN_TANGENT_MAX_RATIO,
+    steps = 4,
+  } = {},
+) {
+  const pts = Array.isArray(points)
+    ? points.filter(
+        (p) => p && Number.isFinite(p.lat) && Number.isFinite(p.lon),
+      )
+    : [];
+  if (pts.length < 2) {
+    return {
+      points: pts,
+      tangentRatioUsed: 0,
+      tangentMeters: 0,
+      lastSegmentMeters: 0,
+      sternPoint: pts[pts.length - 1] || null,
+    };
+  }
+  const baseHull =
+    shipPoint &&
+    Number.isFinite(shipPoint.lat) &&
+    Number.isFinite(shipPoint.lon)
+      ? shipPoint
+      : pts[pts.length - 1];
+  const prevRef = pts[pts.length - 2];
+  const stern = computeVesselSternPoint(baseHull, {
+    headingDeg,
+    hullLengthM,
+    prevPoint: prevRef,
+  });
+  const lastSegM = haversineMeters(
+    prevRef.lat,
+    prevRef.lon,
+    stern.lat,
+    stern.lon,
+  );
+  const ratioCap = Math.min(
+    VESSEL_STERN_TANGENT_MAX_RATIO,
+    Number.isFinite(Number(maxTangentRatio)) && Number(maxTangentRatio) > 0
+      ? Number(maxTangentRatio)
+      : VESSEL_STERN_TANGENT_MAX_RATIO,
+  );
+  const effSpd = finiteNum(speedKt ?? baseHull.speed ?? baseHull.speedKt);
+  const appliedRatio =
+    effSpd !== null && effSpd < 6.0 ? Math.min(ratioCap, 0.22) : ratioCap;
+  const tangentM = lastSegM * appliedRatio;
+  if (lastSegM < 25 || steps < 2) {
+    return {
+      points: [...pts.slice(0, -1), stern],
+      tangentRatioUsed: appliedRatio,
+      tangentMeters: Math.round(tangentM * 100) / 100,
+      lastSegmentMeters: Math.round(lastSegM * 100) / 100,
+      sternPoint: stern,
+    };
+  }
+  const lat0 = (prevRef.lat + stern.lat) * 0.5;
+  const lon0 = (prevRef.lon + stern.lon) * 0.5;
+  const cosLat = Math.max(0.05, Math.cos((lat0 * Math.PI) / 180));
+  const mPerDegLon = 111_320 * cosLat;
+  const toXY = (p) => ({
+    x: (p.lon - lon0) * mPerDegLon,
+    y: (p.lat - lat0) * 111_320,
+  });
+  const p1 = toXY(prevRef);
+  const p2 = toXY(stern);
+  const dx = p2.x - p1.x;
+  const dy = p2.y - p1.y;
+  const chord = Math.max(1e-6, Math.hypot(dx, dy));
+  const uxC = dx / chord;
+  const uyC = dy / chord;
+
+  // Entry tangent blends prior leg direction without ever exceeding tangentM
+  let m0x = uxC * tangentM;
+  let m0y = uyC * tangentM;
+  if (pts.length >= 3) {
+    const p0 = toXY(pts[pts.length - 3]);
+    const tx = p2.x - p0.x;
+    const ty = p2.y - p0.y;
+    const tLen = Math.hypot(tx, ty);
+    if (tLen > 1e-6) {
+      const u0x = tx / tLen;
+      const u0y = ty / tLen;
+      if (u0x * uxC + u0y * uyC > 0.15) {
+        m0x = u0x * tangentM;
+        m0y = u0y * tangentM;
+      }
+    }
+  }
+
+  // Exit tangent aligns with valid heading ONLY if heading is consistent with arrival;
+  // otherwise uses chord direction (never due-north 0° fallback!)
+  let m1x = uxC * tangentM;
+  let m1y = uyC * tangentM;
+  const usedHdg = stern.usedHeadingDeg;
+  if (usedHdg !== null && Number.isFinite(usedHdg)) {
+    const rad = (usedHdg * Math.PI) / 180;
+    const hx = Math.sin(rad);
+    const hy = Math.cos(rad);
+    if (hx * uxC + hy * uyC > 0.1) {
+      m1x = hx * tangentM;
+      m1y = hy * tangentM;
+    }
+  }
+
+  const welded = pts.slice(0, -1);
+  const t1 = Number.isFinite(prevRef.t) ? prevRef.t : 0;
+  const t2 = Number.isFinite(stern.t) ? stern.t : t1;
+  const uEastH =
+    usedHdg !== null && Number.isFinite(usedHdg)
+      ? Math.sin((usedHdg * Math.PI) / 180)
+      : uxC;
+  const uNorthH =
+    usedHdg !== null && Number.isFinite(usedHdg)
+      ? Math.cos((usedHdg * Math.PI) / 180)
+      : uyC;
+
+  for (let k = 1; k < steps; k += 1) {
+    const u = k / steps;
+    const u2 = u * u;
+    const u3 = u2 * u;
+    const h00 = 2 * u3 - 3 * u2 + 1;
+    const h10 = u3 - 2 * u2 + u;
+    const h01 = -2 * u3 + 3 * u2;
+    const h11 = u3 - u2;
+    let hx = h00 * p1.x + h10 * m0x + h01 * p2.x + h11 * m1x;
+    let hy = h00 * p1.y + h10 * m0y + h01 * p2.y + h11 * m1y;
+    // Clamp strictly aft of the stern half-plane so spline never bulges forward of stern
+    const aheadM = (hx - p2.x) * uEastH + (hy - p2.y) * uNorthH;
+    if (aheadM > 0) {
+      hx -= aheadM * uEastH;
+      hy -= aheadM * uNorthH;
+    }
+    welded.push({
+      t: Math.round((t1 + (t2 - t1) * u) * 10) / 10,
+      lat: Math.round((lat0 + hy / 111_320) * 1e6) / 1e6,
+      lon: Math.round((lon0 + hx / mPerDegLon) * 1e6) / 1e6,
+      altMeters: 0,
+      source: 'damped_stern_weld',
+    });
+  }
+  welded.push(stern);
+  return {
+    points: welded,
+    tangentRatioUsed: appliedRatio,
+    tangentMeters: Math.round(tangentM * 100) / 100,
+    lastSegmentMeters: Math.round(lastSegM * 100) / 100,
+    sternPoint: stern,
+  };
+}
+
+/**
+ * Phase 3B.3 / 3B.3.1 (1A) — Underway Forward-of-Stern Ghost Filter (`PM EMPRESS`,
+ * `RIO GRANDE`, `SEVEN SEAS EXPLORER`, `CANVASBACK`):
  * For underway ships (`speed >= 2.0 kt` with valid `cog`/`heading`), strips
- * trailing/cached fixes lying forward of the bow (`angleDiff < 70°` and
- * `dist > 120 m`) so wakes trail strictly aft of the stern.
+ * ANY historical/cached vertex lying forward of the vessel's stern plane
+ * (`alongHeadingM > sternToleranceM` or `angleDiff < 70°` & `dist > 120 m`) so
+ * O.L.I.V.'s solid cyan wake + slate under-wake contain ZERO points forward
+ * of the vessel's stern.
  */
 export function stripUnderwayForwardOfBowGhosts(
   points = [],
@@ -3283,9 +3534,11 @@ export function stripUnderwayForwardOfBowGhosts(
     shipPoint = null,
     speedKt = null,
     headingDeg = null,
+    hullLengthM = null,
     minSpeedKt = VESSEL_BOW_GHOST_MIN_SPEED_KT,
     maxForwardAngleDeg = VESSEL_BOW_GHOST_MAX_ANGLE_DEG,
     minDistanceM = VESSEL_BOW_GHOST_MIN_DIST_M,
+    sternToleranceM = 5,
   } = {},
 ) {
   const pts = Array.isArray(points)
@@ -3316,10 +3569,22 @@ export function stripUnderwayForwardOfBowGhosts(
     effSpeed < minSpeedKt ||
     effHeading === null ||
     effHeading < 0 ||
-    effHeading >= 360.5
+    effHeading >= 360.5 ||
+    effHeading === 511
   ) {
     return { points: pts, strippedCount: 0 };
   }
+
+  const sternRef = computeVesselSternPoint(ref, {
+    headingDeg: effHeading,
+    hullLengthM,
+    prevPoint: pts.length >= 2 ? pts[pts.length - 2] : null,
+  });
+  const hdgRad = ((((effHeading % 360) + 360) % 360) * Math.PI) / 180;
+  const uEast = Math.sin(hdgRad);
+  const uNorth = Math.cos(hdgRad);
+  const cosLat = Math.max(0.05, Math.cos((sternRef.lat * Math.PI) / 180));
+  const degToRad = Math.PI / 180;
 
   const kept = [];
   let strippedCount = 0;
@@ -3327,12 +3592,29 @@ export function stripUnderwayForwardOfBowGhosts(
   for (let i = 0; i < pts.length; i += 1) {
     const pt = pts[i];
     if (refIsLast && i === lastIdx) {
-      kept.push(pt);
+      if (sternRef && sternRef.sternOffsetM > 0) {
+        kept.push({
+          ...pt,
+          lat: sternRef.lat,
+          lon: sternRef.lon,
+          sternOffsetM: sternRef.sternOffsetM,
+          usedHeadingDeg: sternRef.usedHeadingDeg,
+        });
+      } else {
+        kept.push(pt);
+      }
       continue;
     }
-    const distM = haversineMeters(ref.lat, ref.lon, pt.lat, pt.lon);
+    const distM = haversineMeters(sternRef.lat, sternRef.lon, pt.lat, pt.lon);
+    const eastM = (pt.lon - sternRef.lon) * degToRad * 6_371_008.8 * cosLat;
+    const northM = (pt.lat - sternRef.lat) * degToRad * 6_371_008.8;
+    const alongHeadingM = eastM * uEast + northM * uNorth;
+    if (alongHeadingM > sternToleranceM) {
+      strippedCount += 1;
+      continue;
+    }
     if (distM > minDistanceM) {
-      const brg = vesselLegBearingDeg(ref, pt);
+      const brg = vesselLegBearingDeg(sternRef, pt);
       if (
         Number.isFinite(brg) &&
         vesselBearingTurnDeg(brg, effHeading) < maxForwardAngleDeg
@@ -3346,6 +3628,7 @@ export function stripUnderwayForwardOfBowGhosts(
   return {
     points: kept.length >= 1 ? kept : pts.slice(-1),
     strippedCount,
+    sternPoint: sternRef,
   };
 }
 
@@ -6609,7 +6892,28 @@ export function createCraftTracksMiddleware({
       tiersUsed.push('server_rolling_ais_cache');
     }
 
-    const mergedRaw = mergeMonotonicVesselTrackPoints(tier1Points, tier2Points);
+    const rawMerged = mergeMonotonicVesselTrackPoints(tier1Points, tier2Points);
+    const specMmsi = classifySpecialMmsi(mmsi);
+    let overlandQuarantinedCount = 0;
+    const mergedRaw = [];
+    for (let i = 0; i < rawMerged.length; i += 1) {
+      const pt = rawMerged[i];
+      if (isDeepInlandGhostAis(pt.lat, pt.lon)) {
+        recordQuarantinedOverlandAisEvent(
+          {
+            mmsi,
+            name: vesselName,
+            lat: pt.lat,
+            lon: pt.lon,
+            speed: pt.speed ?? speedKt,
+          },
+          nowMs,
+        );
+        overlandQuarantinedCount += 1;
+        continue;
+      }
+      mergedRaw.push(pt);
+    }
     const latestPosEpochSec = toEpochSec(
       posEpochHint,
       mergedRaw.length > 0
@@ -6619,18 +6923,21 @@ export function createCraftTracksMiddleware({
     const stalePill = formatStalePositionPill(latestPosEpochSec, nowSec);
 
     const jitter = filterVesselAnchorJitter(mergedRaw, speedKt, {
-      isStationaryBeacon,
+      isStationaryBeacon: isStationaryBeacon || Boolean(specMmsi?.stationary),
       mmsi,
       name: vesselName,
       destination,
       navStatus,
-      shipType,
+      shipType: shipType || specMmsi?.type || '',
       aisMsgType,
       nowSec,
     });
+    const effectiveSuppressWake =
+      Boolean(specMmsi?.suppressWake) || Boolean(jitter.suppressWakeSpike);
+    const effectiveIsAton = Boolean(jitter.isAton || specMmsi?.isAton);
 
     const voyageSplit =
-      !jitter.suppressWakeSpike && jitter.points.length >= 3
+      !effectiveSuppressWake && jitter.points.length >= 3
         ? splitActiveMaritimeVoyageLeg(jitter.points, {
             currentSpeedKt: speedKt,
             isAnchored: jitter.isAnchored,
@@ -6643,7 +6950,7 @@ export function createCraftTracksMiddleware({
             droppedCount: 0,
           };
     const bowFiltered =
-      !jitter.suppressWakeSpike &&
+      !effectiveSuppressWake &&
       !jitter.isAnchored &&
       voyageSplit.points.length >= 2
         ? stripUnderwayForwardOfBowGhosts(voyageSplit.points, {
@@ -6651,20 +6958,32 @@ export function createCraftTracksMiddleware({
             headingDeg: resolvedHeadingDeg,
           })
         : { points: voyageSplit.points, strippedCount: 0 };
-    const activeVesselPoints = bowFiltered.points;
+    const sternWelded =
+      !effectiveSuppressWake &&
+      !jitter.isAnchored &&
+      bowFiltered.points.length >= 2 &&
+      resolvedHeadingDeg !== null
+        ? buildDampedMaritimeSternWeld(bowFiltered.points, {
+            headingDeg: resolvedHeadingDeg,
+            speedKt,
+          })
+        : { points: bowFiltered.points, welded: false };
+    const activeVesselPoints = effectiveSuppressWake ? [] : sternWelded.points;
 
-    const headerStatusBadge = formatVesselHeaderStatus({
-      isAton: jitter.isAton,
-      isAnchored: jitter.isAnchored,
-      isStationaryBeacon,
-      speedKt,
-      posEpochSec: latestPosEpochSec,
-      nowSec,
-      stalePill,
-    });
+    const headerStatusBadge =
+      specMmsi?.statusBadge ||
+      formatVesselHeaderStatus({
+        isAton: effectiveIsAton,
+        isAnchored: jitter.isAnchored,
+        isStationaryBeacon: isStationaryBeacon || Boolean(specMmsi?.stationary),
+        speedKt,
+        posEpochSec: latestPosEpochSec,
+        nowSec,
+        stalePill,
+      });
 
     const fairway =
-      !jitter.suppressWakeSpike && activeVesselPoints.length >= 2
+      !effectiveSuppressWake && activeVesselPoints.length >= 2
         ? buildMaritimeWakeSegments(activeVesselPoints)
         : {
             segments: [],
@@ -6676,17 +6995,17 @@ export function createCraftTracksMiddleware({
           };
 
     const depEval =
-      !jitter.suppressWakeSpike && activeVesselPoints.length >= 2
+      !effectiveSuppressWake && activeVesselPoints.length >= 2
         ? evaluateVesselDepBanner(activeVesselPoints, {
             currentSpeedKt: speedKt,
             isAnchored: jitter.isAnchored,
-            isAton: jitter.isAton,
+            isAton: effectiveIsAton,
             nowSec,
           })
         : {
             showDepBanner: false,
             omitDepBanner: true,
-            reason: jitter.isAton ? 'aton' : 'anchored_or_suppressed',
+            reason: effectiveIsAton ? 'aton' : 'anchored_or_suppressed',
           };
 
     return {
@@ -6695,15 +7014,18 @@ export function createCraftTracksMiddleware({
       mmsi,
       vesselName: vesselName || null,
       destination: destination || null,
+      mmsiClass: specMmsi?.code || null,
+      overlandQuarantinedCount,
       lookbackHours,
-      isAton: Boolean(jitter.isAton),
-      atonReason: jitter.atonReason || null,
+      isAton: effectiveIsAton,
+      atonReason:
+        jitter.atonReason || (specMmsi?.isAton ? 'mmsi_99_aton' : null),
       isAnchored: jitter.isAnchored,
       totalDisplacementMeters: jitter.totalDisplacementMeters,
-      anchoredSuppressed: jitter.suppressWakeSpike,
+      anchoredSuppressed: effectiveSuppressWake,
       hasExternalApproach: jitter.hasExternalApproach,
       hasVerifiedRecentTransit: Boolean(jitter.hasVerifiedRecentTransit),
-      hideStartDot: Boolean(jitter.hideStartDot),
+      hideStartDot: Boolean(jitter.hideStartDot || effectiveSuppressWake),
       anchorPosition: jitter.anchorPosition || null,
       openWatersRateCapped,
       trimmedPreAnchorCount: jitter.trimmedPreAnchorCount || 0,
@@ -6711,7 +7033,7 @@ export function createCraftTracksMiddleware({
       voyageLegSplitReason: voyageSplit.reason || null,
       voyageLegDroppedCount: voyageSplit.droppedCount || 0,
       forwardBowGhostStrippedCount: bowFiltered.strippedCount || 0,
-      statusBadge: jitter.statusBadge,
+      statusBadge: specMmsi?.statusBadge || jitter.statusBadge,
       cardStatusBadge:
         headerStatusBadge || jitter.cardStatusBadge || jitter.statusBadge,
       headerStatusBadge,

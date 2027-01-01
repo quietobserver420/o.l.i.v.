@@ -186,8 +186,16 @@ test('Phase 3B.3 Gate 1: YAMPU multi-voyage shuttle splitter, PM EMPRESS forward
 
   const serverSplit = splitServerVesselLeg(shuttleTrack);
   const clientSplit = splitClientVesselLeg(shuttleTrack);
-  assert.equal(serverSplit.splitApplied, true, 'Server shuttle splitter must cut at latest berth dwell');
-  assert.equal(clientSplit.splitApplied, true, 'Client shuttle splitter must cut at latest berth dwell');
+  assert.equal(
+    serverSplit.splitApplied,
+    true,
+    'Server shuttle splitter must cut at latest berth dwell',
+  );
+  assert.equal(
+    clientSplit.splitApplied,
+    true,
+    'Client shuttle splitter must cut at latest berth dwell',
+  );
   assert.ok(serverSplit.points.length <= 10 && serverSplit.points.length >= 6);
   assert.ok(clientSplit.points.length <= 10 && clientSplit.points.length >= 6);
   assert.ok(
@@ -203,7 +211,7 @@ test('Phase 3B.3 Gate 1: YAMPU multi-voyage shuttle splitter, PM EMPRESS forward
   // PM EMPRESS underway forward-of-bow ghost filter (heading East 90°, speed 11.4 kt)
   const shipPos = { lat: -34.85, lon: 138.25, speedKt: 11.4, headingDeg: 90 };
   const pmTrack = [
-    { t: baseMs + 10_000, lat: -34.85, lon: 138.20 }, // astern (West, bearing ~270°) -> KEEP
+    { t: baseMs + 10_000, lat: -34.85, lon: 138.2 }, // astern (West, bearing ~270°) -> KEEP
     { t: baseMs + 20_000, lat: -34.85, lon: 138.22 }, // astern -> KEEP
     { t: baseMs + 30_000, lat: -34.85, lon: 138.24 }, // astern -> KEEP
     { t: baseMs + 40_000, lat: -34.85, lon: 138.268 }, // ~1.6 km AHEAD of bow (bearing 90°) -> STRIP!
@@ -221,8 +229,14 @@ test('Phase 3B.3 Gate 1: YAMPU multi-voyage shuttle splitter, PM EMPRESS forward
   });
   assert.equal(srvClean.strippedCount, 1);
   assert.equal(cliClean.strippedCount, 1);
-  assert.equal(srvClean.points.some((p) => p.lon > 138.26), false);
-  assert.equal(cliClean.points.some((p) => p.lon > 138.26), false);
+  assert.equal(
+    srvClean.points.some((p) => p.lon > 138.26),
+    false,
+  );
+  assert.equal(
+    cliClean.points.some((p) => p.lon > 138.26),
+    false,
+  );
 
   // Verify +3.5m coastal 3D tile clearance, depthFailMaterial & 0.9995 globe-horizon clip in viteOlivPlugin.mjs
   const pluginSrc = readFileSync(
@@ -255,14 +269,19 @@ test('Phase 3B.3 Gate 2: Tab 1 Z-Horizon filter, Formula Provenance, ~Mid-Year, 
   const hit1998 = yearEval.topHits.find((h) => h.projectedYear === 1998);
   const hit2252 = yearEval.topHits.find((h) => h.projectedYear === 2252.5);
   assert.ok(hit2040, 'Expected 2040 CE Z-year hit from 1833->1902 (Y=69)');
-  assert.ok(hit1998, 'Expected 1998 CE Z-year hit from 1833->1902 (rev(69)=96)');
+  assert.ok(
+    hit1998,
+    'Expected 1998 CE Z-year hit from 1833->1902 (rev(69)=96)',
+  );
   assert.ok(hit2252, 'Expected 2252.5 CE half-year fractal hit');
   assert.equal(hit2040.afterLatestX, true);
   assert.equal(hit1998.afterLatestX, true);
   assert.equal(hit2252.isHalfYearFractal, true);
   assert.equal(hit2252.halfYearLabel, '~Mid-Year');
   assert.ok(
-    hit2040.formulaProvenance.some((f) => f.includes('1833→1902') && f.includes('Y=69')),
+    hit2040.formulaProvenance.some(
+      (f) => f.includes('1833→1902') && f.includes('Y=69'),
+    ),
     `Expected 2040 Formula Provenance with 1833→1902 & Y=69 (got ${JSON.stringify(hit2040.formulaProvenance)})`,
   );
   // Deduplicated holoflective tags
@@ -270,7 +289,11 @@ test('Phase 3B.3 Gate 2: Tab 1 Z-Horizon filter, Formula Provenance, ~Mid-Year, 
     const tagVals = (h.holoflectiveHits || []).map((x) =>
       typeof x === 'object' ? `${x.value}:${x.classification}` : String(x),
     );
-    assert.equal(tagVals.length, new Set(tagVals).size, 'Holoflective hits must be deduplicated');
+    assert.equal(
+      tagVals.length,
+      new Set(tagVals).size,
+      'Holoflective hits must be deduplicated',
+    );
     if (h.isHalfYearFractal) {
       assert.equal(h.halfYearLabel, '~Mid-Year');
     }
@@ -303,10 +326,21 @@ test('Phase 3B.3 Gate 3: Live client GMST clock, -0.70%/hPa, #4/#11 multi-endpoi
   // Dynamic client J2000 GMST advances with Earth sidereal rotation
   const t1 = Date.UTC(2026, 11, 31, 12, 0, 0);
   const t2 = t1 + 3600 * 1000; // +1 hour -> ~15.041° sidereal advance
-  const sky1 = computeClientSiderealSkyProjection({ utcMs: t1, observerLat: -34.4385, observerLon: 138.5117 });
-  const sky2 = computeClientSiderealSkyProjection({ utcMs: t2, observerLat: -34.4385, observerLon: 138.5117 });
-  const deltaGmst = ((sky2.gmstDeg - sky1.gmstDeg) + 360) % 360;
-  assert.ok(deltaGmst > 14.9 && deltaGmst < 15.2, `Expected ~15.04°/hr GMST advance (got ${deltaGmst}°)`);
+  const sky1 = computeClientSiderealSkyProjection({
+    utcMs: t1,
+    observerLat: -34.4385,
+    observerLon: 138.5117,
+  });
+  const sky2 = computeClientSiderealSkyProjection({
+    utcMs: t2,
+    observerLat: -34.4385,
+    observerLon: 138.5117,
+  });
+  const deltaGmst = (sky2.gmstDeg - sky1.gmstDeg + 360) % 360;
+  assert.ok(
+    deltaGmst > 14.9 && deltaGmst < 15.2,
+    `Expected ~15.04°/hr GMST advance (got ${deltaGmst}°)`,
+  );
 
   // Multi-endpoint #4 (Open-Meteo fallback when OpenAQ fails) & #11 (USGS Australia fallback when GA FDSN fails)
   const mockFetch = async (url) => {
@@ -331,7 +365,11 @@ test('Phase 3B.3 Gate 3: Live client GMST clock, -0.70%/hPa, #4/#11 multi-endpoi
           features: [
             {
               id: 'us7000sa01',
-              properties: { mag: 2.8, place: '18 km NE of Hawker, SA', time: Date.now() - 600_000 },
+              properties: {
+                mag: 2.8,
+                place: '18 km NE of Hawker, SA',
+                time: Date.now() - 600_000,
+              },
               geometry: { coordinates: [138.52, -31.78, 9.4] },
             },
           ],
@@ -343,32 +381,55 @@ test('Phase 3B.3 Gate 3: Live client GMST clock, -0.70%/hPa, #4/#11 multi-endpoi
     return new Response('Service Unavailable', { status: 503 });
   };
 
-  const hazardsScanner = createRegionalHazardsScanner({ fetchImpl: mockFetch });
-  const hazards = await hazardsScanner.scan({ forceRefresh: true });
-  assert.equal(hazards.gaSeismicProvenance, PROVENANCE.LIVE_REMOTE_200);
-  assert.equal(hazards.gaSourceEndpoint, 'usgs_au_fdsn');
-  assert.ok(hazards.gaSeismic.length >= 1);
+  const prevStatelessNoCache = process.env.OLIV_STATELESS_NO_CACHE;
+  delete process.env.OLIV_STATELESS_NO_CACHE;
+  try {
+    const hazardsScanner = createRegionalHazardsScanner({
+      fetchImpl: mockFetch,
+    });
+    const hazards = await hazardsScanner.scan({ forceRefresh: true });
+    assert.equal(hazards.gaSeismicProvenance, PROVENANCE.LIVE_REMOTE_200);
+    assert.equal(hazards.gaSourceEndpoint, 'usgs_au_fdsn');
+    assert.ok(hazards.gaSeismic.length >= 1);
 
-  const anomalyScanner = createAnomalyHunterScanner({
-    fetchImpl: mockFetch,
-    regionalHazardsScanner: hazardsScanner,
-  });
-  const scan = await anomalyScanner.scan({ forceRefresh: true });
-  const f3 = scan.feeds.find((f) => f.feedNumber === 3);
-  const f4 = scan.feeds.find((f) => f.feedNumber === 4);
-  const f11 = scan.feeds.find((f) => f.feedNumber === 11);
-  assert.ok(
-    String(f3.filterGate || '').includes('-0.70%/hPa'),
-    `Expected -0.70%/hPa in #3 filterGate (got "${f3.filterGate}")`,
-  );
-  assert.equal(f4.provenance, PROVENANCE.LIVE_REMOTE_200, 'Feed #4 must resolve LIVE_REMOTE_200 via keyless Open-Meteo AQ fallback');
-  assert.equal(f11.provenance, PROVENANCE.LIVE_REMOTE_200, 'Feed #11 must resolve LIVE_REMOTE_200 via USGS Australia FDSN fallback');
+    const anomalyScanner = createAnomalyHunterScanner({
+      fetchImpl: mockFetch,
+      regionalHazardsScanner: hazardsScanner,
+    });
+    const scan = await anomalyScanner.scan({ forceRefresh: true });
+    const f3 = scan.feeds.find((f) => f.feedNumber === 3);
+    const f4 = scan.feeds.find((f) => f.feedNumber === 4);
+    const f11 = scan.feeds.find((f) => f.feedNumber === 11);
+    assert.ok(
+      String(f3.filterGate || '').includes('-0.70%/hPa'),
+      `Expected -0.70%/hPa in #3 filterGate (got "${f3.filterGate}")`,
+    );
+    assert.equal(
+      f4.provenance,
+      PROVENANCE.LIVE_REMOTE_200,
+      'Feed #4 must resolve LIVE_REMOTE_200 via keyless Open-Meteo AQ fallback',
+    );
+    assert.equal(
+      f11.provenance,
+      PROVENANCE.LIVE_REMOTE_200,
+      'Feed #11 must resolve LIVE_REMOTE_200 via USGS Australia FDSN fallback',
+    );
+  } finally {
+    if (prevStatelessNoCache === undefined) {
+      delete process.env.OLIV_STATELESS_NO_CACHE;
+    } else {
+      process.env.OLIV_STATELESS_NO_CACHE = prevStatelessNoCache;
+    }
+  }
 
   // 4D Black-Box inland elevation tsunami guard
   const inlandApp = evaluateTsunamiApplicability(-34.4385, 138.5117);
   assert.equal(inlandApp.applicable, false);
   assert.equal(inlandApp.elevationM, 43);
-  assert.equal(inlandApp.displayText, 'TSUNAMI_SHALLOW_WATER: N/A (Inland 43m)');
+  assert.equal(
+    inlandApp.displayText,
+    'TSUNAMI_SHALLOW_WATER: N/A (Inland 43m)',
+  );
 
   const inlandRings = computeWavefrontPropagationRings(-34.4385, 138.5117, 180);
   assert.equal(inlandRings.length, 3);
@@ -459,7 +520,10 @@ test('Phase 3B.3 Gate 4: OlivOntologyGraph core algorithms & 6-class buildObject
     ],
   });
   assert.equal(sub.ok, true);
-  assert.ok(sub.nodeCount >= 24 && sub.nodeCount <= 68, `Expected 24..68 nodes (got ${sub.nodeCount})`);
+  assert.ok(
+    sub.nodeCount >= 24 && sub.nodeCount <= 68,
+    `Expected 24..68 nodes (got ${sub.nodeCount})`,
+  );
   assert.ok(sub.edgeCount >= 24);
   for (const cls of ONTOLOGY_CLASS_ORDER) {
     assert.ok(
@@ -469,21 +533,33 @@ test('Phase 3B.3 Gate 4: OlivOntologyGraph core algorithms & 6-class buildObject
   }
   assert.ok(sub.globeArcs.nodes.length >= 6);
   assert.ok(sub.globeArcs.links.length >= 6);
-  assert.ok(sub.graphology.nodes.some((n) => n.key === 'scriptorium:scr-test-1'));
+  assert.ok(
+    sub.graphology.nodes.some((n) => n.key === 'scriptorium:scr-test-1'),
+  );
 
   // 4 Sealed Core Chronos Seeds byte-exact at 485,368 B
   let totalBytes = 0;
   for (const seed of CORE_CHRONOS_SEEDS) {
     const sz = statSync(path.join(THIS_DIR, 'ophis/data', seed.name)).size;
-    assert.equal(sz, seed.bytes, `${seed.name} must remain byte-exact at ${seed.bytes} B`);
+    assert.equal(
+      sz,
+      seed.bytes,
+      `${seed.name} must remain byte-exact at ${seed.bytes} B`,
+    );
     totalBytes += sz;
   }
   assert.equal(totalBytes, 485_368);
 
   // Studio PHASE 3B.3 badge & MASTER_PLAN_V3_4.md sync
-  const studioSrc = readFileSync(path.join(REPO_ROOT, 'src/oliv/chronosStudio.js'), 'utf8');
+  const studioSrc = readFileSync(
+    path.join(REPO_ROOT, 'src/oliv/chronosStudio.js'),
+    'utf8',
+  );
   assert.ok(studioSrc.includes("textContent: 'PHASE 3B.3 · 8 ENGINES'"));
-  const planMd = readFileSync(path.join(THIS_DIR, 'MASTER_PLAN_V3_4.md'), 'utf8');
+  const planMd = readFileSync(
+    path.join(THIS_DIR, 'MASTER_PLAN_V3_4.md'),
+    'utf8',
+  );
   assert.ok(planMd.includes('f20b7032') && planMd.includes('25,788'));
   assert.ok(planMd.includes('Active Gate -> Phase 3B.3'));
   assert.ok(planMd.includes('Phase 3B.3-RC1 VERIFIED'));
@@ -522,7 +598,10 @@ test('Phase 3B.3 Gate 4: OlivOntologyGraph core algorithms & 6-class buildObject
 // ══════════════════════════════════════════════════════════════════════════════
 test(
   'Phase 3B.3 Gate 5: Production Cloud Run + Headless Chrome E2E (4x2 Tools grid, Ontology Graph, Quick Guide 1-tap presets, Tab 1/4 & Mobile Nav clearance)',
-  { skip: SKIP_DIST_IN_CI ? 'dist/ not built in sharded CI' : false, timeout: 180_000 },
+  {
+    skip: SKIP_DIST_IN_CI ? 'dist/ not built in sharded CI' : false,
+    timeout: 180_000,
+  },
   async (t) => {
     const accessKey = 'phase3b3-e2e-secret-key';
     const envObj = {
@@ -570,7 +649,11 @@ test(
     const setCookie = loginRes.headers.get('set-cookie') || '';
     const cookiePair = setCookie.split(';')[0];
     assert.ok(cookiePair.startsWith('oliv_session='));
-    const authHeaders = { Cookie: cookiePair, Origin: baseUrl, Referer: `${baseUrl}/` };
+    const authHeaders = {
+      Cookie: cookiePair,
+      Origin: baseUrl,
+      Referer: `${baseUrl}/`,
+    };
 
     // Verify /api/oliv/ontology/subgraph live HTTP endpoint
     const ontoRes = await fetch(`${baseUrl}/api/oliv/ontology/subgraph`, {
@@ -588,11 +671,17 @@ test(
     const ontoJson = await ontoRes.json();
     assert.equal(ontoJson.ok, true);
     for (const cls of ONTOLOGY_CLASS_ORDER) {
-      assert.ok((ontoJson.classCounts[cls] || 0) >= 1, `HTTP /subgraph missing class ${cls}`);
+      assert.ok(
+        (ontoJson.classCounts[cls] || 0) >= 1,
+        `HTTP /subgraph missing class ${cls}`,
+      );
     }
 
     const chromePath = findChromeExecutable();
-    assert.ok(chromePath, 'Headless Chrome executable must be available for Phase 3B.3 E2E');
+    assert.ok(
+      chromePath,
+      'Headless Chrome executable must be available for Phase 3B.3 E2E',
+    );
     const browser = await puppeteer.launch({
       executablePath: chromePath,
       headless: 'new',
@@ -609,7 +698,9 @@ test(
     const consoleErrors = [];
     const failedResponses = [];
     const configurePage = async (targetPage) => {
-      targetPage.on('pageerror', (err) => pageErrors.push(String(err?.message || err)));
+      targetPage.on('pageerror', (err) =>
+        pageErrors.push(String(err?.message || err)),
+      );
       targetPage.on('response', (res) => {
         if (res.status() >= 400) {
           failedResponses.push(`${res.status()} ${res.url()}`);
@@ -647,7 +738,11 @@ test(
             contentType: 'application/json',
             body: '[]',
           });
-        } else if (u.startsWith(baseUrl) || u.startsWith('data:') || u.startsWith('blob:')) {
+        } else if (
+          u.startsWith(baseUrl) ||
+          u.startsWith('data:') ||
+          u.startsWith('blob:')
+        ) {
           req.continue();
         } else {
           req.abort();
@@ -660,19 +755,27 @@ test(
     await configurePage(page);
 
     // --- MOBILE 390x844 E2E ---
-    await page.setViewport({ width: 390, height: 844, isMobile: true, hasTouch: true });
-    await page.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+    await page.setViewport({
+      width: 390,
+      height: 844,
+      isMobile: true,
+      hasTouch: true,
+    });
+    await page.goto(`${baseUrl}/`, {
+      waitUntil: 'domcontentloaded',
+      timeout: 45_000,
+    });
     await page.waitForFunction(
       () =>
         Boolean(
           window.olivChronosStudio &&
-            window.olivH3Vault &&
-            window.olivSimulacrumScrubber &&
-            window.olivAnomalyHunter &&
-            window.olivStoryStudio &&
-            window.olivOntologyGraph &&
-            window.olivQuickGuide &&
-            window.olivOmniProbe,
+          window.olivH3Vault &&
+          window.olivSimulacrumScrubber &&
+          window.olivAnomalyHunter &&
+          window.olivStoryStudio &&
+          window.olivOntologyGraph &&
+          window.olivQuickGuide &&
+          window.olivOmniProbe,
         ),
       { timeout: 45_000 },
     );
@@ -697,13 +800,16 @@ test(
       // 1. Balanced 4x2 mobile Tools grid & stock MAP TOOLS visibility
       const toolsTabBtn =
         document.querySelector('[data-oliv-sheet="tools"]') ||
-        [...document.querySelectorAll('button')].find((b) => /^\s*Tools\s*$/i.test(b.textContent || ''));
+        [...document.querySelectorAll('button')].find((b) =>
+          /^\s*Tools\s*$/i.test(b.textContent || ''),
+        );
       toolsTabBtn?.click?.();
       await new Promise((r) => setTimeout(r, 140));
       const toolsGrid = document.getElementById('oliv-tools-secondary-grid');
       const toolsGridChildren = toolsGrid ? toolsGrid.children.length : 0;
       const toolsGridCols = toolsGrid
-        ? getComputedStyle(toolsGrid).gridTemplateColumns.trim().split(/\s+/).length
+        ? getComputedStyle(toolsGrid).gridTemplateColumns.trim().split(/\s+/)
+            .length
         : 0;
       const mapToolsEl = document.getElementById('utilities-panel');
       const mapToolsVisible = Boolean(
@@ -715,11 +821,15 @@ test(
       window.olivSimulacrumScrubber.setEpicenters([1971, 1656.5]);
       window.olivSimulacrumScrubber.setForwardYear(2040);
       await new Promise((r) => setTimeout(r, 140));
-      const scrubberRect = document.getElementById('oliv-simulacrum-scrubber')?.getBoundingClientRect();
-      const scrubberText2040 = document.getElementById('oliv-simulacrum-scrubber')?.textContent || '';
+      const scrubberRect = document
+        .getElementById('oliv-simulacrum-scrubber')
+        ?.getBoundingClientRect();
+      const scrubberText2040 =
+        document.getElementById('oliv-simulacrum-scrubber')?.textContent || '';
       document.getElementById('oliv-scrubber-step-plus')?.click?.();
       await new Promise((r) => setTimeout(r, 80));
-      const scrubberText2041 = document.getElementById('oliv-simulacrum-scrubber')?.textContent || '';
+      const scrubberText2041 =
+        document.getElementById('oliv-simulacrum-scrubber')?.textContent || '';
       const hasClickableMatchRow = Boolean(
         document.querySelector('#oliv-simulacrum-scrubber .oss-match-row'),
       );
@@ -727,15 +837,22 @@ test(
       // 3. Anomaly Hunter live client GMST clock, -0.70%/hPa, (365.25d), 7d Tab 4 Scriptorium lock, non-sports card cleanliness & VOID button lock
       await window.olivAnomalyHunter.open();
       await new Promise((r) => setTimeout(r, 140));
-      const anomalyRect = document.getElementById('oliv-anomaly-hunter-drawer')?.getBoundingClientRect();
+      const anomalyRect = document
+        .getElementById('oliv-anomaly-hunter-drawer')
+        ?.getBoundingClientRect();
       const anomalyOpenState = window.olivAnomalyHunter.getState();
-      const anomalyText = document.getElementById('oliv-anomaly-hunter-drawer')?.textContent || '';
-      const lockedConv = await window.olivAnomalyHunter.lockConvergenceToScriptorium({
-        openTab4: true,
-      });
+      const anomalyText =
+        document.getElementById('oliv-anomaly-hunter-drawer')?.textContent ||
+        '';
+      const lockedConv =
+        await window.olivAnomalyHunter.lockConvergenceToScriptorium({
+          openTab4: true,
+        });
       await new Promise((r) => setTimeout(r, 140));
-      const anomalyClosedClockActive = window.olivAnomalyHunter.getState().gmstClockActive;
-      const tab4Text = document.getElementById('oliv-chronos-studio')?.textContent || '';
+      const anomalyClosedClockActive =
+        window.olivAnomalyHunter.getState().gmstClockActive;
+      const tab4Text =
+        document.getElementById('oliv-chronos-studio')?.textContent || '';
       const lockedId = lockedConv?.id || '';
       const hasCloseOddsOnNonSports = Boolean(
         document.querySelector(
@@ -760,15 +877,19 @@ test(
       await window.olivChronosStudio.runTab1Preset('phoenix_1833_1908');
       await new Promise((r) => setTimeout(r, 160));
       const badgeText =
-        document.getElementById('oliv-chronos-status-badge')?.textContent?.trim() || '';
-      const afterXText = document.getElementById('oliv-oph-output')?.textContent || '';
+        document
+          .getElementById('oliv-chronos-status-badge')
+          ?.textContent?.trim() || '';
+      const afterXText =
+        document.getElementById('oliv-oph-output')?.textContent || '';
       const has1901AfterX = /\b1901\s*CE\b/.test(afterXText);
       const hasFormulaProv = Boolean(
         document.querySelector('#oliv-oph-output .ocs-formula-prov'),
       );
       document.getElementById('oliv-oph-zfilter-future')?.click?.();
       await new Promise((r) => setTimeout(r, 80));
-      const futureOnlyText = document.getElementById('oliv-oph-output')?.textContent || '';
+      const futureOnlyText =
+        document.getElementById('oliv-oph-output')?.textContent || '';
       const futureHas2040 = /\b2040\b/.test(futureOnlyText);
       const futureExcludes1998 = !/\b1998\s*CE\b/.test(futureOnlyText);
       window.olivChronosStudio.close();
@@ -777,7 +898,9 @@ test(
       await window.olivStoryStudio.open();
       await window.olivStoryStudio.freezeHere();
       await new Promise((r) => setTimeout(r, 120));
-      const storyRect = document.getElementById('oliv-story-studio-drawer')?.getBoundingClientRect();
+      const storyRect = document
+        .getElementById('oliv-story-studio-drawer')
+        ?.getBoundingClientRect();
       const tsunamiStatusText =
         document.getElementById('oliv-story-tsunami-status')?.textContent || '';
       window.olivStoryStudio.close();
@@ -789,7 +912,9 @@ test(
       await new Promise((r) => setTimeout(r, 180));
       const probeOntoBtn =
         document.getElementById('oliv-omni-probe-open-ontology') ||
-        document.querySelector('#oliv-omni-probe-drawer [data-action="open-ontology"]');
+        document.querySelector(
+          '#oliv-omni-probe-drawer [data-action="open-ontology"]',
+        );
       const hasProbeOntoBridge = Boolean(probeOntoBtn);
       probeOntoBtn?.click?.();
       for (let i = 0; i < 40; i += 1) {
@@ -802,7 +927,9 @@ test(
         const st = window.olivOntologyGraph.getState();
         if (st.renderer && st.renderer.isAnimating === false) break;
       }
-      const ontoRect = document.getElementById('oliv-ontology-drawer')?.getBoundingClientRect();
+      const ontoRect = document
+        .getElementById('oliv-ontology-drawer')
+        ?.getBoundingClientRect();
       const ontoState = window.olivOntologyGraph.getState();
       const nonAnchorNodeKey = window.olivOntologyGraph
         .getGraph()
@@ -810,19 +937,25 @@ test(
         ?.find((k) => k !== ontoState.anchorKey);
       if (nonAnchorNodeKey) {
         window.olivOntologyGraph.selectNode(nonAnchorNodeKey);
-        window.olivOntologyGraph.traceShortestPath(ontoState.anchorKey, nonAnchorNodeKey);
+        window.olivOntologyGraph.traceShortestPath(
+          ontoState.anchorKey,
+          nonAnchorNodeKey,
+        );
       }
       window.olivOntologyGraph.setGlobeArcsEnabled(true);
       await new Promise((r) => setTimeout(r, 80));
       const ontoStateAfter = window.olivOntologyGraph.getState();
       const exportedJson = window.olivOntologyGraph.exportGraphologyJson();
-      const idleHolds = window.__olivRenderBridge?.getActiveRenderHoldCount?.() ?? 0;
+      const idleHolds =
+        window.__olivRenderBridge?.getActiveRenderHoldCount?.() ?? 0;
       window.olivOntologyGraph.setGlobeArcsEnabled(false);
 
       // 7. Quick Guide & 1-Tap Demo Preset 3
       window.olivQuickGuide.open('overview');
       await new Promise((r) => setTimeout(r, 80));
-      const guideRect = document.getElementById('oliv-quick-guide-modal')?.getBoundingClientRect();
+      const guideRect = document
+        .getElementById('oliv-quick-guide-modal')
+        ?.getBoundingClientRect();
       document.getElementById('oliv-demo-preset-3')?.click?.();
       for (let i = 0; i < 30; i += 1) {
         await new Promise((r) => setTimeout(r, 80));
@@ -830,7 +963,8 @@ test(
         if (st.isOpen && !st.loading) break;
       }
       const preset3OpenedOntology =
-        window.olivOntologyGraph.isOpen() && window.olivOntologyGraph.getState().globeArcsEnabled;
+        window.olivOntologyGraph.isOpen() &&
+        window.olivOntologyGraph.getState().globeArcsEnabled;
       window.olivOntologyGraph.setGlobeArcsEnabled(false);
       window.olivOntologyGraph.close();
 
@@ -869,7 +1003,9 @@ test(
         ontoLoading: ontoStateAfter.loading,
         ontoError: ontoStateAfter.lastError,
         ontoNodeCount: ontoStateAfter.nodeCount,
-        ontoClassCount: Object.values(ontoStateAfter.classCounts || {}).filter((c) => c > 0).length,
+        ontoClassCount: Object.values(ontoStateAfter.classCounts || {}).filter(
+          (c) => c > 0,
+        ).length,
         ontoPathFound: Boolean(ontoStateAfter.activePath?.found),
         ontoRenderer: ontoStateAfter.renderer || null,
         ontoSettledNoIdleRaf: ontoStateAfter.renderer?.isAnimating === false,
@@ -891,16 +1027,43 @@ test(
       quickGuide: true,
     });
     if (mobileAudit.toolsGridChildren > 0) {
-      assert.equal(mobileAudit.toolsGridChildren, 8, 'Balanced 4x2 Tools grid must house 8 secondary launchers');
-      assert.equal(mobileAudit.toolsGridCols, 2, 'Tools grid must render 2 columns');
-      assert.equal(mobileAudit.mapToolsVisible, true, 'Stock MAP TOOLS must stay visible below 4x2 grid');
+      assert.equal(
+        mobileAudit.toolsGridChildren,
+        8,
+        'Balanced 4x2 Tools grid must house 8 secondary launchers',
+      );
+      assert.equal(
+        mobileAudit.toolsGridCols,
+        2,
+        'Tools grid must render 2 columns',
+      );
+      assert.equal(
+        mobileAudit.mapToolsVisible,
+        true,
+        'Stock MAP TOOLS must stay visible below 4x2 grid',
+      );
     }
     // Mobile 56px bottom nav bar clearance (844 - 56 = 788) & positive height
-    assert.ok(mobileAudit.scrubberHeight > 40 && mobileAudit.scrubberBottom <= 788, `Scrubber bottom ${mobileAudit.scrubberBottom} / height ${mobileAudit.scrubberHeight}`);
-    assert.ok(mobileAudit.anomalyHeight > 40 && mobileAudit.anomalyBottom <= 788, `Anomaly drawer bottom ${mobileAudit.anomalyBottom} / height ${mobileAudit.anomalyHeight}`);
-    assert.ok(mobileAudit.storyHeight > 40 && mobileAudit.storyBottom <= 788, `Story drawer bottom ${mobileAudit.storyBottom} / height ${mobileAudit.storyHeight}`);
-    assert.ok(mobileAudit.ontoHeight > 40 && mobileAudit.ontoBottom <= 788, `Ontology drawer bottom ${mobileAudit.ontoBottom} / height ${mobileAudit.ontoHeight} (isOpen=${mobileAudit.ontoIsOpen}, err=${mobileAudit.ontoError})`);
-    assert.ok(mobileAudit.guideHeight > 40 && mobileAudit.guideBottom <= 788, `Quick Guide modal bottom ${mobileAudit.guideBottom} / height ${mobileAudit.guideHeight}`);
+    assert.ok(
+      mobileAudit.scrubberHeight > 40 && mobileAudit.scrubberBottom <= 788,
+      `Scrubber bottom ${mobileAudit.scrubberBottom} / height ${mobileAudit.scrubberHeight}`,
+    );
+    assert.ok(
+      mobileAudit.anomalyHeight > 40 && mobileAudit.anomalyBottom <= 788,
+      `Anomaly drawer bottom ${mobileAudit.anomalyBottom} / height ${mobileAudit.anomalyHeight}`,
+    );
+    assert.ok(
+      mobileAudit.storyHeight > 40 && mobileAudit.storyBottom <= 788,
+      `Story drawer bottom ${mobileAudit.storyBottom} / height ${mobileAudit.storyHeight}`,
+    );
+    assert.ok(
+      mobileAudit.ontoHeight > 40 && mobileAudit.ontoBottom <= 788,
+      `Ontology drawer bottom ${mobileAudit.ontoBottom} / height ${mobileAudit.ontoHeight} (isOpen=${mobileAudit.ontoIsOpen}, err=${mobileAudit.ontoError})`,
+    );
+    assert.ok(
+      mobileAudit.guideHeight > 40 && mobileAudit.guideBottom <= 788,
+      `Quick Guide modal bottom ${mobileAudit.guideBottom} / height ${mobileAudit.guideHeight}`,
+    );
 
     assert.equal(mobileAudit.scrubberHas675, true);
     assert.equal(mobileAudit.scrubberHas575, true);
@@ -908,15 +1071,31 @@ test(
     assert.equal(mobileAudit.hasClickableMatchRow, true);
 
     assert.equal(mobileAudit.anomalyClockOpen, true);
-    assert.equal(mobileAudit.anomalyClockClosed, false, 'GMST timer must stop when Anomaly Hunter closes');
+    assert.equal(
+      mobileAudit.anomalyClockClosed,
+      false,
+      'GMST timer must stop when Anomaly Hunter closes',
+    );
     assert.equal(mobileAudit.anomalyHasNmdb2dp, true);
     assert.equal(mobileAudit.lockedWindowDays, 7);
     assert.equal(mobileAudit.tab4Has7d, true);
-    assert.equal(mobileAudit.hasCloseOddsOnNonSports, false, 'Close Odds/Close Line must be hidden on non-sports cards');
-    assert.equal(mobileAudit.allVoidButtonsDisabled, true, 'VOID Scriptorium cards must disable HIT/MISS/PUSH/Void buttons');
+    assert.equal(
+      mobileAudit.hasCloseOddsOnNonSports,
+      false,
+      'Close Odds/Close Line must be hidden on non-sports cards',
+    );
+    assert.equal(
+      mobileAudit.allVoidButtonsDisabled,
+      true,
+      'VOID Scriptorium cards must disable HIT/MISS/PUSH/Void buttons',
+    );
 
     assert.equal(mobileAudit.badgeText, 'PHASE 3B.3 · 8 ENGINES');
-    assert.equal(mobileAudit.has1901AfterX, false, 'Default After Latest X filter must hide pre-1908 1901 CE');
+    assert.equal(
+      mobileAudit.has1901AfterX,
+      false,
+      'Default After Latest X filter must hide pre-1908 1901 CE',
+    );
     assert.equal(mobileAudit.hasFormulaProv, true);
     assert.equal(mobileAudit.futureHas2040, true);
     assert.equal(mobileAudit.futureExcludes1998, true);
@@ -943,8 +1122,16 @@ test(
     const desktopPage = await browser.newPage();
     t.after(() => desktopPage.close().catch(() => {}));
     await configurePage(desktopPage);
-    await desktopPage.setViewport({ width: 1440, height: 900, isMobile: false, hasTouch: false });
-    await desktopPage.goto(`${baseUrl}/`, { waitUntil: 'domcontentloaded', timeout: 45_000 });
+    await desktopPage.setViewport({
+      width: 1440,
+      height: 900,
+      isMobile: false,
+      hasTouch: false,
+    });
+    await desktopPage.goto(`${baseUrl}/`, {
+      waitUntil: 'domcontentloaded',
+      timeout: 45_000,
+    });
     await desktopPage.waitForFunction(
       () => Boolean(window.olivOntologyGraph && window.olivQuickGuide),
       { timeout: 45_000 },
@@ -982,7 +1169,11 @@ test(
     });
     assert.ok(desktopAudit.nodeCount >= 24);
     assert.equal(desktopAudit.settled, true);
-    assert.deepEqual(pageErrors, [], `Unexpected page errors: ${pageErrors.join(' | ')}`);
+    assert.deepEqual(
+      pageErrors,
+      [],
+      `Unexpected page errors: ${pageErrors.join(' | ')}`,
+    );
     assert.deepEqual(
       consoleErrors,
       [],
