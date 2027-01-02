@@ -882,8 +882,12 @@ test('Phase 3B.4 Gate 3: ACMA RRL HTTP 206 PMTiles, BeaconDB POST + nr/404 fallb
         '/default/default/GoogleMapsCompatible_Level6/',
       ),
     );
+    assert.equal(
+      gibs.viirsTrueColor.id,
+      'VIIRS_NOAA21_CorrectedReflectance_TrueColor',
+    );
     assert.equal(gibs.viirsTrueColor.timeToken, '2026-12-31'); // refNow - 28h
-    assert.equal(gibs.viirsTrueColor.maximumLevel, 9);
+    assert.equal(gibs.viirsTrueColor.maximumLevel, 7);
 
     // HTTP 204 safe METAR parse (never throws SyntaxError)
     const empty204 = await parseMetarResponseSafe(

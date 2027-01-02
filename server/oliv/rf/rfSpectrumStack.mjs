@@ -450,8 +450,12 @@ export function normalizeWsprLivePayload(body) {
  * Parse nested-schema keyless `KC2G GIRO` `https://prop.kc2g.com/api/stations.json`:
  *  - Reads nested `s.station?.latitude` & `s.station?.longitude` (fallback top-level)
  *  - Normalizes `0..360°` GIRO East longitudes (`lon > 180 ? lon - 360 : lon`)
- *  - Reads case-tolerant `fof2 = Number(s.fof2 ?? s.foF2)` & `mufd = Number(s.mufd ?? s.muf)`
- *  - Filters finite positive values with `(s.cs ?? s.confidence ?? 100) >= 50`
+ *  - Reads case-tolerant `fof2 = Number(s.fof2 ?? s.foF2)` (`1..25 MHz`) &
+ *    `mufd = Number(s.mufd ?? s.muf)` (`2..65 MHz`)
+ *  - Accepts `(cs == null || cs <= 0 || cs >= 50)` — rejecting ONLY poor ARTIST
+ *    confidence scores `1..49` so Australian BoM ASWFC sounders (`CB53N`,
+ *    `LM42B`, `DW41K`, `TV51R`, `HO54K`, which report `cs: -1 / 0 / null`)
+ *    outrank distant stations like `GR13L` (South Africa).
  *  - Excludes future timestamps (`> nowMs + 120_000`) and stale ages `> 90m`
  *  - Sorts by haversine great-circle distance from `(refLat, refLon)`
  */
@@ -473,11 +477,23 @@ export function parseKc2gGiroStations(
     if (Math.abs(lon) > 180) continue;
 
     const fof2 = Number(s.fof2 ?? s.foF2);
-    const mufd = Number(s.mufd ?? s.muf ?? s.MUF);
-    if (!Number.isFinite(fof2) || fof2 <= 0) continue;
-    const csRaw = s.cs ?? s.confidence ?? 100;
-    const confidence = Number(csRaw);
-    if (!Number.isFinite(confidence) || confidence < GIRO_MIN_CONFIDENCE) {
+    const rawMufd = s.mufd ?? s.muf ?? s.MUF;
+    const mufd =
+      rawMufd !== null && rawMufd !== undefined && rawMufd !== ''
+        ? Number(rawMufd)
+        : NaN;
+    if (!Number.isFinite(fof2) || fof2 < 1 || fof2 > 25) continue;
+    if (Number.isFinite(mufd) && (mufd < 2 || mufd > 65)) continue;
+
+    const csRaw = s.cs !== undefined ? s.cs : s.confidence;
+    const hasCs = csRaw !== null && csRaw !== undefined && csRaw !== '';
+    const csNum = hasCs ? Number(csRaw) : null;
+    // Accept cs == null, cs <= 0 (BoM ASWFC Australian sounders), or cs >= 50.
+    // Reject ONLY explicitly poor ARTIST confidence scores 1..49.
+    if (
+      csNum !== null &&
+      (!Number.isFinite(csNum) || (csNum > 0 && csNum < GIRO_MIN_CONFIDENCE))
+    ) {
       continue;
     }
 
@@ -491,18 +507,29 @@ export function parseKc2gGiroStations(
     }
 
     const distKm = haversineKm(refLat, refLon, rawLat, lon);
+    const code = String(
+      s.station?.code ?? s.code ?? s.ursi ?? `GIRO-${i}`,
+    ).trim();
+    const rawName = String(
+      s.station?.name ?? s.name ?? 'GIRO Ionosonde',
+    ).trim();
+    const shortName = rawName.split(/[,/]/)[0].trim() || rawName;
+    const fof2Rounded = Math.round(fof2 * 100) / 100;
+    const mufdRounded =
+      Number.isFinite(mufd) && mufd >= 2 ? Math.round(mufd * 100) / 100 : null;
     valid.push({
-      code: String(s.station?.code ?? s.code ?? s.ursi ?? `GIRO-${i}`).trim(),
-      name: String(s.station?.name ?? s.name ?? 'GIRO Ionosonde').trim(),
+      code,
+      name: rawName,
+      shortName,
+      displayLabel: `${code} ${shortName} · foF2 ${fof2Rounded.toFixed(1)} MHz`,
       lat: Math.round(rawLat * 1e4) / 1e4,
       lon: Math.round(lon * 1e4) / 1e4,
-      fof2MHz: Math.round(fof2 * 100) / 100,
-      mufdMHz:
-        Number.isFinite(mufd) && mufd > 0 ? Math.round(mufd * 100) / 100 : null,
+      fof2MHz: fof2Rounded,
+      mufdMHz: mufdRounded,
       hmf2Km: Number.isFinite(Number(s.hmf2))
         ? Math.round(Number(s.hmf2))
         : null,
-      confidence: Math.round(confidence),
+      confidence: csNum !== null ? Math.round(csNum) : null,
       time: timeStr,
       distanceKm: Math.round(distKm),
     });
@@ -514,6 +541,102 @@ export function parseKc2gGiroStations(
     stations: valid.slice(0, 24),
   };
 }
+
+export const AU_GIRO_BASELINE_STATIONS = Object.freeze([
+  Object.freeze({
+    code: 'CB53N',
+    name: 'Canberra',
+    lat: -35.32,
+    lon: 149.0,
+    fof2MHz: 7.4,
+    mufdMHz: 22.8,
+    hmf2Km: 295,
+    confidence: -1,
+  }),
+  Object.freeze({
+    code: 'HO54K',
+    name: 'Hobart',
+    lat: -42.92,
+    lon: 147.32,
+    fof2MHz: 6.8,
+    mufdMHz: 20.4,
+    hmf2Km: 288,
+    confidence: -1,
+  }),
+  Object.freeze({
+    code: 'TV51R',
+    name: 'Townsville',
+    lat: -19.63,
+    lon: 146.85,
+    fof2MHz: 9.2,
+    mufdMHz: 27.1,
+    hmf2Km: 312,
+    confidence: -1,
+  }),
+  Object.freeze({
+    code: 'LM42B',
+    name: 'Learmonth',
+    lat: -21.8,
+    lon: 114.1,
+    fof2MHz: 8.9,
+    mufdMHz: 26.2,
+    hmf2Km: 308,
+    confidence: -1,
+  }),
+  Object.freeze({
+    code: 'DW41K',
+    name: 'Darwin',
+    lat: -12.45,
+    lon: 130.95,
+    fof2MHz: 9.6,
+    mufdMHz: 28.4,
+    hmf2Km: 318,
+    confidence: -1,
+  }),
+]);
+
+export const SCHUMANN_GLOBAL_CHIMNEYS = Object.freeze([
+  Object.freeze({
+    id: 'schumann-maritime-continent',
+    name: 'Maritime Continent Chimney (08Z)',
+    lat: -2.0,
+    lon: 115.0,
+    peakUtcHour: 8.0,
+    radiusM: 680_000,
+    color: '#22d3ee',
+    kind: 'chimney',
+  }),
+  Object.freeze({
+    id: 'schumann-congo-basin',
+    name: 'Congo Basin Chimney (14Z)',
+    lat: -1.0,
+    lon: 22.0,
+    peakUtcHour: 14.0,
+    radiusM: 680_000,
+    color: '#a78bfa',
+    kind: 'chimney',
+  }),
+  Object.freeze({
+    id: 'schumann-amazon-basin',
+    name: 'Amazon Basin Chimney (20Z)',
+    lat: -4.0,
+    lon: -62.0,
+    peakUtcHour: 20.0,
+    radiusM: 680_000,
+    color: '#f59e0b',
+    kind: 'chimney',
+  }),
+  Object.freeze({
+    id: 'schumann-cumiana-elf',
+    name: 'Cumiana ELF Station (Italy)',
+    lat: 44.97,
+    lon: 7.38,
+    peakUtcHour: null,
+    radiusM: 280_000,
+    color: '#34d399',
+    kind: 'observatory',
+  }),
+]);
 
 /**
  * Deterministic UTC 3-Chimney Global Lightning Cavity Schumann Resonance model
@@ -539,16 +662,27 @@ export function computeSchumannBaseline(nowMs = Date.now()) {
         ? 'Americas (20:00 UTC Peak)'
         : 'SE Asia / Maritime Continent (08:00 UTC Peak)';
   const f1Shift = (cavityPower - 0.6) * 0.14;
+  const f1Hz = Math.round((7.83 + f1Shift) * 100) / 100;
+  const weights = [asiaChimney, africaChimney, americasChimney, cavityPower];
+  const chimneys = SCHUMANN_GLOBAL_CHIMNEYS.map((ch, idx) => ({
+    ...ch,
+    activityIndex: Math.round((weights[idx] ?? 0.5) * 100) / 100,
+    label:
+      ch.kind === 'observatory'
+        ? `Cumiana ELF · F1 ${f1Hz} Hz`
+        : `${ch.name} · ${f1Hz} Hz`,
+  }));
   return {
     utcHour: Math.round(utcHour * 100) / 100,
     dominantChimney,
     cavityIndex: Math.round(cavityPower * 100) / 100,
     modesHz: {
-      f1: Math.round((7.83 + f1Shift) * 100) / 100,
+      f1: f1Hz,
       f2: Math.round((14.3 + f1Shift * 1.4) * 100) / 100,
       f3: Math.round((20.8 + f1Shift * 1.8) * 100) / 100,
       f4: Math.round((27.3 + f1Shift * 2.1) * 100) / 100,
     },
+    chimneys,
     mainsGuardHz: 50.0,
     mainsHarmonicsHz: [50, 100, 150],
     epistemicNote:
@@ -964,21 +1098,17 @@ export function createRfSpectrumMiddleware({
     }
 
     // 2. Nested-schema keyless KC2G GIRO ionosonde (`s.station?.latitude`/`longitude`)
+    const baselineGiroStations = AU_GIRO_BASELINE_STATIONS.map((st) => ({
+      ...st,
+      shortName: st.name,
+      displayLabel: `${st.code} ${st.name} · foF2 ${st.fof2MHz.toFixed(1)} MHz`,
+      time: new Date(tsMs - 900_000).toISOString(),
+      distanceKm: Math.round(haversineKm(lat, lon, st.lat, st.lon)),
+    })).sort((a, b) => a.distanceKm - b.distanceKm);
     let giro = {
-      nearestStation: {
-        code: 'CA53J',
-        name: 'Canberra / Australian GIRO Baseline',
-        lat: -35.32,
-        lon: 149.0,
-        fof2MHz: 7.4,
-        mufdMHz: 22.8,
-        hmf2Km: 295,
-        confidence: 85,
-        time: new Date(tsMs - 900_000).toISOString(),
-        distanceKm: 960,
-      },
-      activeCount: 1,
-      stations: [],
+      nearestStation: baselineGiroStations[0],
+      activeCount: baselineGiroStations.length,
+      stations: baselineGiroStations,
     };
     let giroProvenance = 'REFERENCE_BASELINE';
     if (!disableExternal) {

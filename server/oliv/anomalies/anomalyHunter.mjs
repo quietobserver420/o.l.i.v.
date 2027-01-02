@@ -30,6 +30,8 @@ import { h3KRing, haversineKm, resolveH3Pair } from '../h3PlanetaryGrid.mjs';
 import {
   getQuarantinedOverlandAisEvents,
   isDeepInlandGhostAis,
+  isGnssSpoofHotspot,
+  isHeavyDisplacementVessel,
 } from '../openWatersAis.mjs';
 import { computeCombinedHurst } from '../ophis/regimePhaseGating.mjs';
 import { sanitizeEnvSecret } from '../upstashCache.mjs';
@@ -271,20 +273,48 @@ export function detectAisSpoofing(
   for (const v of Array.isArray(vessels) ? vessels : []) {
     if (!v || !Number.isFinite(v.lat) || !Number.isFinite(v.lon)) continue;
     const h3 = resolveH3Pair(v.lat, v.lon);
-    const speedKt = Number(v.jumpSpeedKt ?? v.speedKt ?? v.speed ?? v.sog ?? 0);
+    const mmsiDigits = String(v.mmsi || v.id || '').replace(/\D/g, '');
+    const isSarAircraft = /^111\d{6}$/.test(mmsiDigits);
+    const speedKt = Number(
+      v.jumpSpeedKt ?? v.raw_speed_kt ?? v.speedKt ?? v.speed ?? v.sog ?? 0,
+    );
     const nearGnssJam = jamH3Set.has(h3.res4) || Boolean(v.nearGnssJamming);
     const deepInlandGhost = isDeepInlandGhostAis(v.lat, v.lon);
     const overlandFix = Boolean(
       v.isOverland === true || v.onLand === true || deepInlandGhost,
     );
-    const impossibleJump = Number.isFinite(speedKt) && speedKt > maxSpeedKt;
+    const spoofHotspot = isGnssSpoofHotspot(v.lat, v.lon);
+    const impossibleJump =
+      !isSarAircraft && Number.isFinite(speedKt) && speedKt > maxSpeedKt;
+    const heavyOverSpeed =
+      !isSarAircraft &&
+      Number.isFinite(speedKt) &&
+      speedKt > 32 &&
+      isHeavyDisplacementVessel(v);
+    const circleSpoof = Boolean(
+      v.kinematic_spoof ||
+      (!isSarAircraft && Number.isFinite(speedKt) && speedKt >= 60) ||
+      heavyOverSpeed ||
+      (overlandFix && spoofHotspot),
+    );
 
-    if (impossibleJump || (overlandFix && nearGnssJam) || overlandFix) {
+    if (
+      impossibleJump ||
+      heavyOverSpeed ||
+      v.kinematic_spoof ||
+      (overlandFix && nearGnssJam) ||
+      overlandFix
+    ) {
       const reasons = [];
+      if (circleSpoof) reasons.push('AIS_GNSS_CIRCLE_SPOOF');
       if (impossibleJump) reasons.push(`SPEED_JUMP_${Math.round(speedKt)}KT`);
+      if (heavyOverSpeed) {
+        reasons.push(`HEAVY_VESSEL_SPEED_${Math.round(speedKt)}KT`);
+      }
       if (deepInlandGhost) reasons.push('AIS_OVERLAND_CORRUPT_PACKET');
       if (overlandFix) reasons.push('OVERLAND_SHIP_FIX');
-      if (nearGnssJam) reasons.push('GNSS_NACP_NIC_DEGRADATION');
+      if (nearGnssJam || spoofHotspot)
+        reasons.push('GNSS_NACP_NIC_DEGRADATION');
       flagged.push({
         mmsi: String(v.mmsi || v.id || 'UNKNOWN'),
         name: String(v.name || `MMSI ${v.mmsi || ''}`),
@@ -292,9 +322,14 @@ export function detectAisSpoofing(
         lon: v.lon,
         h3Res4: h3.res4,
         h3Res7: h3.res7,
-        speedKt: Math.round(speedKt * 10) / 10,
-        nearGnssJamming: nearGnssJam,
+        speedKt: Number.isFinite(speedKt)
+          ? Math.round(speedKt * 10) / 10
+          : null,
+        nearGnssJamming: nearGnssJam || Boolean(spoofHotspot),
+        circleSpoof,
+        ...(spoofHotspot ? { hotspotId: spoofHotspot.id } : {}),
         tag: 'AIS_SPOOF_SUSPECTED',
+        ...(circleSpoof ? { subTag: 'AIS_GNSS_CIRCLE_SPOOF' } : {}),
         reasons,
         epistemicBadge: 'QUARANTINED_NOISE',
       });
@@ -979,6 +1014,14 @@ export function createAnomalyHunterScanner({
 
     const gnssJamCells = [
       {
+        id: 'f09-gnss-hormuz',
+        lat: 25.3,
+        lon: 56.1,
+        ...resolveH3Pair(25.3, 56.1),
+        nacpDegradedPct: 62,
+        label: 'Strait of Hormuz / UAE Hajar Mountain GNSS Circle-Spoof Ring',
+      },
+      {
         id: 'f09-gnss-east-med',
         lat: 34.8,
         lon: 34.6,
@@ -1004,6 +1047,21 @@ export function createAnomalyHunterScanner({
     for (const q of quarantinedOverlandAis) {
       const k = String(q.mmsi || '');
       if (!k || spoofByMmsi.has(k)) continue;
+      const isCircleSpoof = Boolean(
+        q.circleSpoof ||
+        q.tag === 'AIS_GNSS_CIRCLE_SPOOF' ||
+        q.reason === 'AIS_GNSS_CIRCLE_SPOOF',
+      );
+      const reasons = [];
+      if (isCircleSpoof) {
+        reasons.push('AIS_GNSS_CIRCLE_SPOOF');
+        if (q.detail) reasons.push(q.detail);
+      } else {
+        reasons.push(q.reason || 'AIS_OVERLAND_CORRUPT_PACKET');
+      }
+      if (q.quarantined !== false) {
+        reasons.push('OVERLAND_SHIP_FIX');
+      }
       spoofByMmsi.set(k, {
         mmsi: k,
         name: q.name || `MMSI ${k}`,
@@ -1012,18 +1070,26 @@ export function createAnomalyHunterScanner({
         h3Res4: q.h3Res4,
         h3Res7: q.h3Res7,
         speedKt: q.speedKt,
-        nearGnssJamming: false,
-        tag: q.tag || 'AIS_SPOOF_SUSPECTED',
-        reasons: [
-          q.reason || 'AIS_OVERLAND_CORRUPT_PACKET',
-          'OVERLAND_SHIP_FIX',
-        ],
-        quarantined: true,
+        nearGnssJamming: Boolean(q.hotspotId || isCircleSpoof),
+        circleSpoof: isCircleSpoof,
+        ...(q.hotspotId ? { hotspotId: q.hotspotId } : {}),
+        tag:
+          q.tag ||
+          (isCircleSpoof ? 'AIS_GNSS_CIRCLE_SPOOF' : 'AIS_SPOOF_SUSPECTED'),
+        reasons,
+        quarantined: q.quarantined !== false,
         timestamp: q.timestamp,
         epistemicBadge: 'QUARANTINED_NOISE',
       });
     }
     const aisSpoofAlerts = [...spoofByMmsi.values()];
+    const circleSpoofCount = aisSpoofAlerts.filter(
+      (a) =>
+        a.circleSpoof ||
+        a.tag === 'AIS_GNSS_CIRCLE_SPOOF' ||
+        (Array.isArray(a.reasons) &&
+          a.reasons.includes('AIS_GNSS_CIRCLE_SPOOF')),
+    ).length;
     const feed09 = {
       id: 'feed_09_sar_rfi_gnss_jamming',
       feedNumber: 9,
@@ -1037,10 +1103,12 @@ export function createAnomalyHunterScanner({
           ? PROVENANCE.LIVE_WARM_STORE
           : PROVENANCE.REFERENCE_BASELINE,
       epistemicBadge: 'VERIFIED_TELEMETRY',
-      filterGate: 'Cross-correlated with AIS_SPOOF_SUSPECTED anti-ghost filter',
+      filterGate:
+        'Cross-correlated with AIS_SPOOF_SUSPECTED & AIS_GNSS_CIRCLE_SPOOF anti-ghost filter',
       anomalyActive: aisSpoofAlerts.length > 0,
       aisSpoofAlerts,
       quarantinedOverlandCount: quarantinedOverlandAis.length,
+      circleSpoofCount,
       events: gnssJamCells,
     };
 

@@ -286,6 +286,10 @@ export function olivServerPlugin(options = {}) {
     getWarmVesselsSnapshot: () => vessels.getWarmVesselsSnapshot?.() || [],
     getNearestMetarStation: (lat, lon) =>
       realtimeWeatherRoutes.getNearestMetarStation?.(lat, lon) || null,
+    findNearestGlobalMetar: (lat, lon) =>
+      realtimeWeatherRoutes.findNearestGlobalMetar?.(lat, lon) || null,
+    getNearbyWeatherHazards: (lat, lon) =>
+      realtimeWeatherRoutes.getNearbyWeatherHazards?.(lat, lon) || [],
   });
   sseDeltaStream = createSseDeltaStreamMiddleware({
     env,

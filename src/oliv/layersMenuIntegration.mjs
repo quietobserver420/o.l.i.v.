@@ -96,7 +96,7 @@ export const OLIV_DATA_LAYER_DEFINITIONS = Object.freeze([
     id: 'oliv-regional-air-acars',
     section: 'Movement',
     title: 'Regional Low-Alt Air, OGN & ACARS', // i18n-ignore: O.L.I.V. layer title
-    meta: 'Multi-Hub ADS-B · Data: AvioADSB (CC BY-NC 4.0)', // i18n-ignore: O.L.I.V. layer meta
+    meta: 'Multi-Hub · Data: AvioADSB (CC BY-NC 4.0)', // i18n-ignore: O.L.I.V. layer meta
     svgKey: 'air',
     accent: '#38BDF8',
     keywords:
@@ -376,11 +376,11 @@ export const OLIV_DATA_LAYER_DEFINITIONS = Object.freeze([
     id: 'oliv-bom-rain-radar',
     section: 'Weather',
     title: 'BoM High-Zoom Rain Radar (5-6m)', // i18n-ignore: O.L.I.V. layer title
-    meta: 'BoM Radial .T. Domes · RainViewer Global', // i18n-ignore: O.L.I.V. layer meta
+    meta: '360° Global RainViewer/nowCOAST/IMERG · BoM Domes', // i18n-ignore: O.L.I.V. layer meta
     svgKey: 'radar',
     accent: '#00E5FF',
     keywords:
-      'bom rain radar buckland park idr643 idr642 adelaide capitals rainviewer doppler',
+      'bom rain radar buckland park idr643 idr642 adelaide capitals rainviewer nowcoast imerg global doppler',
     chips: [
       {
         id: 'buckland-128k',
@@ -402,7 +402,7 @@ export const OLIV_DATA_LAYER_DEFINITIONS = Object.freeze([
       },
       {
         id: 'global-z7',
-        text: 'GLOBAL Z<=7',
+        text: 'GLOBAL RADAR+IMERG',
         color: '#94A3B8',
         defaultOn: true,
       },
@@ -412,22 +412,28 @@ export const OLIV_DATA_LAYER_DEFINITIONS = Object.freeze([
     id: 'oliv-himawari-viirs-clouds',
     section: 'Weather',
     title: 'Himawari-9 & VIIRS Satellite Clouds', // i18n-ignore: O.L.I.V. layer title
-    meta: 'NASA GIBS Himawari IR L6 · VIIRS TrueColor L9', // i18n-ignore: O.L.I.V. layer meta
+    meta: '360° Global IR Mosaic · NOAA-21 VIIRS · IMERG 30m', // i18n-ignore: O.L.I.V. layer meta
     svgKey: 'satelliteCloud',
     accent: '#38BDF8',
     keywords:
-      'himawari viirs nasa gibs satellite clouds infrared truecolor weather',
+      'himawari viirs noaa21 nowcoast nasa gibs imerg global satellite clouds infrared truecolor weather',
     chips: [
       {
         id: 'himawari-ir',
-        text: 'HIMAWARI IR (10M)',
+        text: '360° GLOBAL IR',
         color: '#38BDF8',
         defaultOn: true,
       },
       {
         id: 'viirs-pass',
-        text: 'VIIRS COMPLETED PASS',
+        text: 'NOAA-21 VIIRS',
         color: '#D4AF37',
+        defaultOn: false,
+      },
+      {
+        id: 'imerg-precip',
+        text: 'IMERG 30M RAIN',
+        color: '#10B981',
         defaultOn: false,
       },
     ],
@@ -436,15 +442,15 @@ export const OLIV_DATA_LAYER_DEFINITIONS = Object.freeze([
     id: 'oliv-metar-aws-lightning',
     section: 'Weather',
     title: 'Live Surface METAR / AWS & Lightning', // i18n-ignore: O.L.I.V. layer title
-    meta: 'AviationWeather JSON · QNH hPa', // i18n-ignore: O.L.I.V. layer meta
+    meta: 'Worldwide METAR QNH hPa · Global ISIGMET', // i18n-ignore: O.L.I.V. layer meta
     svgKey: 'metar',
     accent: '#10B981',
     keywords:
-      'metar speci aws qnh hpa yped ypad yppf ypwr wind weather lightning',
+      'metar speci aws global isigmet qnh hpa yped ypad yppf ypwr wind weather lightning storms',
     chips: [
       {
         id: 'airport-metar',
-        text: 'AIRPORT METAR',
+        text: 'GLOBAL METAR',
         color: '#10B981',
         defaultOn: true,
       },
@@ -856,7 +862,20 @@ export function installLayersMenuIntegration(targetWindow = globalThis) {
     left.className = 'data-toggle-left';
     const nameEl = doc.createElement('span');
     nameEl.className = 'data-name';
-    nameEl.textContent = def.title;
+    // Phase 3B.4.1 (4): Wrap trailing parentheticals (`(5-6m)`, `(2E-T)`,
+    // `(PRD)`, `(GMST)`) in `white-space: nowrap` spans while preserving exact
+    // character-for-character ASCII `nameEl.textContent`.
+    const parenIdx = def.title.lastIndexOf('(');
+    if (parenIdx > 0 && def.title.endsWith(')')) {
+      nameEl.appendChild(doc.createTextNode(def.title.slice(0, parenIdx)));
+      const nowrapSpan = doc.createElement('span');
+      nowrapSpan.className = 'oliv-dl-nowrap';
+      nowrapSpan.style.whiteSpace = 'nowrap';
+      nowrapSpan.textContent = def.title.slice(parenIdx);
+      nameEl.appendChild(nowrapSpan);
+    } else {
+      nameEl.textContent = def.title;
+    }
     left.appendChild(nameEl);
 
     const right = doc.createElement('div');
@@ -885,6 +904,7 @@ export function installLayersMenuIntegration(targetWindow = globalThis) {
       st.active = !st.active;
       syncRowDom(row, def, st);
       applyFilterPass();
+      targetWindow.__OLIV_SYNC_ACTIVE_ONLY__?.();
       void dispatchLayerAction(def, st.active, [...st.activeChips]);
     });
 
@@ -1107,6 +1127,7 @@ export function installLayersMenuIntegration(targetWindow = globalThis) {
     } finally {
       isPatching = false;
     }
+    targetWindow.__OLIV_SYNC_ACTIVE_ONLY__?.();
     return true;
   };
 
@@ -1204,6 +1225,18 @@ export function installLayersMenuIntegration(targetWindow = globalThis) {
         } finally {
           isPatching = false;
         }
+      }
+      targetWindow.__OLIV_SYNC_ACTIVE_ONLY__?.();
+      try {
+        if (typeof targetWindow.CustomEvent === 'function') {
+          targetWindow.dispatchEvent?.(
+            new targetWindow.CustomEvent('oliv:layers-state-sync', {
+              detail: { id, active: st.active },
+            }),
+          );
+        }
+      } catch {
+        /* ignore headless CustomEvent issues */
       }
       return true;
     },

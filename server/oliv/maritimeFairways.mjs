@@ -39,7 +39,9 @@ export const MARITIME_DASHED_BLACKOUT_MIN_DIST_M = 10_000; // 10 km -> dashed ES
 export const MARITIME_CURVE_MIN_TURN_DEG = 4;
 export const MARITIME_CORNER_SMOOTH_MIN_TURN_DEG = 15;
 export const MARITIME_CORNER_SMOOTH_MAX_TURN_DEG = 115;
+export const MARITIME_OFFSHORE_HOLDING_MAX_TURN_DEG = 155;
 export const MARITIME_CORNER_SMOOTH_MIN_LEG_M = 250;
+export const MARITIME_TELEPORT_SPLIT_MAX_KT = 55;
 export const MARITIME_GEODESIC_MAX_CHORD_M = 2_000; // Stage 3.1 Gate 1B: subdivide all wake chords at <= 2 km geodesic steps
 export const MARITIME_CURVE_MIN_SUBVERTICES = 6;
 export const MARITIME_CURVE_MAX_SUBVERTICES = 8;
@@ -806,6 +808,7 @@ export function smoothWaterSafeMaritimeSegment(
     minTurnDeg = MARITIME_CURVE_MIN_TURN_DEG,
     cornerSmoothMinTurnDeg = MARITIME_CORNER_SMOOTH_MIN_TURN_DEG,
     cornerSmoothMaxTurnDeg = MARITIME_CORNER_SMOOTH_MAX_TURN_DEG,
+    offshoreHoldingMaxTurnDeg = MARITIME_OFFSHORE_HOLDING_MAX_TURN_DEG,
     cornerSmoothMinLegM = MARITIME_CORNER_SMOOTH_MIN_LEG_M,
     observedContinuityMaxDistM = OBSERVED_HARBOUR_CONTINUITY_MAX_DIST_M,
     minSubvertices = MARITIME_CURVE_MIN_SUBVERTICES,
@@ -861,8 +864,14 @@ export function smoothWaterSafeMaritimeSegment(
       segDists[i] > cornerSmoothMinLegM &&
       segTurn >= cornerSmoothMinTurnDeg &&
       segTurn <= cornerSmoothMaxTurnDeg;
+    const isWideOffshoreHoldingTurn =
+      segDists[i] > cornerSmoothMinLegM &&
+      segTurn > cornerSmoothMaxTurnDeg &&
+      segTurn <= offshoreHoldingMaxTurnDeg &&
+      !findLandCrossing(p1, p2, dataset);
     const shouldSmooth =
       (isHarbourCornerSTurn ||
+        isWideOffshoreHoldingTurn ||
         (segTurn >= minTurnDeg && segTurn <= cornerSmoothMaxTurnDeg)) &&
       segDists[i] >= 25;
     if (shouldSmooth) {
@@ -1002,6 +1011,9 @@ export function smoothWaterSafeMaritimeSegment(
 
 /**
  * Transform chronological AIS vessel points into water-respecting curved wakes:
+ *  - Phase 3B.4.1 (3A) Teleport & Overland Jump Split: breaks wake polylines
+ *    across any `> 55 kt` implied inter-fix teleport OR overland chord jump
+ *    (`isOverlandPoint`) so cyan wakes never slice across desert mountains.
  *  - Stage 3.1 Gate 1B Observed-AIS Harbour Continuity Law: NEVER drop, split,
  *    or land-clip consecutive observed AIS transponder fixes spaced `<= 6 km`
  *    apart inside narrow bays, river mouths, or channels (`GRAND WINNER 2`,
@@ -1012,8 +1024,9 @@ export function smoothWaterSafeMaritimeSegment(
  *    dashed `ESTIMATED_CHANNEL` for genuine long blackouts `> 25 min` or `> 10 km`,
  *    splitting ONLY when `dt > 12h` or no water detour exists within `3.2x` chord).
  *  - Applies AIS GPS stair-step denoiser + Centripetal Catmull-Rom smoothing on
- *    `15°..115°` turns (`> 250 m` legs) + `<= 2 km` geodesic chord subdivision
- *    so zoomed-out ocean wakes never sag below Earth's curved depth buffer.
+ *    harbour S-turns (`15°..115°`) and wide offshore holding turns (`<= 155°`,
+ *    `MARI JONE`) + `<= 2 km` geodesic chord subdivision so zoomed-out ocean
+ *    wakes never sag below Earth's curved depth buffer.
  */
 export function buildMaritimeWakeSegments(
   points = [],
@@ -1024,6 +1037,8 @@ export function buildMaritimeWakeSegments(
     dashedBlackoutMinSec = MARITIME_DASHED_BLACKOUT_MIN_SEC,
     dashedBlackoutMinDistM = MARITIME_DASHED_BLACKOUT_MIN_DIST_M,
     maxGapSplitSec = MARITIME_SPLIT_MAX_GAP_SEC,
+    maxTeleportSpeedKt = MARITIME_TELEPORT_SPLIT_MAX_KT,
+    isOverlandPoint = null,
     maxDetourRatio = MARITIME_MAX_DETOUR_RATIO,
     smoothCurves = true,
     densifyChords = true,
@@ -1037,6 +1052,24 @@ export function buildMaritimeWakeSegments(
     Number(observedContinuityMaxDistM) >= 0
       ? Number(observedContinuityMaxDistM)
       : Math.max(0, Number(minDistM) || 0);
+  const effectiveTeleportMaxKt =
+    Number.isFinite(Number(maxTeleportSpeedKt)) &&
+    Number(maxTeleportSpeedKt) > 0
+      ? Number(maxTeleportSpeedKt)
+      : MARITIME_TELEPORT_SPLIT_MAX_KT;
+  const checkOverland =
+    typeof isOverlandPoint === 'function' ? isOverlandPoint : null;
+  const chordCrossesDeepOverland = (a, b) => {
+    if (!checkOverland || !a || !b) return false;
+    if (checkOverland(a.lat, a.lon) || checkOverland(b.lat, b.lon)) return true;
+    if (Math.abs(a.lon - b.lon) > 120) return false;
+    for (const frac of [0.25, 0.5, 0.75]) {
+      const sLat = a.lat + (b.lat - a.lat) * frac;
+      const sLon = a.lon + (b.lon - a.lon) * frac;
+      if (checkOverland(sLat, sLon)) return true;
+    }
+    return false;
+  };
   const sorted = Array.isArray(points)
     ? [...points]
         .filter((p) => p && Number.isFinite(p.lat) && Number.isFinite(p.lon))
@@ -1044,10 +1077,17 @@ export function buildMaritimeWakeSegments(
     : [];
 
   if (sorted.length < 2) {
+    const cleanSingle =
+      sorted.length === 1 &&
+      !(checkOverland && checkOverland(sorted[0].lat, sorted[0].lon))
+        ? sorted
+        : [];
     return {
       segments:
-        sorted.length === 1 ? [{ kind: 'OBSERVED', points: sorted }] : [],
-      points: sorted,
+        cleanSingle.length === 1
+          ? [{ kind: 'OBSERVED', points: cleanSingle }]
+          : [],
+      points: cleanSingle,
       landCrossingsSuppressed: 0,
       harbourObservedContinuityCount: 0,
       midpointLandChecksTriggered: 0,
@@ -1057,18 +1097,25 @@ export function buildMaritimeWakeSegments(
       landSafeFallbackCount: 0,
       geodesicSubdividedCount: 0,
       splitCount: 0,
+      teleportSplitCount: 0,
+      overlandTeleportSplitCount: 0,
       crossedPolygons: [],
     };
   }
 
   const rawSegments = [];
-  let currentObserved = [sorted[0]];
+  let currentObserved =
+    checkOverland && checkOverland(sorted[0].lat, sorted[0].lon)
+      ? []
+      : [sorted[0]];
   let landCrossingsSuppressed = 0;
   let harbourObservedContinuityCount = 0;
   let midpointLandChecksTriggered = 0;
   let fairwayGuidedCount = 0;
   let estimatedChannelCount = 0;
   let splitCount = 0;
+  let teleportSplitCount = 0;
+  let overlandTeleportSplitCount = 0;
   const crossedPolygons = [];
 
   const flushObserved = () => {
@@ -1081,12 +1128,47 @@ export function buildMaritimeWakeSegments(
   for (let i = 1; i < sorted.length; i += 1) {
     const prev = sorted[i - 1];
     const next = sorted[i];
-    const dtSec = Math.max(0, (next.t || 0) - (prev.t || 0));
-    const distM = haversineMeters(prev.lat, prev.lon, next.lat, next.lon);
+    if (checkOverland && checkOverland(next.lat, next.lon)) {
+      flushObserved();
+      splitCount += 1;
+      overlandTeleportSplitCount += 1;
+      continue;
+    }
+    if (currentObserved.length === 0) {
+      currentObserved = [next];
+      continue;
+    }
+    const anchor = currentObserved[currentObserved.length - 1];
+    const dtSec = Math.max(0, (next.t || 0) - (anchor.t || 0));
+    const distM = haversineMeters(anchor.lat, anchor.lon, next.lat, next.lon);
 
     if (dtSec > maxGapSplitSec) {
       flushObserved();
       splitCount += 1;
+      currentObserved = [next];
+      continue;
+    }
+
+    // Phase 3B.4.1 (3A) — Implied inter-fix teleport speed gate (> 55 kt) &
+    // deep-overland mountain/desert chord jump gate: split cleanly instead of
+    // slicing cyan wakes across desert/mountain terrain.
+    const impliedKt =
+      dtSec > 0
+        ? (distM / dtSec) * 1.94384449244
+        : distM > 5_000
+          ? Infinity
+          : 0;
+    if (impliedKt > effectiveTeleportMaxKt && distM > 2_000) {
+      flushObserved();
+      splitCount += 1;
+      teleportSplitCount += 1;
+      currentObserved = [next];
+      continue;
+    }
+    if (chordCrossesDeepOverland(anchor, next)) {
+      flushObserved();
+      splitCount += 1;
+      overlandTeleportSplitCount += 1;
       currentObserved = [next];
       continue;
     }
@@ -1099,7 +1181,7 @@ export function buildMaritimeWakeSegments(
     let midLandCrossed = null;
     if (distM <= effectiveLandCheckMinDistM) {
       if (distM >= 1_500) {
-        midLandCrossed = findMidpointLandCrossing(prev, next, dataset);
+        midLandCrossed = findMidpointLandCrossing(anchor, next, dataset);
       }
       if (!midLandCrossed) {
         harbourObservedContinuityCount += 1;
@@ -1111,7 +1193,7 @@ export function buildMaritimeWakeSegments(
 
     // Test coastal land-mask & route through water-safe fairways as ONE
     // continuous connected wake.
-    const crossed = midLandCrossed || findLandCrossing(prev, next, dataset);
+    const crossed = midLandCrossed || findLandCrossing(anchor, next, dataset);
     if (!crossed) {
       currentObserved.push(next);
       continue;
@@ -1122,7 +1204,7 @@ export function buildMaritimeWakeSegments(
       crossedPolygons.push(crossed.id);
     }
 
-    const routed = routeWaterFairway(prev, next, {
+    const routed = routeWaterFairway(anchor, next, {
       dataset,
       maxDetourRatio: midLandCrossed
         ? Math.max(maxDetourRatio, 6.5)
@@ -1139,7 +1221,7 @@ export function buildMaritimeWakeSegments(
       for (let w = 0; w < routed.waypoints.length; w += 1) {
         const wp = routed.waypoints[w];
         const frac = (w + 1) / totalSteps;
-        const interpT = Math.round((prev.t || 0) + dtSec * frac);
+        const interpT = Math.round((anchor.t || 0) + dtSec * frac);
         currentObserved.push({
           t: interpT,
           lat: wp.lat,
@@ -1159,12 +1241,12 @@ export function buildMaritimeWakeSegments(
 
     if (routed && routed.waypoints.length > 0) {
       // Genuine long AIS blackout (dt > 25 min OR dist > 10 km) -> connected dashed ESTIMATED_CHANNEL
-      const estPoints = [prev];
+      const estPoints = [anchor];
       const totalSteps = routed.waypoints.length + 1;
       for (let w = 0; w < routed.waypoints.length; w += 1) {
         const wp = routed.waypoints[w];
         const frac = (w + 1) / totalSteps;
-        const interpT = Math.round((prev.t || 0) + dtSec * frac);
+        const interpT = Math.round((anchor.t || 0) + dtSec * frac);
         estPoints.push({
           t: interpT,
           lat: wp.lat,
@@ -1266,6 +1348,8 @@ export function buildMaritimeWakeSegments(
     landSafeFallbackCount,
     geodesicSubdividedCount,
     splitCount,
+    teleportSplitCount,
+    overlandTeleportSplitCount,
     crossedPolygons,
   };
 }

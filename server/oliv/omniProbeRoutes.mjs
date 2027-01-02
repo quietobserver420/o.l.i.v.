@@ -372,6 +372,8 @@ export function createOmniProbeMiddleware({
   getWarmFlightsSnapshot = () => [],
   getWarmVesselsSnapshot = () => [],
   getNearestMetarStation = null,
+  findNearestGlobalMetar = null,
+  getNearbyWeatherHazards = null,
 } = {}) {
   const weatherCache = new Map();
   let cachedSnapshot = null;
@@ -400,10 +402,14 @@ export function createOmniProbeMiddleware({
 
     const fallback = {
       source: 'offline_isa_fallback',
+      windSpeedKt: null,
       windSpeedKmh: null,
       windDirectionDeg: null,
       pressureMslHpa: 1013.25,
       temperatureC: null,
+      cloudCoverPct: null,
+      precipitationMm: null,
+      weatherCode: null,
       elevationM: null,
       cached: false,
     };
@@ -415,20 +421,25 @@ export function createOmniProbeMiddleware({
 
     const url =
       `https://api.open-meteo.com/v1/forecast?latitude=${lat.toFixed(4)}&longitude=${lon.toFixed(4)}` +
-      '&current=temperature_2m,pressure_msl,wind_speed_10m,wind_direction_10m&wind_speed_unit=kmh';
+      '&current=temperature_2m,pressure_msl,wind_speed_10m,wind_direction_10m,precipitation,cloud_cover,weather_code&wind_speed_unit=kn';
     try {
       const resp = await fetchImpl(url, {
         headers: { Accept: 'application/json' },
         signal: AbortSignal.timeout(OPEN_METEO_TIMEOUT_MS),
       });
       if (!resp || !resp.ok) return fallback;
-      const json = await resp.json();
+      const rawJson = await resp.json();
+      const json = Array.isArray(rawJson) ? rawJson[0] || {} : rawJson || {};
       const cur = json?.current || {};
+      const windKt = Number.isFinite(Number(cur.wind_speed_10m))
+        ? Math.round(Number(cur.wind_speed_10m) * 10) / 10
+        : null;
+      const windKmh =
+        windKt !== null ? Math.round(windKt * 1.852 * 10) / 10 : null;
       const data = {
         source: 'open-meteo',
-        windSpeedKmh: Number.isFinite(Number(cur.wind_speed_10m))
-          ? Math.round(Number(cur.wind_speed_10m) * 10) / 10
-          : null,
+        windSpeedKt: windKt,
+        windSpeedKmh: windKmh,
         windDirectionDeg: Number.isFinite(Number(cur.wind_direction_10m))
           ? Math.round(Number(cur.wind_direction_10m))
           : null,
@@ -437,6 +448,15 @@ export function createOmniProbeMiddleware({
           : 1013.25,
         temperatureC: Number.isFinite(Number(cur.temperature_2m))
           ? Math.round(Number(cur.temperature_2m) * 10) / 10
+          : null,
+        cloudCoverPct: Number.isFinite(Number(cur.cloud_cover))
+          ? Math.round(Number(cur.cloud_cover))
+          : null,
+        precipitationMm: Number.isFinite(Number(cur.precipitation))
+          ? Math.round(Number(cur.precipitation) * 100) / 100
+          : null,
+        weatherCode: Number.isFinite(Number(cur.weather_code))
+          ? Math.round(Number(cur.weather_code))
           : null,
         elevationM: Number.isFinite(Number(json?.elevation))
           ? Math.round(Number(json.elevation) * 10) / 10
@@ -455,11 +475,34 @@ export function createOmniProbeMiddleware({
   };
 
   const evaluateOmniProbe = async ({ lat, lon, elevM = null }) => {
-    const [h3, snapshot, weather] = await Promise.all([
-      resolveH3Indices(lat, lon),
-      getCsepSnapshot(),
-      fetchLocalOpenMeteo(lat, lon),
-    ]);
+    const [h3, snapshot, weather, metarStation, nearbyHazards] =
+      await Promise.all([
+        resolveH3Indices(lat, lon),
+        getCsepSnapshot(),
+        fetchLocalOpenMeteo(lat, lon),
+        (async () => {
+          if (typeof findNearestGlobalMetar === 'function') {
+            try {
+              return await findNearestGlobalMetar(lat, lon);
+            } catch {
+              /* fall back to sync cache */
+            }
+          }
+          return typeof getNearestMetarStation === 'function'
+            ? getNearestMetarStation(lat, lon)
+            : null;
+        })(),
+        (async () => {
+          if (typeof getNearbyWeatherHazards === 'function') {
+            try {
+              return await getNearbyWeatherHazards(lat, lon);
+            } catch {
+              return [];
+            }
+          }
+          return [];
+        })(),
+      ]);
     const infraIndex = loadCsepInfraIndex();
     const { csepState, infrastructure } = resolveCsepAndInfrastructure(
       lat,
@@ -486,22 +529,25 @@ export function createOmniProbeMiddleware({
         : 'wgs84_geoid_estimate';
     const sw = snapshot?.spaceWeatherG2 || {};
     const swToday = sw.today || {};
-    const metarStation =
-      typeof getNearestMetarStation === 'function'
-        ? getNearestMetarStation(lat, lon)
-        : null;
     const effectiveQnh = Number.isFinite(metarStation?.qnhHpa)
       ? metarStation.qnhHpa
       : weather.pressureMslHpa;
     const effectiveTempC = Number.isFinite(metarStation?.tempC)
       ? metarStation.tempC
       : weather.temperatureC;
+    const effectiveWindKt = Number.isFinite(metarStation?.wspdKt)
+      ? Math.round(metarStation.wspdKt * 10) / 10
+      : weather.windSpeedKt;
     const effectiveWindKmh = Number.isFinite(metarStation?.wspdKt)
       ? Math.round(metarStation.wspdKt * 1.852 * 10) / 10
       : weather.windSpeedKmh;
     const effectiveWindDir = Number.isFinite(metarStation?.wdirDeg)
       ? metarStation.wdirDeg
       : weather.windDirectionDeg;
+    const effectiveWindDirRaw = metarStation?.isVariableWind
+      ? 'VRB'
+      : effectiveWindDir;
+    const hazardsList = Array.isArray(nearbyHazards) ? nearbyHazards : [];
 
     return {
       schemaVersion: 'oliv.stage31.omni_probe.v1',
@@ -529,10 +575,16 @@ export function createOmniProbeMiddleware({
       atmosphere: {
         source: metarStation ? `metar:${metarStation.icaoId}` : weather.source,
         cached: Boolean(weather.cached),
+        windSpeedKt: effectiveWindKt,
         windSpeedKmh: effectiveWindKmh,
         windDirectionDeg: effectiveWindDir,
+        windDirectionRaw: effectiveWindDirRaw,
         qnhPressureHpa: effectiveQnh,
         temperatureC: effectiveTempC,
+        cloudCoverPct: weather.cloudCoverPct,
+        precipitationMm: weather.precipitationMm,
+        weatherCode: weather.weatherCode,
+        hazards: hazardsList,
         ...(metarStation
           ? {
               metarStation: {
@@ -541,6 +593,7 @@ export function createOmniProbeMiddleware({
                 distanceKm: metarStation.distanceKm,
                 fltCat: metarStation.fltCat,
                 qnhHpa: metarStation.qnhHpa,
+                windLabel: metarStation.windLabel || null,
               },
             }
           : {}),

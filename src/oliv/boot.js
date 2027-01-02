@@ -163,7 +163,8 @@ export function rebrandText(value) {
     .replace(/\bGEV Story\b/g, 'O.L.I.V. Story')
     .replace(/\bBack to GEV\b/g, 'Back to O.L.I.V.')
     .replace(/\bOpened in GEV\b/g, 'Opened in O.L.I.V.')
-    .replace(/\bOpen this moment in GEV\b/g, 'Open this moment in O.L.I.V.');
+    .replace(/\bOpen this moment in GEV\b/g, 'Open this moment in O.L.I.V.')
+    .replace(/\bGEV news\b/gi, 'O.L.I.V. news');
 }
 
 function rebrandSplitWordmark(container) {
@@ -1199,7 +1200,7 @@ const CREST_MENU_STYLES = `
   overflow-y: auto;
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  padding: 8px 8px 16px;
+  padding: 0 8px 14px;
   border-radius: 12px;
   border: 1px solid rgba(0, 229, 255, 0.38);
   background: rgba(8, 12, 20, 0.96);
@@ -1222,13 +1223,45 @@ const CREST_MENU_STYLES = `
 }
 
 #oliv-crest-menu .oliv-menu-kicker {
+  position: sticky;
+  top: 0;
+  z-index: 5;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
   font-size: 9.5px;
   letter-spacing: 0.16em;
   color: var(--oliv-gold, #D4AF37);
-  padding: 4px 8px 6px;
-  border-bottom: 1px solid rgba(0, 229, 255, 0.16);
-  margin-bottom: 2px;
+  background: #080c14;
+  padding: 10px 8px 8px;
+  margin: 0 -8px 4px;
+  border-bottom: 1px solid rgba(0, 229, 255, 0.18);
   flex: 0 0 auto;
+}
+
+#oliv-crest-menu .oliv-menu-close {
+  appearance: none;
+  border: 1px solid rgba(0, 229, 255, 0.34);
+  border-radius: 6px;
+  background: rgba(12, 22, 38, 0.94);
+  color: #e2e8f0;
+  font: 700 12px/1 var(--font-mono, ui-monospace, monospace);
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex: 0 0 auto;
+}
+
+#oliv-crest-menu .oliv-menu-close:hover,
+#oliv-crest-menu .oliv-menu-close:focus-visible {
+  border-color: var(--oliv-gold, #D4AF37);
+  color: var(--oliv-gold, #D4AF37);
+  outline: none;
 }
 
 #oliv-crest-menu .oliv-menu-section {
@@ -1527,8 +1560,23 @@ export function installCrestQuickMenu(
 
     const kicker = doc.createElement('div');
     kicker.className = 'oliv-menu-kicker';
+    const kickerTitle = doc.createElement('span');
+    kickerTitle.className = 'oliv-menu-kicker-title';
     // i18n-ignore: O.L.I.V. quick action menu kicker
-    kicker.textContent = 'O.L.I.V. SOVEREIGN COMMAND';
+    kickerTitle.textContent = 'O.L.I.V. SOVEREIGN COMMAND';
+    const closeBtn = createOlivNode(doc, 'button', {
+      id: 'oliv-crest-menu-close',
+      type: 'button',
+      className: 'oliv-menu-close',
+      'aria-label': 'Close O.L.I.V. command menu', // i18n-ignore: O.L.I.V. crest menu close button
+      textContent: '×', // i18n-ignore: O.L.I.V. crest menu close button
+    });
+    closeBtn.addEventListener('click', (ev) => {
+      ev.preventDefault();
+      ev.stopPropagation();
+      close();
+    });
+    kicker.append(kickerTitle, closeBtn);
     menu.appendChild(kicker);
 
     const addSectionHeader = (title) => {

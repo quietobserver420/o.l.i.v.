@@ -957,6 +957,29 @@ body[data-oliv-toast-active='true'] #global-loading-status {
     display: none !important;
   }
 
+  /* Phase 3B.4.1 (4): Hide bottom-left attribution button while any floating O.L.I.V. drawer/modal is open & suppress empty floating badges/toasts */
+  body:has(
+      #oliv-rf-spectrum-drawer:not([hidden]),
+      #oliv-omni-probe-drawer:not([hidden]),
+      #oliv-quick-guide-modal:not([hidden]),
+      #oliv-chronos-studio-modal:not([hidden]),
+      #oliv-anomaly-hunter-drawer:not([hidden]),
+      #oliv-ontology-graph-drawer:not([hidden]),
+      #oliv-simulacrum-scrubber:not([hidden]),
+      #oliv-story-studio-drawer:not([hidden]),
+      #oliv-h3-vault-drawer:not([hidden]),
+      #oliv-pins-drawer:not([hidden])
+    )
+    :is(#oliv-mobile-attribution-btn, #oliv-mobile-attribution-popover) {
+    display: none !important;
+  }
+
+  #oliv-hud-toast:empty,
+  #oliv-hud-toast-stack:empty,
+  #oliv-mobile-attribution-btn:empty {
+    display: none !important;
+  }
+
   /* ── 5. 4-Tab Drawer Isolation (Layers | Context | Tools | Visual) ── */
   #oliv-tools-chronos-launcher,
   #oliv-tools-secondary-grid {
@@ -1349,7 +1372,9 @@ function isTimelineLive(timelineEl) {
 }
 
 function isLayerRowActive(row) {
-  const btn = row?.querySelector?.('.data-toggle-btn');
+  const btn = row?.querySelector?.(
+    '.data-toggle-btn, [data-oliv-role="toggle"]',
+  );
   if (!btn) return false;
   return (
     btn.classList?.contains('active') ||
@@ -2005,7 +2030,7 @@ export function installOlivMobileUx(targetWindow = globalThis) {
       btn.setAttribute('aria-label', 'Data attribution'); // i18n-ignore: O.L.I.V. mobile UX
       btn.setAttribute('aria-expanded', 'false');
       btn.setAttribute('aria-controls', 'oliv-mobile-attribution-popover');
-      btn.textContent = 'ⓘ'; // i18n-ignore: O.L.I.V. mobile UX
+      btn.appendChild(createOlivIconSpan(doc, 'info', 'oliv-svg-icon'));
       btn.addEventListener('click', (event) => {
         event.stopPropagation();
         setAttributionOpen(!attributionOpen);
@@ -3048,6 +3073,13 @@ export function installOlivMobileUx(targetWindow = globalThis) {
   };
   attachUndoToastObserver();
   targetWindow.__OLIV_SYNC_TOP_LEFT_TOASTS__ = syncCctvViewshedToastTuck;
+  targetWindow.__OLIV_SYNC_ACTIVE_ONLY__ = syncLayersFilter;
+  listen(targetWindow, 'oliv:layer-toggle', () => {
+    syncLayersFilter();
+  });
+  listen(targetWindow, 'oliv:layers-state-sync', () => {
+    syncLayersFilter();
+  });
   listen(targetWindow, 'gev:entity-selected', (ev) => {
     const lid = String(
       ev?.detail?.layerId || ev?.detail?.layer || ev?.detail?.kind || '',

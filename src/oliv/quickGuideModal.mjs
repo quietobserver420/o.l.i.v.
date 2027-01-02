@@ -129,6 +129,9 @@ const GUIDE_STYLES = `
   flex-direction: column;
   gap: 10px;
 }
+.oliv-qg-presets[hidden] {
+  display: none !important;
+}
 .oliv-qg-presets {
   display: flex;
   flex-direction: column;
@@ -202,7 +205,8 @@ const GUIDE_STYLES = `
 }
 .oliv-qg-steps {
   margin: 2px 0 0;
-  padding-left: 16px;
+  padding-left: 0;
+  list-style: none;
   display: flex;
   flex-direction: column;
   gap: 4px;
@@ -371,17 +375,17 @@ const GUIDE_SECTIONS = Object.freeze({
     id: 'layers',
     tabLabel: 'Layers & Weather',
     howTitle:
-      'Native DATA LAYERS, Full-Hemisphere AIS, GTFS-RT, AEMO SA1 & Cosine BoM Radar', // i18n-ignore: Field Manual section title
+      'Native DATA LAYERS, Worldwide Live Weather Drape, 3D Metro + ARTC Rail & AIS', // i18n-ignore: Field Manual section title
     howBody:
-      'Mounts 20 native-styled O.L.I.V. rows (20x20 inline SVGs, expandable sub-filter chips, search & Active Only lockstep) across Movement, Infrastructure, RF/Spectrum/Ionosphere, Events, Weather, and Chronos/Sky/Archives. Open Waters AIS enforces Feb-2027 User-Agent headers, ITU-R M.1371 sentinel filtering (511/360/102.3 -> null), monotonic position_at ordering, and 8-corridor full-hemisphere warm reads up to 2,500 hulls. Weather combines cosine-exact radial-only BoM .T. domes (dLat = R/111.132, dLon = R/(111.320*cos(lat))), RainViewer z <= 7, NASA GIBS default-time Himawari-L6 IR & completed-pass (now-28h) VIIRS-L9 TrueColor, and 204-safe METAR/QNH.',
+      'Mounts 20 native-styled O.L.I.V. rows (20x20 inline SVGs, expandable sub-filter chips, search & Active Only lockstep) across Movement, Infrastructure, RF/Spectrum/Ionosphere, Events, Weather, and Chronos/Sky/Archives. All worldwide weather & BoM radar imagery routes through same-origin /api/oliv/weather/* (NOAA nowCOAST OGC GeoServer WMS 1.3.0, RainViewer v2 hash-path color-2, NASA GIBS IMERG 30m & NOAA-21 VIIRS TrueColor, timestamp-resolved BoM .T. 512x512 domes, global bbox METARs with inHg->hPa & VRB wind, and global ISIGMET polygons) draped safely onto both the Globe and Cesium 3D Tilesets. Urban Adelaide Metro vehicles delegate cleanly to stock 3D Transit + Rail while adding ARTC standard-gauge mainline consists.',
     playbook: [
-      '1. Open DATA LAYERS, type keywords (e.g. "acma", "radar", "gtfs", "sa1") in the search box, or toggle Active Only to filter both stock and O.L.I.V. rows together.',
-      '2. Enable AU Live Transit & Arterial Flow for 15s Adelaide Metro binary/debug GTFS-RT vehicles plus diurnal SA highway flow, or Critical Infrastructure & SA1 Grid for keyless 5m AEMO SA1 MW & $/MWh.',
-      '3. Enable BoM High-Zoom Rain Radar (IDR643 Buckland Park 128 km + global RainViewer z<=7), Himawari-9 & VIIRS Satellite Clouds, and Live Surface METAR (YPED/YPAD/YPPF/YPWR).',
-      '4. Click any enabled layer sub-chips (e.g. ADELAIDE METRO, GLIDERS & UAV, AMSA LANES, HIMAWARI IR, VIIRS COMPLETED PASS) to refine clutter in real time.',
+      '1. Open DATA LAYERS, type keywords (e.g. "acma", "radar", "imerg", "gtfs", "sa1") in the search box, or toggle Active Only to filter stock and O.L.I.V. rows together.',
+      '2. Enable AU Live Transit & Arterial Flow to sync stock 3D Adelaide Metro Transit + Rail alongside ARTC mainline consists (The Ghan, Indian Pacific, interstate freight) and clean tap-only SA highway flow.',
+      '3. Enable BoM High-Zoom Rain Radar (360° global RainViewer/nowCOAST/IMERG + BoM domes), Himawari-9 & VIIRS Satellite Clouds (360° IR + NOAA-21 VIIRS), and Live Surface METAR / AWS & Lightning (global METAR QNH + ISIGMET storm polygons).',
+      '4. Click any enabled layer sub-chips (e.g. GLOBAL RADAR+IMERG, 360° GLOBAL IR, NOAA-21 VIIRS, STORM/LIGHTNING) to refine overlays anywhere on Earth.',
     ],
     signalKey:
-      'Signal vs. Noise: Never apply radial rangeKm geometry to non-radial national composites (IDR00004 is explicitly excluded). VIIRS uses now-28h completed UTC passes so Australian daytime views never show black un-orbited swaths. On METAR, HTTP 204 empty windows degrade cleanly to Open-Meteo/baseline QNH without crashing. Overland S-AIS packets > 5.5 km inland are quarantined and AIS 102.3 kt / 511° sentinels are stripped.',
+      'Signal vs. Noise: Never apply radial rangeKm geometry to non-radial national composites (IDR00004 is explicitly excluded). NOAA-21 VIIRS uses now-28h completed UTC passes so daytime views avoid black un-orbited swaths. Worldwide METARs normalize US inHg altimeters into true hPa and backfill quiet airfields via Open-Meteo without dropping live NOAA provenance. Overland Hormuz/outback S-AIS mountain spoofs and >= 60 kt kinematic glitches are quarantined into Anomaly Hunter Domain 3.',
   },
 });
 
@@ -513,6 +517,7 @@ export function installQuickGuideModal(targetWindow = globalThis) {
   const renderSection = () => {
     const body = refs.body;
     const tabsRow = refs.tabsRow;
+    const presetsBox = refs.presetsBox;
     if (!body || !tabsRow) return;
 
     for (const btn of tabsRow.querySelectorAll('.oliv-qg-tab')) {
@@ -520,6 +525,22 @@ export function installQuickGuideModal(targetWindow = globalThis) {
         'aria-pressed',
         String(btn.getAttribute('data-section') === activeSection),
       );
+    }
+
+    // Phase 3B.4.1 (4): Show all 6 demos on Overview, tab-matched demos on
+    // specific tabs, and hide .oliv-qg-presets completely (display:none)
+    // whenever a tab renders 0 demo buttons (eliminates ghost border stub).
+    if (presetsBox) {
+      let visibleDemos = 0;
+      for (const btn of presetsBox.querySelectorAll('.oliv-qg-preset-btn')) {
+        const owner = btn.getAttribute('data-preset-section') || '';
+        const showBtn = activeSection === 'overview' || owner === activeSection;
+        btn.hidden = !showBtn;
+        btn.style.display = showBtn ? '' : 'none';
+        if (showBtn) visibleDemos += 1;
+      }
+      presetsBox.hidden = visibleDemos === 0;
+      presetsBox.style.display = visibleDemos === 0 ? 'none' : '';
     }
 
     const sec = GUIDE_SECTIONS[activeSection] || GUIDE_SECTIONS.overview;
@@ -615,7 +636,7 @@ export function installQuickGuideModal(targetWindow = globalThis) {
     const kicker = doc.createElement('div');
     kicker.className = 'oliv-qg-kicker';
     // i18n-ignore: O.L.I.V. Quick Guide kicker
-    kicker.textContent = 'PHASE 3B.4 · 3-TIER OPERATOR FIELD MANUAL';
+    kicker.textContent = 'PHASE 3B.4.1 · 3-TIER OPERATOR FIELD MANUAL';
     const title = doc.createElement('div');
     title.className = 'oliv-qg-title';
     // i18n-ignore: O.L.I.V. Quick Guide title
@@ -646,6 +667,7 @@ export function installQuickGuideModal(targetWindow = globalThis) {
       tab.addEventListener('click', () => {
         activeSection = secId;
         renderSection();
+        if (refs.root) refs.root.scrollTop = 0;
       });
       tabsRow.appendChild(tab);
     }
@@ -657,6 +679,7 @@ export function installQuickGuideModal(targetWindow = globalThis) {
 
     // 6 One-Tap Live Interactive Demo Presets
     const presetsBox = doc.createElement('div');
+    presetsBox.id = 'oliv-quick-guide-presets';
     presetsBox.className = 'oliv-qg-presets';
     const presetsLbl = doc.createElement('div');
     presetsLbl.className = 'oliv-qg-section-label';
@@ -668,24 +691,28 @@ export function installQuickGuideModal(targetWindow = globalThis) {
       {
         btnId: 'oliv-demo-preset-1',
         presetId: 'demo_1_phoenix_year_scale',
+        section: 'chronos',
         label: 'Run Demo 1: Phoenix 1764–1908 → 1971/1998/2040 Year Scale', // i18n-ignore: O.L.I.V. Demo Preset 1
         tag: 'TAB 1', // i18n-ignore: O.L.I.V. preset tag
       },
       {
         btnId: 'oliv-demo-preset-2',
         presetId: 'demo_2_scrubber_2040_pelee',
+        section: 'scrubber',
         label: 'Run Demo 2: 4D Scrubber 2040 ↔ 1902 Pelée Mirror', // i18n-ignore: O.L.I.V. Demo Preset 2
         tag: '2E-T', // i18n-ignore: O.L.I.V. preset tag
       },
       {
         btnId: 'oliv-demo-preset-3',
         presetId: 'demo_3_mallala_ontology_arcs',
+        section: 'ontology',
         label: 'Run Demo 3: Mallala HQ 6-Class Object Ontology & 3D Globe Arcs', // i18n-ignore: O.L.I.V. Demo Preset 3
         tag: 'LINK+3D', // i18n-ignore: O.L.I.V. preset tag
       },
       {
         btnId: 'oliv-demo-preset-4',
         presetId: 'demo_4_giza_sidereal_apex',
+        section: 'anomaly',
         label:
           'Run Demo 4: Giza–Nazca–Angkor Great-Circle & Sidereal Apex Check', // i18n-ignore: O.L.I.V. Demo Preset 4
         tag: 'GMST', // i18n-ignore: O.L.I.V. preset tag
@@ -693,6 +720,7 @@ export function installQuickGuideModal(targetWindow = globalThis) {
       {
         btnId: 'oliv-demo-preset-5',
         presetId: 'demo_5_mallala_rf_wspr',
+        section: 'rf',
         label:
           'Run Demo 5: Mallala Cell/Microwave RF & VK5 HF Ionospheric Skip', // i18n-ignore: O.L.I.V. Demo Preset 5
         tag: 'RF+HF', // i18n-ignore: O.L.I.V. preset tag
@@ -700,8 +728,9 @@ export function installQuickGuideModal(targetWindow = globalThis) {
       {
         btnId: 'oliv-demo-preset-6',
         presetId: 'demo_6_adelaide_transit_weather',
+        section: 'layers',
         label:
-          'Run Demo 6: Adelaide Metro Live GTFS-RT + BoM Buckland Park Weather & METAR', // i18n-ignore: O.L.I.V. Demo Preset 6
+          'Run Demo 6: 3D Adelaide Metro + ARTC Rail & Worldwide Live Weather Drape', // i18n-ignore: O.L.I.V. Demo Preset 6
         tag: 'LIVE+WX', // i18n-ignore: O.L.I.V. preset tag
       },
     ];
@@ -712,6 +741,7 @@ export function installQuickGuideModal(targetWindow = globalThis) {
         type: 'button',
         className: 'oliv-qg-preset-btn',
       });
+      btn.setAttribute('data-preset-section', p.section);
       const left = doc.createElement('span');
       left.textContent = p.label;
       const right = doc.createElement('span');
@@ -729,7 +759,7 @@ export function installQuickGuideModal(targetWindow = globalThis) {
     contentWrap.append(presetsBox, body);
     root.append(stickyBar, contentWrap);
     doc.body.appendChild(root);
-    refs = { root, stickyBar, tabsRow, body };
+    refs = { root, stickyBar, tabsRow, presetsBox, body };
     renderSection();
     return root;
   };

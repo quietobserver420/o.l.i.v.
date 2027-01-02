@@ -359,19 +359,59 @@ export function installOmniProbe(targetWindow = globalThis, options = {}) {
         : `${infra.combinedIndexedNodes ?? infra.totalIndexedNodes ?? 42236} nodes indexed`,
     );
 
-    // 5. Local Atmosphere (Open-Meteo) & ENG_08 G2+ Bartels Space Weather
+    // 5. Local Atmosphere (Global Open-Meteo / METAR / ISIGMET) & ENG_08 G2+ Bartels Space Weather
     const atm = payload.atmosphere || {};
     const sw = payload.spaceWeather || {};
-    const windText =
-      Number.isFinite(atm.windSpeedKmh) && Number.isFinite(atm.windDirectionDeg)
+    const windDirLabel =
+      atm.windDirectionRaw === 'VRB'
+        ? 'VRB'
+        : Number.isFinite(atm.windDirectionDeg)
+          ? `${atm.windDirectionDeg}°`
+          : null;
+    const windText = Number.isFinite(atm.windSpeedKt)
+      ? `Wind ${atm.windSpeedKt} kt${windDirLabel ? ` @ ${windDirLabel}` : ''}`
+      : Number.isFinite(atm.windSpeedKmh) &&
+          Number.isFinite(atm.windDirectionDeg)
         ? `Wind ${atm.windSpeedKmh} km/h @ ${atm.windDirectionDeg}°`
         : 'Wind --';
+    const tempPart = Number.isFinite(atm.temperatureC)
+      ? `${atm.temperatureC}°C`
+      : null;
+    const cloudPart = Number.isFinite(atm.cloudCoverPct)
+      ? `Cloud ${atm.cloudCoverPct}%`
+      : null;
+    const precipPart = Number.isFinite(atm.precipitationMm)
+      ? `Precip ${atm.precipitationMm} mm`
+      : null;
+    const metarPart = atm.metarStation?.icaoId
+      ? `METAR ${atm.metarStation.icaoId} (${atm.metarStation.distanceKm} km)`
+      : null;
+    const hazardPart =
+      Array.isArray(atm.hazards) && atm.hazards.length > 0
+        ? `ISIGMET: ${atm.hazards[0].label}`
+        : null;
+    const primaryAtm = [
+      tempPart,
+      windText,
+      `QNH ${atm.qnhPressureHpa ?? 1013.25} hPa`,
+    ]
+      .filter(Boolean)
+      .join(' · ');
+    const subAtm = [
+      cloudPart,
+      precipPart,
+      metarPart,
+      hazardPart,
+      `ENG_08 Bartels: ${sw.status || 'QUIET'} (${sw.bartelsScore ?? 0}/${sw.thresholdQ80 ?? 1.13})`,
+    ]
+      .filter(Boolean)
+      .join(' · ');
     appendSliceCard(
       doc,
       bodyEl,
       '5 · ATMOSPHERE & ENG_08 BARTELS', // i18n-ignore: O.L.I.V. omni-probe
-      `${windText} · QNH ${atm.qnhPressureHpa ?? 1013.25} hPa`,
-      `ENG_08 G2+ Bartels: ${sw.status || 'QUIET'} (score ${sw.bartelsScore ?? 0} / Q80 ${sw.thresholdQ80 ?? 1.13})`,
+      primaryAtm,
+      subAtm,
     );
   };
 

@@ -6985,13 +6985,17 @@ export function createCraftTracksMiddleware({
 
     const fairway =
       !effectiveSuppressWake && activeVesselPoints.length >= 2
-        ? buildMaritimeWakeSegments(activeVesselPoints)
+        ? buildMaritimeWakeSegments(activeVesselPoints, {
+            isOverlandPoint: isDeepInlandGhostAis,
+          })
         : {
             segments: [],
             landCrossingsSuppressed: 0,
             estimatedChannelCount: 0,
             denoisedJitterCount: 0,
             splitCount: 0,
+            teleportSplitCount: 0,
+            overlandTeleportSplitCount: 0,
             crossedPolygons: [],
           };
 

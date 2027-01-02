@@ -482,7 +482,228 @@ const DEEP_INLAND_CONTINENTAL_POLYGONS = Object.freeze([
       [-10.5, -67.5],
     ]),
   }),
+  // Phase 3B.4.1 (3A) — UAE / Musandam / Hajar Mountains inland of Persian Gulf
+  // (Dubai/Sharjah/RAK) & Gulf of Oman (Fujairah/Khor Fakkan) coastlines:
+  // quarantines Strait of Hormuz mountain GNSS circle-spoofing rings (`25.3°N, 56.1°E`,
+  // SADAH SILVER, ALFAISALIAH, TIAN SHAN, PHENOM 20, ALMAJD I, KPS ORKA SULTAN, MACKEREL ANN)
+  // while leaving Persian Gulf, Strait of Hormuz, and Fujairah anchorages open.
+  Object.freeze({
+    id: 'uae_musandam_hajar_mountains',
+    minLat: 24.0,
+    maxLat: 26.05,
+    minLon: 55.55,
+    maxLon: 56.28,
+    ring: Object.freeze([
+      [24.0, 55.55],
+      [24.0, 56.22],
+      [24.85, 56.26],
+      [25.55, 56.28],
+      [26.05, 56.25],
+      [26.05, 56.06],
+      [25.68, 55.92],
+      [25.38, 55.66],
+      [24.85, 55.55],
+    ]),
+  }),
+  // Red Sea / Sinai Peninsula interior (inset from Gulf of Suez, Gulf of Aqaba, and Suez Canal)
+  Object.freeze({
+    id: 'red_sea_sinai_interior',
+    minLat: 28.15,
+    maxLat: 30.65,
+    minLon: 33.15,
+    maxLon: 34.45,
+    ring: Object.freeze([
+      [28.15, 33.75],
+      [28.6, 34.3],
+      [29.6, 34.45],
+      [30.65, 34.25],
+      [30.65, 33.15],
+      [29.4, 33.25],
+      [28.6, 33.45],
+    ]),
+  }),
+  // Eastern Mediterranean — Cyprus Troodos mountain interior
+  Object.freeze({
+    id: 'eastern_med_cyprus_interior',
+    minLat: 34.9,
+    maxLat: 35.22,
+    minLon: 32.72,
+    maxLon: 33.48,
+    ring: Object.freeze([
+      [34.9, 32.75],
+      [34.92, 33.45],
+      [35.2, 33.48],
+      [35.22, 32.72],
+    ]),
+  }),
+  // Eastern Mediterranean — Levant inland desert/plateau
+  Object.freeze({
+    id: 'eastern_med_levant_interior',
+    minLat: 31.5,
+    maxLat: 36.2,
+    minLon: 36.2,
+    maxLon: 40.5,
+    ring: Object.freeze([
+      [31.5, 36.2],
+      [31.5, 40.5],
+      [36.2, 40.5],
+      [36.2, 36.4],
+      [34.2, 36.2],
+    ]),
+  }),
+  // Black Sea / Crimea Peninsula inland interior
+  Object.freeze({
+    id: 'black_sea_crimea_interior',
+    minLat: 45.0,
+    maxLat: 45.75,
+    minLon: 33.75,
+    maxLon: 35.25,
+    ring: Object.freeze([
+      [45.0, 33.8],
+      [45.05, 35.15],
+      [45.6, 35.25],
+      [45.75, 33.9],
+      [45.4, 33.75],
+    ]),
+  }),
+  // Baltic / Kaliningrad & Lithuania inland interior
+  Object.freeze({
+    id: 'baltic_kaliningrad_interior',
+    minLat: 54.2,
+    maxLat: 56.2,
+    minLon: 21.4,
+    maxLon: 25.5,
+    ring: Object.freeze([
+      [54.2, 21.4],
+      [54.2, 25.5],
+      [56.2, 25.5],
+      [56.2, 21.8],
+      [55.2, 21.4],
+    ]),
+  }),
 ]);
+
+export const AIS_HEAVY_SHIP_MAX_SPEED_KT = 32;
+export const AIS_SURFACE_HARD_MAX_SPEED_KT = 60;
+
+const GNSS_SPOOF_HOTSPOTS = Object.freeze([
+  Object.freeze({
+    id: 'strait_of_hormuz_uae',
+    label: 'UAE / Strait of Hormuz GNSS Circle-Spoof Zone',
+    minLat: 22.5,
+    maxLat: 27.2,
+    minLon: 52.0,
+    maxLon: 59.0,
+  }),
+  Object.freeze({
+    id: 'red_sea_sinai',
+    label: 'Red Sea / Sinai GNSS Spoofing Corridor',
+    minLat: 12.5,
+    maxLat: 31.5,
+    minLon: 32.0,
+    maxLon: 44.5,
+  }),
+  Object.freeze({
+    id: 'eastern_med_levant',
+    label: 'Eastern Mediterranean GNSS Spoofing Zone',
+    minLat: 31.0,
+    maxLat: 36.8,
+    minLon: 32.0,
+    maxLon: 40.8,
+  }),
+  Object.freeze({
+    id: 'black_sea_crimea',
+    label: 'Black Sea / Crimea GNSS Spoofing Zone',
+    minLat: 43.5,
+    maxLat: 46.5,
+    minLon: 31.5,
+    maxLon: 38.0,
+  }),
+  Object.freeze({
+    id: 'baltic_kaliningrad',
+    label: 'Baltic / Kaliningrad GNSS Interference Zone',
+    minLat: 53.5,
+    maxLat: 57.5,
+    minLon: 18.0,
+    maxLon: 26.0,
+  }),
+]);
+
+export function isGnssSpoofHotspot(lat, lon) {
+  const nLat = finiteNum(lat);
+  const nLon = finiteNum(lon);
+  if (nLat === null || nLon === null) return null;
+  for (let i = 0; i < GNSS_SPOOF_HOTSPOTS.length; i += 1) {
+    const z = GNSS_SPOOF_HOTSPOTS[i];
+    if (
+      nLat >= z.minLat &&
+      nLat <= z.maxLat &&
+      nLon >= z.minLon &&
+      nLon <= z.maxLon
+    ) {
+      return z;
+    }
+  }
+  return null;
+}
+
+export function isHeavyDisplacementVessel(row = {}) {
+  const rawType = String(row?.type ?? row?.ship_type ?? '').trim();
+  const numeric = /^\d{1,3}$/.test(rawType) ? Number(rawType) : NaN;
+  if (Number.isFinite(numeric) && numeric >= 70 && numeric <= 89) return true;
+  const combined =
+    `${rawType} ${row?.type_specific ?? ''} ${row?.name ?? ''}`.toLowerCase();
+  return /tanker|cargo|bulk|carrier|container|lng|lpg|oil|crude|powership|\bkps\b/.test(
+    combined,
+  );
+}
+
+/**
+ * Phase 3B.4.1 (3A) — Vessel-class surface kinematic sanity gate:
+ *  - Any non-SAR-aircraft MMSI (`!/^111\d{6}$/`) reporting `SOG >= 60 kt`
+ *    (`PLUTO 100 kt`, `DTA 12 100 kt`) -> sanitize speed to `null` & flag spoof.
+ *  - Tankers, cargo vessels, bulkers, and powerships reporting `SOG > 32 kt`
+ *    (`SADAH SILVER 38.8 kt`, `KPS ORKA SULTAN`) -> sanitize speed & flag spoof.
+ */
+export function evaluateAisKinematicSanity(row = {}) {
+  const mmsiDigits = String(row?.mmsi ?? '').replace(/\D/g, '');
+  const isSarAircraft = /^111\d{6}$/.test(mmsiDigits);
+  const speed = finiteNum(row?.speed ?? row?.sog ?? row?.speedKt);
+  if (isSarAircraft || speed === null || speed < 0) {
+    return {
+      spoofed: false,
+      sanitizeSpeed: false,
+      reason: null,
+      detail: null,
+      rawSpeedKt: speed,
+    };
+  }
+  if (speed >= AIS_SURFACE_HARD_MAX_SPEED_KT) {
+    return {
+      spoofed: true,
+      sanitizeSpeed: true,
+      reason: 'AIS_GNSS_CIRCLE_SPOOF',
+      detail: 'IMPOSSIBLE_SURFACE_SPEED_GE_60KT',
+      rawSpeedKt: speed,
+    };
+  }
+  if (isHeavyDisplacementVessel(row) && speed > AIS_HEAVY_SHIP_MAX_SPEED_KT) {
+    return {
+      spoofed: true,
+      sanitizeSpeed: true,
+      reason: 'AIS_GNSS_CIRCLE_SPOOF',
+      detail: 'HEAVY_VESSEL_SPEED_GT_32KT',
+      rawSpeedKt: speed,
+    };
+  }
+  return {
+    spoofed: false,
+    sanitizeSpeed: false,
+    reason: null,
+    detail: null,
+    rawSpeedKt: speed,
+  };
+}
 
 function pointInRing(lat, lon, ring) {
   let inside = false;
@@ -500,11 +721,11 @@ function pointInRing(lat, lon, ring) {
 }
 
 /**
- * Phase 3B.3.1 (2A) — Fast, Deterministic, Harbour-Safe Overland S-AIS Ghost Detector.
- * Returns `true` ONLY when `(lat, lon)` lies deeply inside a continental landmass
- * (`> 5.5 km` inland) AND outside every navigable harbour, estuary, river, and canal
- * corridor (Port Phillip/Yarra/Swanson Dock/Corio Bay, Port Adelaide/Gulf St Vincent/
- * Spencer Gulf, Sydney, Brisbane, Swan, Derwent, Suez, Panama, Rhine/Danube, Great Lakes).
+ * Phase 3B.3.1 (2A) / Phase 3B.4.1 (3A) — Fast, Deterministic, Harbour-Safe
+ * Overland S-AIS Ghost & Hormuz/Med/Crimea/Baltic Mountain Spoof Detector.
+ * Returns `true` ONLY when `(lat, lon)` lies inside a deep continental interior
+ * or high-res spoof-corridor mountain landmass AND outside every navigable
+ * harbour, estuary, river, and canal corridor.
  */
 export function isDeepInlandGhostAis(lat, lon) {
   const nLat = finiteNum(lat);
@@ -540,17 +761,38 @@ const QUARANTINED_OVERLAND_AIS_MAX = 128;
 const quarantinedOverlandAisRing = new Map();
 
 /**
- * Record a quarantined deep-inland S-AIS ghost packet in the bounded ring buffer
- * consumed by `anomalyHunter.mjs` (`AIS_SPOOF_SUSPECTED` / `AIS_OVERLAND_CORRUPT_PACKET`).
+ * Record a quarantined deep-inland S-AIS ghost packet or GNSS circle-spoof /
+ * impossible-kinematics event in the bounded ring buffer consumed by
+ * `anomalyHunter.mjs` Domain 3 (`AIS_SPOOF_SUSPECTED` / `AIS_GNSS_CIRCLE_SPOOF`).
  */
-export function recordQuarantinedOverlandAisEvent(row, nowMs = Date.now()) {
+export function recordQuarantinedOverlandAisEvent(
+  row,
+  nowMs = Date.now(),
+  options = {},
+) {
   if (!row || !Number.isFinite(row.lat) || !Number.isFinite(row.lon)) {
     return null;
   }
   const mmsi = String(row.mmsi || row.id || 'UNKNOWN');
   const h3 = resolveH3Pair(row.lat, row.lon);
   const tsMs = Number.isFinite(nowMs) ? nowMs : Date.now();
-  const speedKt = finiteNum(row.speed ?? row.speedKt ?? row.sog);
+  const speedKt = finiteNum(
+    row.raw_speed_kt ?? row.speed ?? row.speedKt ?? row.sog,
+  );
+  const hotspot = isGnssSpoofHotspot(row.lat, row.lon);
+  const isCircleSpoof = Boolean(
+    options.circleSpoof ||
+    hotspot ||
+    row.kinematic_spoof ||
+    options.reason === 'AIS_GNSS_CIRCLE_SPOOF' ||
+    options.tag === 'AIS_GNSS_CIRCLE_SPOOF',
+  );
+  const defaultTag = isCircleSpoof
+    ? 'AIS_GNSS_CIRCLE_SPOOF'
+    : 'AIS_SPOOF_SUSPECTED';
+  const defaultReason = isCircleSpoof
+    ? 'AIS_GNSS_CIRCLE_SPOOF'
+    : 'AIS_OVERLAND_CORRUPT_PACKET';
   const entry = {
     id: `ais-overland-ghost-${mmsi}`,
     mmsi,
@@ -560,9 +802,12 @@ export function recordQuarantinedOverlandAisEvent(row, nowMs = Date.now()) {
     speedKt: speedKt !== null ? Math.round(speedKt * 10) / 10 : null,
     h3Res4: h3.res4,
     h3Res7: h3.res7,
-    tag: 'AIS_SPOOF_SUSPECTED',
-    reason: 'AIS_OVERLAND_CORRUPT_PACKET',
-    quarantined: true,
+    tag: options.tag || defaultTag,
+    reason: options.reason || defaultReason,
+    ...(options.detail ? { detail: options.detail } : {}),
+    ...(hotspot ? { hotspotId: hotspot.id, hotspotLabel: hotspot.label } : {}),
+    circleSpoof: isCircleSpoof,
+    quarantined: options.quarantined !== false,
     timestamp: new Date(tsMs).toISOString(),
     timestampMs: tsMs,
   };
@@ -723,7 +968,7 @@ export function normalizeOpenWatersFeature(featureOrRow, nowMs = Date.now()) {
     finiteNum(props.speed_over_ground) ??
     finiteNum(props.Sog);
   // ITU-R M.1371 sentinel filter: SOG >= 102.2 kt (102.3 = unavailable) -> null
-  const speed =
+  const validSentinelSpeed =
     rawSpeed !== null && rawSpeed >= 0 && rawSpeed < 102.2 ? rawSpeed : null;
 
   const rawCourse =
@@ -819,6 +1064,17 @@ export function normalizeOpenWatersFeature(featureOrRow, nowMs = Date.now()) {
     /^(36|37)$/.test(resolvedType) ||
     /sailing|pleasure|leisure|yacht/i.test(`${resolvedType} ${typeSpecific}`);
 
+  const kinematic = evaluateAisKinematicSanity({
+    mmsi: mmsiKey,
+    type: resolvedType,
+    type_specific: typeSpecific,
+    name: rawName,
+    speed: validSentinelSpeed,
+    lat,
+    lon,
+  });
+  const speed = kinematic.sanitizeSpeed ? null : validSentinelSpeed;
+
   const row = {
     lat,
     lon,
@@ -833,7 +1089,18 @@ export function normalizeOpenWatersFeature(featureOrRow, nowMs = Date.now()) {
     ais_class: isClassB ? 'B' : 'A',
     ...(length !== null ? { length } : {}),
     ...(beam !== null ? { beam } : {}),
-    ...(speed !== null ? { speed } : {}),
+    ...(kinematic.sanitizeSpeed
+      ? {
+          speed: null,
+          sog: null,
+          kinematic_spoof: true,
+          spoof_reason: kinematic.reason,
+          spoof_detail: kinematic.detail,
+          raw_speed_kt: Math.round(kinematic.rawSpeedKt * 10) / 10,
+        }
+      : speed !== null
+        ? { speed }
+        : {}),
     ...(course !== null ? { course } : {}),
     ...(heading !== null ? { heading } : {}),
     ...(navStatus !== null ? { nav_status: navStatus } : {}),
@@ -867,7 +1134,8 @@ export function normalizeOpenWatersFeature(featureOrRow, nowMs = Date.now()) {
  * Normalize an Open Waters `/v1/vessels` GeoJSON FeatureCollection (or array
  * payload) into deduplicated rows ordered by most recent observation.
  * Quarantines deep-inland ghost S-AIS packets out of `/api/vessels` into the
- * bounded overland anomaly ring buffer.
+ * bounded overland anomaly ring buffer and routes impossible kinematic speeds
+ * (`>= 60 kt` non-SAR / `> 32 kt` tanker/cargo/bulker/powership) into Domain 3.
  */
 export function normalizeOpenWatersPayload(
   payload,
@@ -888,13 +1156,26 @@ export function normalizeOpenWatersPayload(
   const byKey = new Map();
   let newestPositionAt = null;
   let quarantinedCount = 0;
+  let kinematicSpoofCount = 0;
   for (const item of list) {
     const row = normalizeOpenWatersFeature(item, nowMs);
     if (!row) continue;
     if (isDeepInlandGhostAis(row.lat, row.lon)) {
-      recordQuarantinedOverlandAisEvent(row, nowMs);
+      recordQuarantinedOverlandAisEvent(row, nowMs, {
+        detail: row.spoof_detail || undefined,
+      });
       quarantinedCount += 1;
       continue;
+    }
+    if (row.kinematic_spoof) {
+      recordQuarantinedOverlandAisEvent(row, nowMs, {
+        circleSpoof: true,
+        tag: 'AIS_GNSS_CIRCLE_SPOOF',
+        reason: 'AIS_GNSS_CIRCLE_SPOOF',
+        detail: row.spoof_detail || 'IMPOSSIBLE_SURFACE_KINEMATICS',
+        quarantined: false,
+      });
+      kinematicSpoofCount += 1;
     }
     const key = row.mmsi;
     const prev = byKey.get(key);
@@ -918,7 +1199,7 @@ export function normalizeOpenWatersPayload(
     .sort((a, b) => (b.last_position_epoch || 0) - (a.last_position_epoch || 0))
     .slice(0, Math.max(1, Math.min(maxRows, 25_000)));
 
-  return { rows, newestPositionAt, quarantinedCount };
+  return { rows, newestPositionAt, quarantinedCount, kinematicSpoofCount };
 }
 
 function isGenericMmsiName(name, mmsi) {
@@ -1820,12 +2101,53 @@ function isPointInBboxes(lat, lon, bboxes) {
 
 const FULL_GLOBE_BBOXES = Object.freeze([[-85, -180, 85, 180]]);
 
+const AUSTRALIA_COASTAL_CORRIDOR_IDS = Object.freeze([
+  'sa_gulfs',
+  'bass_strait',
+  'sydney_brisbane',
+  'fremantle_pilbara',
+  'singapore_malacca',
+]);
+
+/**
+ * Phase 3B.4.1 (3B) — Rank and select surrounding coastal shipping corridors
+ * when `/api/vessels` is queried at wide continental zoom (`span > 16°`) or
+ * centered over deep inland desert (e.g. `-25°, 134°` Central Australia).
+ */
+export function selectCoastalSnapCorridors(
+  centerLat,
+  centerLon,
+  { limit = 3 } = {},
+) {
+  const lat = finiteNum(centerLat) ?? -34.9;
+  const lon = finiteNum(centerLon) ?? 138.5;
+  const isOceania = lat >= -46 && lat <= -6 && lon >= 106 && lon <= 162;
+  const pool = isOceania
+    ? OPENWATERS_MAJOR_CORRIDORS.filter((c) =>
+        AUSTRALIA_COASTAL_CORRIDOR_IDS.includes(c.id),
+      )
+    : OPENWATERS_MAJOR_CORRIDORS;
+  const ranked = [...pool].sort((a, b) => {
+    const aLat = (a.bbox[0] + a.bbox[2]) * 0.5;
+    const aLon = (a.bbox[1] + a.bbox[3]) * 0.5;
+    const bLat = (b.bbox[0] + b.bbox[2]) * 0.5;
+    const bLon = (b.bbox[1] + b.bbox[3]) * 0.5;
+    const da = Math.hypot(aLat - lat, aLon - lon);
+    const db = Math.hypot(bLat - lat, bLon - lon);
+    return da - db;
+  });
+  return ranked.slice(0, Math.max(1, Math.min(5, limit)));
+}
+
 /**
  * Compute one or two rounded Open Waters `[minLat, minLon, maxLat, maxLon]`
  * (`south,west,north,east`) bounding boxes strictly clamped to `<= 18° × 18°`
  * from viewport query params (`bbox`, `lat`, `lon`, `radius_km`), PLUS the
  * uncapped `outgoingBboxes` & `isWideHemisphere` metadata used to decouple
  * full-hemisphere warm-store reads from the upstream query clamp.
+ * Automatically snaps wide (`span > 16°`) or deep-inland continental centers
+ * onto surrounding coastal shipping corridors (`SA Gulfs`, `Bass Strait`,
+ * `Sydney–Brisbane`, `Fremantle`, `Singapore/Malacca`).
  */
 export function resolveOpenWatersBboxes(searchParams) {
   const hemisphereFlag =
@@ -1865,26 +2187,52 @@ export function resolveOpenWatersBboxes(searchParams) {
       const lonSpan = isAntimeridian
         ? 180 - minLon + (maxLon + 180)
         : Math.abs(maxLon - minLon);
-      const isWideHemisphere = hemisphereFlag || latSpan > 25 || lonSpan > 25;
-      const bboxes = clampOpenWatersBbox(minLat, minLon, maxLat, maxLon);
-      const outgoingBboxes = hemisphereFlag
-        ? FULL_GLOBE_BBOXES
-        : isAntimeridian
-          ? [
-              [minLat, minLon, maxLat, 180],
-              [minLat, -180, maxLat, maxLon],
-            ]
-          : [[minLat, minLon, maxLat, maxLon]];
       const cameraCenter = hasExplicitCenter
         ? { lat: rawLat, lon: rawLon }
         : {
             lat: (minLat + maxLat) / 2,
             lon: isAntimeridian ? minLon : (minLon + maxLon) / 2,
           };
+      const isWideContinental =
+        !isAntimeridian && (latSpan > 16 || lonSpan > 16);
+      const inlandContinentalCenter =
+        !isAntimeridian &&
+        (latSpan > 10 || lonSpan > 10) &&
+        isDeepInlandGhostAis(cameraCenter.lat, cameraCenter.lon);
+      const coastalSnapped = inlandContinentalCenter || isWideContinental;
+      const isWideHemisphere =
+        hemisphereFlag || latSpan > 25 || lonSpan > 25 || coastalSnapped;
+      const snappedCorridors = coastalSnapped
+        ? selectCoastalSnapCorridors(cameraCenter.lat, cameraCenter.lon, {
+            limit: 5,
+          })
+        : [];
+      const bboxes = inlandContinentalCenter
+        ? snappedCorridors.slice(0, 3).map((c) => [...c.bbox])
+        : clampOpenWatersBbox(minLat, minLon, maxLat, maxLon);
+      const outgoingBboxes =
+        hemisphereFlag ||
+        inlandContinentalCenter ||
+        latSpan > 25 ||
+        lonSpan > 25
+          ? FULL_GLOBE_BBOXES
+          : isAntimeridian
+            ? [
+                [minLat, minLon, maxLat, 180],
+                [minLat, -180, maxLat, maxLon],
+              ]
+            : coastalSnapped
+              ? [
+                  [minLat, minLon, maxLat, maxLon],
+                  ...snappedCorridors.map((c) => [...c.bbox]),
+                ]
+              : [[minLat, minLon, maxLat, maxLon]];
       return {
         bboxes,
         outgoingBboxes,
         isWideHemisphere,
+        coastalSnapped,
+        coastalCorridors: snappedCorridors.map((c) => c.id),
         cameraCenter,
         cacheKey: bboxes.map((box) => box.join(',')).join('|'),
         scope: isWideHemisphere ? 'full-hemisphere' : 'configured-region',
@@ -1900,6 +2248,8 @@ export function resolveOpenWatersBboxes(searchParams) {
       bboxes: OPENWATERS_DEFAULT_BBOXES,
       outgoingBboxes: FULL_GLOBE_BBOXES,
       isWideHemisphere: true,
+      coastalSnapped: true,
+      coastalCorridors: [...AUSTRALIA_COASTAL_CORRIDOR_IDS],
       cameraCenter: { lat: -34.9, lon: 138.5 },
       cacheKey: 'sa-coastal-18deg',
       scope: 'configured-region',
@@ -1923,9 +2273,33 @@ export function resolveOpenWatersBboxes(searchParams) {
       bboxes: OPENWATERS_DEFAULT_BBOXES,
       outgoingBboxes: FULL_GLOBE_BBOXES,
       isWideHemisphere: true,
+      coastalSnapped: true,
+      coastalCorridors: [...AUSTRALIA_COASTAL_CORRIDOR_IDS],
       cameraCenter: { lat, lon },
       cacheKey: 'sa-coastal-18deg',
       scope: 'configured-region',
+      clamped: true,
+    };
+  }
+
+  // Inland continental center at regional/medium zoom (`-25°, 134°` Central
+  // Australia): automatically snap subscription coverage onto surrounding
+  // coastal shipping corridors instead of empty inland desert.
+  if (isDeepInlandGhostAis(lat, lon)) {
+    const snappedCorridors = selectCoastalSnapCorridors(lat, lon, { limit: 5 });
+    const snappedBboxes = snappedCorridors.slice(0, 3).map((c) => [...c.bbox]);
+    return {
+      bboxes: snappedBboxes,
+      outgoingBboxes: FULL_GLOBE_BBOXES,
+      isWideHemisphere: true,
+      coastalSnapped: true,
+      coastalCorridors: snappedCorridors.map((c) => c.id),
+      cameraCenter: { lat, lon },
+      cacheKey: `coastal-snap:${snappedCorridors
+        .slice(0, 3)
+        .map((c) => c.id)
+        .join('+')}`,
+      scope: 'full-hemisphere',
       clamped: true,
     };
   }
@@ -1968,6 +2342,8 @@ export function resolveOpenWatersBboxes(searchParams) {
     bboxes,
     outgoingBboxes: isWideHemisphere ? FULL_GLOBE_BBOXES : bboxes,
     isWideHemisphere,
+    coastalSnapped: false,
+    coastalCorridors: [],
     cameraCenter: { lat, lon },
     cacheKey,
     scope: isWideHemisphere ? 'full-hemisphere' : 'configured-region',
@@ -2301,7 +2677,22 @@ export function createOpenWatersVesselsMiddleware({
       const cleanName = sanitizeAisVesselName(raw.name || '');
       const cleanDest = sanitizeAisVesselName(raw.destination || '');
       const specMmsi = classifySpecialMmsi(raw.mmsi);
+      const kinematic = evaluateAisKinematicSanity(raw);
+      if (kinematic.sanitizeSpeed) {
+        recordQuarantinedOverlandAisEvent(
+          { ...raw, raw_speed_kt: kinematic.rawSpeedKt },
+          ingestedAtMs,
+          {
+            circleSpoof: true,
+            tag: 'AIS_GNSS_CIRCLE_SPOOF',
+            reason: 'AIS_GNSS_CIRCLE_SPOOF',
+            detail: kinematic.detail,
+            quarantined: false,
+          },
+        );
+      }
       const needsPatch =
+        kinematic.sanitizeSpeed ||
         (cleanName && cleanName !== raw.name) ||
         cleanDest !== (raw.destination || '') ||
         (specMmsi && raw.mmsi_class !== specMmsi.code);
@@ -2310,6 +2701,16 @@ export function createOpenWatersVesselsMiddleware({
             ...raw,
             ...(cleanName ? { name: cleanName } : {}),
             destination: cleanDest,
+            ...(kinematic.sanitizeSpeed
+              ? {
+                  speed: null,
+                  sog: null,
+                  kinematic_spoof: true,
+                  spoof_reason: kinematic.reason,
+                  spoof_detail: kinematic.detail,
+                  raw_speed_kt: Math.round(kinematic.rawSpeedKt * 10) / 10,
+                }
+              : {}),
             ...(specMmsi
               ? {
                   type:
@@ -3378,15 +3779,34 @@ export function createOpenWatersVesselsMiddleware({
       Number.isFinite(rawMax) && rawMax > 0
         ? Math.min(25_000, Math.floor(rawMax))
         : DEFAULT_MAX_ROWS;
-    const { bboxes, outgoingBboxes, isWideHemisphere, cameraCenter, cacheKey } =
-      resolveOpenWatersBboxes(incoming.searchParams);
-    const result = await fetchSnapshotForArea(
+    const {
       bboxes,
+      outgoingBboxes,
+      isWideHemisphere,
+      coastalSnapped,
+      coastalCorridors,
+      cameraCenter,
       cacheKey,
-      maxRows,
-      currentEnv,
-      { outgoingBboxes, isWideHemisphere, cameraCenter },
-    );
+    } = resolveOpenWatersBboxes(incoming.searchParams);
+    let result;
+    try {
+      result = await fetchSnapshotForArea(
+        bboxes,
+        cacheKey,
+        maxRows,
+        currentEnv,
+        { outgoingBboxes, isWideHemisphere, cameraCenter },
+      );
+    } catch {
+      result = await buildWarmFallbackEntry(
+        outgoingBboxes,
+        maxRows,
+        currentEnv,
+        snapshotCache.get(cacheKey),
+        warmVesselStore.size > 0 ? 'WARM-ABORT-FALLBACK' : 'WARM-EMPTY',
+        { isWideHemisphere, cameraCenter },
+      );
+    }
     const encoded = encodedBody(req, result.body, result.gzip);
     const staleAgeMs = Number(result.staleAgeMs) || 0;
     res.writeHead(200, {
@@ -3398,6 +3818,14 @@ export function createOpenWatersVesselsMiddleware({
       'X-Oliv-Vessel-Auth-Mode': result.authMode,
       'X-Oliv-Vessel-Bbox': bboxes.map((b) => b.join(',')).join('|'),
       'X-Oliv-Warm-Vessels': String(warmVesselStore.size),
+      ...(coastalSnapped
+        ? {
+            'X-Oliv-Coastal-Snapped':
+              Array.isArray(coastalCorridors) && coastalCorridors.length > 0
+                ? coastalCorridors.join(',')
+                : 'true',
+          }
+        : {}),
       ...(staleAgeMs > OPENWATERS_STALE_HEADER_AGE_MS
         ? { 'X-Data-Stale': 'true' }
         : {}),
