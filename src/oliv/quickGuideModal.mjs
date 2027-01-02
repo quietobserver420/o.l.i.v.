@@ -490,6 +490,7 @@ export function installQuickGuideModal(targetWindow = globalThis) {
 
     if (id === 'demo_6_adelaide_transit_weather' || id === '6') {
       flyToPoint(-34.68, 138.55, 165_000);
+      targetWindow.olivLivingWorld?.syncStockTransitAndRailLayers?.(true);
       await Promise.all([
         targetWindow.olivLivingWorld?.setLayerEnabled?.(
           'oliv-au-transit-flow',

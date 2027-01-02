@@ -508,7 +508,12 @@ export function installDiagnosticsModal(
     }
   };
 
-  const renderFeeds = (feeds = [], checkedAt = null, traceRelay = []) => {
+  const renderFeeds = (
+    feeds = [],
+    checkedAt = null,
+    traceRelay = [],
+    telemetryProbes = [],
+  ) => {
     renderFeedRowsInto(
       refs.feedList,
       feeds,
@@ -520,6 +525,12 @@ export function installDiagnosticsModal(
       traceRelay,
       checkedAt,
       'Tap "Run Live Feed Check" to inspect Passive Breadcrumb Tap + Upstash 6h Store counts, OpenSky OAuth2 Tracks (/tracks/all), globe.adsb.lol ODbL traces, and optional OLIV_EDGE_TRACE_RELAY_URL.',
+    );
+    renderFeedRowsInto(
+      refs.telemetryProbesList,
+      telemetryProbes,
+      checkedAt,
+      'Tap "Run Live Feed Check" to probe LibreWXR Global Radar/Nowcast, BoM 30-Dome Radial Doppler, AviationWeather Global METAR/ISIGMET, KC2G GIRO (~60 Global / AU <4500km), WSPR Live ClickHouse, Adelaide Metro GTFS-RT, and AEMO NEM SA1.',
     );
   };
 
@@ -565,6 +576,7 @@ export function installDiagnosticsModal(
             data.feeds || [],
             data.checkedAt || null,
             data.traceRelay || [],
+            data.telemetryProbes || [],
           );
           return data;
         }
@@ -582,6 +594,7 @@ export function installDiagnosticsModal(
         ],
         null,
         [],
+        [],
       );
     } catch {
       renderFeeds(
@@ -596,6 +609,7 @@ export function installDiagnosticsModal(
           },
         ],
         null,
+        [],
         [],
       );
     } finally {
@@ -658,6 +672,10 @@ export function installDiagnosticsModal(
       id: 'oliv-diag-trace-relay-list',
       className: 'odm-feed-list',
     });
+    const telemetryProbesList = el(doc, 'div', {
+      id: 'oliv-diag-telemetry-probes-list',
+      className: 'odm-feed-list',
+    });
 
     const panel = el(doc, 'div', { className: 'odm-panel' }, [
       el(doc, 'div', { className: 'odm-header' }, [
@@ -693,6 +711,12 @@ export function installDiagnosticsModal(
             'Flight Trace Relay (Passive 6h Store / OpenSky OAuth2 / globe.adsb.lol / Edge)',
         }),
         traceRelayList,
+        el(doc, 'h3', {
+          className: 'odm-section-title',
+          // i18n-ignore: O.L.I.V. Weather, RF & Regional telemetry diagnostics heading
+          textContent: 'WEATHER, RF & REGIONAL TELEMETRY PROBES (7)',
+        }),
+        telemetryProbesList,
       ]),
     ]);
 
@@ -705,7 +729,8 @@ export function installDiagnosticsModal(
     refs.pingBtn = pingBtn;
     refs.feedList = feedList;
     refs.traceRelayList = traceRelayList;
-    renderFeeds([], null, []);
+    refs.telemetryProbesList = telemetryProbesList;
+    renderFeeds([], null, [], []);
     return modal;
   };
 

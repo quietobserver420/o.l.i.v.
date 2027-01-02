@@ -81,8 +81,8 @@ import {
 import {
   BOM_RADIAL_RADARS,
   buildGibsCloudLayerConfigs,
+  buildLibreWxrTileUrl,
   buildNowCoastWmsUrl,
-  buildRainViewerTileUrl,
   createRealtimeAuWeatherMiddleware,
   extractBomLoopTimestamps,
   normalizeMetarStationRows,
@@ -225,7 +225,7 @@ test('Phase 3B.4.1 Gate 1: Same-origin weather tile proxy (nowCOAST GeoServer WM
     );
     assert.equal(wxServerSrc.includes('nowcoast.noaa.gov/arcgis'), false);
     assert.equal(wxServerSrc.includes('VIIRS_SNPP'), false);
-    assert.equal(wxServerSrc.includes('satellite.infrared'), false);
+    assert.equal(wxServerSrc.includes('rainviewer.com'), false);
     assert.equal(wxClientSrc.includes('reg.bom.gov.au'), false);
     assert.equal(wxClientSrc.includes('tilecache.rainviewer.com'), false);
     assert.equal(WEATHER_SAME_ORIGIN_PREFIX, '/api/oliv/weather/');
@@ -252,29 +252,29 @@ test('Phase 3B.4.1 Gate 1: Same-origin weather tile proxy (nowCOAST GeoServer WM
     assert.ok(wmsUrl.includes('CRS=EPSG%3A3857'));
     assert.ok(wmsUrl.includes('TRANSPARENT=true'));
 
-    // Verbatim RainViewer v2 hash frame.path (NO extra slash, color=2, z<=7)
-    const rvUrl = buildRainViewerTileUrl(
-      'https://tilecache.rainviewer.com',
+    // Phase 3B.4.2: Watermark-free LibreWXR CC-BY-4.0 512px scheme 6 (z<=12)
+    const lwUrl = buildLibreWxrTileUrl(
+      'https://api.librewxr.net',
       '/v2/radar/abc123def456',
       5,
       28,
       19,
     );
     assert.equal(
-      rvUrl,
-      'https://tilecache.rainviewer.com/v2/radar/abc123def456/256/5/28/19/2/1_1.png',
+      lwUrl,
+      'https://api.librewxr.net/v2/radar/abc123def456/512/5/28/19/6/1_1.png',
     );
-    assert.equal(rvUrl.includes('//v2/'), false);
+    assert.equal(lwUrl.includes('//v2/'), false);
     assert.equal(
-      buildRainViewerTileUrl(
-        'https://tilecache.rainviewer.com',
+      buildLibreWxrTileUrl(
+        'https://api.librewxr.net',
         '/v2/radar/abc123def456',
-        8,
+        13,
         28,
         19,
       ),
       null,
-      'RainViewer v2 must not serve z > 7',
+      'LibreWXR radar must not serve z > 12',
     );
 
     // GIBS NOAA-21 VIIRS & IMERG configs
@@ -337,9 +337,9 @@ test('Phase 3B.4.1 Gate 1: Same-origin weather tile proxy (nowCOAST GeoServer WM
             headers: { 'Content-Type': 'image/png' },
           });
         }
-        if (href.includes('api.rainviewer.com/public/weather-maps.json')) {
+        if (href.includes('api.librewxr.net/v2/weather-maps.json')) {
           return Response.json({
-            host: 'https://tilecache.rainviewer.com',
+            host: 'https://api.librewxr.net',
             radar: {
               past: [
                 { time: 1798811100, path: '/v2/radar/oldhash' },
@@ -349,9 +349,8 @@ test('Phase 3B.4.1 Gate 1: Same-origin weather tile proxy (nowCOAST GeoServer WM
           });
         }
         if (
-          href.startsWith(
-            'https://tilecache.rainviewer.com/v2/radar/currenthash99/256/',
-          )
+          href ===
+          'https://api.librewxr.net/v2/radar/currenthash99/512/5/28/19/6/1_1.png'
         ) {
           return new Response(TRANSPARENT_1X1_PNG, {
             status: 200,
@@ -526,18 +525,18 @@ test('Phase 3B.4.1 Gate 1: Same-origin weather tile proxy (nowCOAST GeoServer WM
       ),
     );
 
-    // Global Radar z=5 -> RainViewer verbatim hash frame.path color=2
-    const rvTile = await invokeMiddleware(wxMw, {
+    // Global Radar z=5 -> LibreWXR CC-BY-4.0 512px scheme=6 (0 RainViewer)
+    const lwTile = await invokeMiddleware(wxMw, {
       url: '/tiles/global-radar/5/28/19',
     });
-    assert.equal(rvTile.statusCode, 200);
+    assert.equal(lwTile.statusCode, 200);
     assert.ok(
       fetchedUrls.some(
         (u) =>
           u ===
-          'https://tilecache.rainviewer.com/v2/radar/currenthash99/256/5/28/19/2/1_1.png',
+          'https://api.librewxr.net/v2/radar/currenthash99/512/5/28/19/6/1_1.png',
       ),
-      'global-radar z<=7 must use RainViewer verbatim frame.path + color 2',
+      'global-radar must use LibreWXR verbatim frame.path + 512px scheme 6',
     );
 
     // Global Radar z=8 over US -> nowCOAST GeoServer weather_radar/ows
@@ -707,13 +706,13 @@ test('Phase 3B.4.1 Gate 1: Same-origin weather tile proxy (nowCOAST GeoServer WM
       }
     }
 
-    // 1F. Static & behavioral guard: Dual Globe + Cesium3DTileset independent-provider drape + GPU colorToAlpha + 350km radar hide + [22, vw-22] clamp
+    // 1F. Static & behavioral guard: Dual Globe + Cesium3DTileset independent-provider drape + Worker cloudAlphaShade + 350km radar hide + [22, vw-22] clamp
     assert.ok(vitePluginSrc.includes('createIndependentProvider'));
     assert.ok(vitePluginSrc.includes('tileWidth: Number(cfg.tileWidth) || 512'));
     assert.ok(
       vitePluginSrc.includes('tileHeight: Number(cfg.tileHeight) || 512'),
     );
-    assert.ok(vitePluginSrc.includes('colorToAlpha'));
+    assert.ok(vitePluginSrc.includes('cloudAlphaShade'));
     assert.ok(vitePluginSrc.includes('primitiveAdded'));
     assert.ok(vitePluginSrc.includes('isDestroyed'));
     assert.ok(vitePluginSrc.includes('350_000'));
@@ -885,9 +884,9 @@ test('Phase 3B.4.1 Gate 2: Intact /transit API (single-token labels, ARTC mainli
       'CB53N Canberra · foF2 7.4 MHz',
     );
     assert.equal(
-      parsedGiro.stations.some((s) => s.code === 'BAD99'),
+      parsedGiro.stations.find((s) => s.code === 'BAD99')?.highConfidence,
       false,
-      'Low ARTIST confidence cs=25 must still be filtered out',
+      'Low ARTIST confidence cs=25 must remain flagged highConfidence=false while CB53N wins nearestStation',
     );
     assert.equal(
       parsedGiro.stations.some((s) => s.code === 'LM42B'),

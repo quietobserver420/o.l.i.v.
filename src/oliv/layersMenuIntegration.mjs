@@ -376,15 +376,15 @@ export const OLIV_DATA_LAYER_DEFINITIONS = Object.freeze([
     id: 'oliv-bom-rain-radar',
     section: 'Weather',
     title: 'BoM High-Zoom Rain Radar (5-6m)', // i18n-ignore: O.L.I.V. layer title
-    meta: '360° Global RainViewer/nowCOAST/IMERG · BoM Domes', // i18n-ignore: O.L.I.V. layer meta
+    meta: 'LibreWXR 512px Global Radar/+60m · 30-Dome BoM', // i18n-ignore: O.L.I.V. layer meta
     svgKey: 'radar',
     accent: '#00E5FF',
     keywords:
-      'bom rain radar buckland park idr643 idr642 adelaide capitals rainviewer nowcoast imerg global doppler',
+      'bom rain radar buckland park idr644 idr643 idr642 adelaide capitals regional librewxr nowcast arrows nowcoast imerg global doppler',
     chips: [
       {
         id: 'buckland-128k',
-        text: 'BUCKLAND PK 128K',
+        text: 'SA 64/128K',
         color: '#00E5FF',
         defaultOn: true,
       },
@@ -396,15 +396,27 @@ export const OLIV_DATA_LAYER_DEFINITIONS = Object.freeze([
       },
       {
         id: 'au-capitals',
-        text: 'AU CAPITALS',
+        text: 'AU 30-DOME',
         color: '#10B981',
-        defaultOn: false,
+        defaultOn: true,
       },
       {
         id: 'global-z7',
-        text: 'GLOBAL RADAR+IMERG',
+        text: 'LIBREWXR GLOBAL',
         color: '#94A3B8',
         defaultOn: true,
+      },
+      {
+        id: 'radar-nowcast',
+        text: '+60M NOWCAST',
+        color: '#A855F7',
+        defaultOn: false,
+      },
+      {
+        id: 'motion-arrows',
+        text: 'MOTION ARROWS',
+        color: '#FACC15',
+        defaultOn: false,
       },
     ],
   },
@@ -412,11 +424,11 @@ export const OLIV_DATA_LAYER_DEFINITIONS = Object.freeze([
     id: 'oliv-himawari-viirs-clouds',
     section: 'Weather',
     title: 'Himawari-9 & VIIRS Satellite Clouds', // i18n-ignore: O.L.I.V. layer title
-    meta: '360° Global IR Mosaic · NOAA-21 VIIRS · IMERG 30m', // i18n-ignore: O.L.I.V. layer meta
+    meta: '360° Thermal/Chroma Clouds · NOAA-21 VIIRS · IMERG', // i18n-ignore: O.L.I.V. layer meta
     svgKey: 'satelliteCloud',
     accent: '#38BDF8',
     keywords:
-      'himawari viirs noaa21 nowcoast nasa gibs imerg global satellite clouds infrared truecolor weather',
+      'himawari viirs noaa21 nowcoast librewxr nasa gibs imerg global satellite clouds infrared truecolor weather',
     chips: [
       {
         id: 'himawari-ir',
@@ -442,11 +454,11 @@ export const OLIV_DATA_LAYER_DEFINITIONS = Object.freeze([
     id: 'oliv-metar-aws-lightning',
     section: 'Weather',
     title: 'Live Surface METAR / AWS & Lightning', // i18n-ignore: O.L.I.V. layer title
-    meta: 'Worldwide METAR QNH hPa · Global ISIGMET', // i18n-ignore: O.L.I.V. layer meta
+    meta: 'Global METAR · ISIGMET · WMO CAP · Storm Cells', // i18n-ignore: O.L.I.V. layer meta
     svgKey: 'metar',
     accent: '#10B981',
     keywords:
-      'metar speci aws global isigmet qnh hpa yped ypad yppf ypwr wind weather lightning storms',
+      'metar speci aws global isigmet wmo cap alerts storm cells qnh hpa yped ypad yppf ypwr wind weather lightning storms',
     chips: [
       {
         id: 'airport-metar',

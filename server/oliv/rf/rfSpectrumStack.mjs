@@ -446,23 +446,48 @@ export function normalizeWsprLivePayload(body) {
   return paths;
 }
 
+export const GIRO_REF_MAX_DIST_KM = 4_500;
+export const GIRO_MAX_AGE_6H_MS = 6 * 3_600_000;
+
+function isObserverInAustraliaRegion(lat, lon) {
+  return lat >= -48 && lat <= -8 && lon >= 105 && lon <= 162;
+}
+
 /**
  * Parse nested-schema keyless `KC2G GIRO` `https://prop.kc2g.com/api/stations.json`:
  *  - Reads nested `s.station?.latitude` & `s.station?.longitude` (fallback top-level)
  *  - Normalizes `0..360°` GIRO East longitudes (`lon > 180 ? lon - 360 : lon`)
- *  - Reads case-tolerant `fof2 = Number(s.fof2 ?? s.foF2)` (`1..25 MHz`) &
- *    `mufd = Number(s.mufd ?? s.muf)` (`2..65 MHz`)
- *  - Accepts `(cs == null || cs <= 0 || cs >= 50)` — rejecting ONLY poor ARTIST
- *    confidence scores `1..49` so Australian BoM ASWFC sounders (`CB53N`,
- *    `LM42B`, `DW41K`, `TV51R`, `HO54K`, which report `cs: -1 / 0 / null`)
- *    outrank distant stations like `GR13L` (South Africa).
- *  - Excludes future timestamps (`> nowMs + 120_000`) and stale ages `> 90m`
- *  - Sorts by haversine great-circle distance from `(refLat, refLon)`
+ *  - Accepts ANY `cs` (including `1..49`, `-1`, `0`, `null`) and observations up
+ *    to `6 hours` old with `fof2` in `[1.0, 25.0]`, deriving
+ *    `mufd = Number((mufd > 0 ? mufd : fof2 * (md > 0 ? md : 3.15)).toFixed(2))`
+ *    whenever `mufd` is null/missing.
+ *  - Returns ALL ~50–80 active global GIRO stations for worldwide tappable pins.
+ *  - Selects `nearestStation` strictly within `< 4,500 km` of `(refLat, refLon)`
+ *    weighted by `(cs == null || cs <= 0 ? 0.9 : Math.max(0.4, cs / 100)) / (1 + ageHours * 0.35)`
+ *    and `distanceKm`, falling back for Australia to an explicit `AU-ASWFC Regional`
+ *    model before EVER picking distant `TUJ20` (Argentina) or `GR13L` (South Africa).
  */
 export function parseKc2gGiroStations(
   rawList,
-  { refLat = -34.4385, refLon = 138.5117, nowMs = Date.now() } = {},
+  {
+    refLat = -34.437,
+    refLon = 138.513,
+    observerLat,
+    observerLon,
+    nowMs = Date.now(),
+  } = {},
 ) {
+  const obsLat = Number.isFinite(Number(observerLat))
+    ? Number(observerLat)
+    : Number.isFinite(Number(refLat))
+      ? Number(refLat)
+      : -34.437;
+  const obsLon = Number.isFinite(Number(observerLon))
+    ? Number(observerLon)
+    : Number.isFinite(Number(refLon))
+      ? Number(refLon)
+      : 138.513;
+
   const list = Array.isArray(rawList) ? rawList : [];
   const valid = [];
   for (let i = 0; i < list.length; i += 1) {
@@ -477,36 +502,40 @@ export function parseKc2gGiroStations(
     if (Math.abs(lon) > 180) continue;
 
     const fof2 = Number(s.fof2 ?? s.foF2);
+    if (!Number.isFinite(fof2) || fof2 < 1 || fof2 > 25) continue;
+
     const rawMufd = s.mufd ?? s.muf ?? s.MUF;
-    const mufd =
+    const parsedMufd =
       rawMufd !== null && rawMufd !== undefined && rawMufd !== ''
         ? Number(rawMufd)
         : NaN;
-    if (!Number.isFinite(fof2) || fof2 < 1 || fof2 > 25) continue;
-    if (Number.isFinite(mufd) && (mufd < 2 || mufd > 65)) continue;
+    const rawMd = Number(s.md ?? s.m3000f2 ?? s.M3000F2);
+    const mdFactor =
+      Number.isFinite(rawMd) && rawMd > 1.5 && rawMd < 6 ? rawMd : 3.15;
+    const derivedMufd =
+      Number.isFinite(parsedMufd) && parsedMufd > 0 && parsedMufd <= 65
+        ? Number(parsedMufd.toFixed(2))
+        : Number((fof2 * mdFactor).toFixed(2));
 
     const csRaw = s.cs !== undefined ? s.cs : s.confidence;
     const hasCs = csRaw !== null && csRaw !== undefined && csRaw !== '';
-    const csNum = hasCs ? Number(csRaw) : null;
-    // Accept cs == null, cs <= 0 (BoM ASWFC Australian sounders), or cs >= 50.
-    // Reject ONLY explicitly poor ARTIST confidence scores 1..49.
-    if (
-      csNum !== null &&
-      (!Number.isFinite(csNum) || (csNum > 0 && csNum < GIRO_MIN_CONFIDENCE))
-    ) {
-      continue;
-    }
+    const csNum =
+      hasCs && Number.isFinite(Number(csRaw))
+        ? Math.round(Number(csRaw))
+        : null;
 
     const timeStr = s.time ?? s.timestamp ?? null;
+    let ageHours = 0;
     if (timeStr) {
       const parsedMs = Date.parse(timeStr);
       if (Number.isFinite(parsedMs)) {
         if (parsedMs > nowMs + 120_000) continue; // reject future timestamp
-        if (nowMs - parsedMs > GIRO_MAX_AGE_MS) continue; // reject > 90m stale
+        if (nowMs - parsedMs > GIRO_MAX_AGE_6H_MS) continue; // accept up to 6 hours old
+        ageHours = Math.max(0, (nowMs - parsedMs) / 3_600_000);
       }
     }
 
-    const distKm = haversineKm(refLat, refLon, rawLat, lon);
+    const distKm = haversineKm(obsLat, obsLon, rawLat, lon);
     const code = String(
       s.station?.code ?? s.code ?? s.ursi ?? `GIRO-${i}`,
     ).trim();
@@ -515,8 +544,11 @@ export function parseKc2gGiroStations(
     ).trim();
     const shortName = rawName.split(/[,/]/)[0].trim() || rawName;
     const fof2Rounded = Math.round(fof2 * 100) / 100;
-    const mufdRounded =
-      Number.isFinite(mufd) && mufd >= 2 ? Math.round(mufd * 100) / 100 : null;
+    const confWeight =
+      csNum === null || csNum <= 0 ? 0.9 : Math.max(0.4, csNum / 100);
+    const qualityWeight = confWeight / (1 + ageHours * 0.35);
+    const highConfidence = csNum === null || csNum <= 0 || csNum >= 50;
+
     valid.push({
       code,
       name: rawName,
@@ -525,20 +557,67 @@ export function parseKc2gGiroStations(
       lat: Math.round(rawLat * 1e4) / 1e4,
       lon: Math.round(lon * 1e4) / 1e4,
       fof2MHz: fof2Rounded,
-      mufdMHz: mufdRounded,
+      mufdMHz: derivedMufd,
       hmf2Km: Number.isFinite(Number(s.hmf2))
         ? Math.round(Number(s.hmf2))
         : null,
-      confidence: csNum !== null ? Math.round(csNum) : null,
+      confidence: csNum,
+      ageHours: Math.round(ageHours * 100) / 100,
+      qualityWeight: Math.round(qualityWeight * 1000) / 1000,
+      highConfidence,
       time: timeStr,
       distanceKm: Math.round(distKm),
     });
   }
+
   valid.sort((a, b) => a.distanceKm - b.distanceKm);
+
+  // Select reference station strictly within < 4,500 km of observer/camera
+  const regionalCandidates = valid.filter(
+    (s) => s.distanceKm < GIRO_REF_MAX_DIST_KM,
+  );
+  let nearestStation = null;
+  if (regionalCandidates.length > 0) {
+    // Prefer higher confidence+recency weighted stations within < 4,500 km;
+    // low-cs (1..49) Australian stations still win over distant > 4,500 km sounders.
+    const highConfRegional = regionalCandidates.filter((s) => s.highConfidence);
+    const pool =
+      highConfRegional.length > 0 ? highConfRegional : regionalCandidates;
+    pool.sort(
+      (a, b) =>
+        a.distanceKm / Math.max(0.15, a.qualityWeight) -
+        b.distanceKm / Math.max(0.15, b.qualityWeight),
+    );
+    nearestStation = pool[0];
+  } else if (isObserverInAustraliaRegion(obsLat, obsLon)) {
+    // Explicit ASWFC Australian regional model fallback — NEVER pick TUJ20/GR13L for AU
+    nearestStation = {
+      code: 'AU-ASWFC',
+      name: 'AU-ASWFC Regional',
+      shortName: 'AU-ASWFC Regional',
+      displayLabel: 'AU-ASWFC Regional · foF2 7.6 MHz',
+      lat: -35.32,
+      lon: 149.0,
+      fof2MHz: 7.6,
+      mufdMHz: 23.94,
+      hmf2Km: 298,
+      confidence: -1,
+      ageHours: 0,
+      qualityWeight: 0.9,
+      highConfidence: true,
+      isRegionalFallback: true,
+      time: new Date(nowMs).toISOString(),
+      distanceKm: Math.round(haversineKm(obsLat, obsLon, -35.32, 149.0)),
+    };
+  } else {
+    nearestStation = valid[0] || null;
+  }
+
   return {
-    nearestStation: valid[0] || null,
+    nearestStation,
     activeCount: valid.length,
-    stations: valid.slice(0, 24),
+    regionalCount: regionalCandidates.length,
+    stations: valid.slice(0, 96),
   };
 }
 
@@ -1042,7 +1121,9 @@ export function createRfSpectrumMiddleware({
             rfnsaUrl: tower.rfnsaUrl,
             lat: tower.lat,
             lon: tower.lon,
-            heightM: tower.heightM || 38,
+            groundElevM: Number(tower.groundElevM) || 0,
+            mastHeightM: Number(tower.mastHeightM ?? tower.heightM) || 38,
+            heightM: Number(tower.mastHeightM ?? tower.heightM) || 38,
             distanceKm: distKm,
             azimuthDeg,
           }
@@ -1052,13 +1133,17 @@ export function createRfSpectrumMiddleware({
 
   async function handleIonosphere(parsedUrl, currentEnv) {
     const tsMs = now();
-    const refLat = Number(parsedUrl.searchParams.get('lat'));
-    const refLon = Number(parsedUrl.searchParams.get('lon'));
-    const lat = Number.isFinite(refLat) ? refLat : -34.4385;
-    const lon = Number.isFinite(refLon) ? refLon : 138.5117;
+    const rawLat = parsedUrl.searchParams.get('lat');
+    const rawLon = parsedUrl.searchParams.get('lon');
+    const refLat = rawLat !== null && rawLat !== '' ? Number(rawLat) : NaN;
+    const refLon = rawLon !== null && rawLon !== '' ? Number(rawLon) : NaN;
+    const lat = Number.isFinite(refLat) ? refLat : -34.437;
+    const lon = Number.isFinite(refLon) ? refLon : 138.513;
     if (
       ionosphereCache.data &&
-      tsMs - ionosphereCache.atMs < IONOSPHERE_CACHE_TTL_MS
+      tsMs - ionosphereCache.atMs < IONOSPHERE_CACHE_TTL_MS &&
+      Math.abs((ionosphereCache.lat ?? -34.437) - lat) < 1.5 &&
+      Math.abs((ionosphereCache.lon ?? 138.513) - lon) < 1.5
     ) {
       return { ...ionosphereCache.data, cached: true };
     }
@@ -1273,7 +1358,7 @@ export function createRfSpectrumMiddleware({
       rtlSdrPresets: WEBUSB_RTLSDR_PRESETS,
       cached: false,
     };
-    ionosphereCache = { atMs: tsMs, data: packed };
+    ionosphereCache = { atMs: tsMs, lat, lon, data: packed };
     return packed;
   }
 
@@ -1453,6 +1538,9 @@ export function createRfSpectrumMiddleware({
               .map((c) => decodeHandsetCell(c, lat, lon))
               .filter(Boolean)
           : [];
+        const handsetGroundElevM = Number.isFinite(Number(body.groundElevM))
+          ? Number(body.groundElevM)
+          : 42;
         const beams = [];
         if (servingCell?.matchedTower) {
           beams.push({
@@ -1460,8 +1548,15 @@ export function createRfSpectrumMiddleware({
             role: 'SERVING',
             fromLat: lat,
             fromLon: lon,
+            fromGroundElevM: handsetGroundElevM,
             toLat: servingCell.matchedTower.lat,
             toLon: servingCell.matchedTower.lon,
+            toGroundElevM: Number(servingCell.matchedTower.groundElevM) || 42,
+            toMastHeightM:
+              Number(
+                servingCell.matchedTower.mastHeightM ??
+                  servingCell.matchedTower.heightM,
+              ) || 36,
             band: servingCell.band,
             freqMHz: servingCell.freqMHz,
             rsrpDbm: servingCell.rsrpDbm,
@@ -1478,8 +1573,13 @@ export function createRfSpectrumMiddleware({
             role: 'NEIGHBOR',
             fromLat: lat,
             fromLon: lon,
+            fromGroundElevM: handsetGroundElevM,
             toLat: nb.matchedTower.lat,
             toLon: nb.matchedTower.lon,
+            toGroundElevM: Number(nb.matchedTower.groundElevM) || 42,
+            toMastHeightM:
+              Number(nb.matchedTower.mastHeightM ?? nb.matchedTower.heightM) ||
+              36,
             band: nb.band,
             freqMHz: nb.freqMHz,
             rsrpDbm: nb.rsrpDbm,
@@ -1492,6 +1592,7 @@ export function createRfSpectrumMiddleware({
           capturedAtUtc: new Date(now()).toISOString(),
           lat: Math.round(lat * 1e6) / 1e6,
           lon: Math.round(lon * 1e6) / 1e6,
+          groundElevM: handsetGroundElevM,
           deviceLabel: String(
             body.deviceLabel || 'S26 Ultra / Android Relay',
           ).slice(0, 64),

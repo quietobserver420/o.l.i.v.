@@ -1,25 +1,31 @@
 /**
- * Phase 3B.4.1 — Worldwide Same-Origin Real-Time Weather Client Controller
+ * Phase 3B.4.2 — Worldwide Same-Origin Real-Time Weather Client Controller
  * (`src/oliv/realtimeWeatherLayer.mjs`).
  *
  * Pure browser ES module (`0` Cesium imports, `0` Node builtins, `0` static
  * JSON imports, `0` browser `http://` URLs, `0` cross-origin tile loads,
- * `0` cold-boot fetches, `0` emojis):
+ * `0` watermarked RainViewer calls, `0` cold-boot fetches):
  *  - `oliv-bom-rain-radar`:        Same-origin `/api/oliv/weather/tiles/global-radar/{z}/{x}/{y}`
- *                                  (RainViewer v2 verbatim hash path `color=2` + `nowCOAST` /
- *                                  IEM NEXRAD + `IMERG`) + `/api/oliv/weather/bom-radar/{siteId}.png`
- *                                  `512×512` single-site radial domes (`IDR00004` excluded).
+ *                                  (`LibreWXR` CC-BY-4.0 `512px` NEXRAD scheme `6` `z<=10`,
+ *                                  optional `?arrows=light`, `+60m` `radar-nowcast`, clean
+ *                                  `nowCOAST`/IEM/`IMERG` fallbacks) + dynamically mounted
+ *                                  nearest `<= 12` BoM `.T.` suffix-exact `64/128/256 km`
+ *                                  domes within `1,400 km` (swapping `IDR644` `64 km` over
+ *                                  Mallala/Adelaide below `120 km` camera altitude).
  *  - `oliv-himawari-viirs-clouds`: Same-origin `/api/oliv/weather/tiles/global-ir/{z}/{x}/{y}`
- *                                  (360° NOAA `nowCOAST` + IEM + GIBS Himawari/GOES IR),
- *                                  `/api/oliv/weather/tiles/viirs-truecolor/{z}/{x}/{y}` (`VIIRS_NOAA21`
- *                                  `z <= 7` with GPU `colorToAlpha`), and
- *                                  `/api/oliv/weather/tiles/imerg-precip/{z}/{x}/{y}`.
- *  - `oliv-metar-aws-lightning`:   Worldwide antimeridian-safe `?bbox=` METARs (`inHg->hPa` &
- *                                  `VRB`-safe, dark-backed collision-culled badges) + worldwide
- *                                  `ISIGMET`/`AIRSIGMET` 3D hazard polygons.
- * All 3D dual-drapes (`scene.imageryLayers` + `Cesium3DTileset#imageryLayers`)
- * and badges route through `window.__olivRenderBridge`.
+ *                                  (`z<=7`) & `/api/oliv/weather/tiles/viirs-truecolor/{z}/{x}/{y}`
+ *                                  (`z<=7`) shaded in a zero-main-thread-alloc `OffscreenCanvas`
+ *                                  Web Worker with desert-safe chroma/thermal cloud physics,
+ *                                  geostationary polar feathering, and `<10 km` AGL street-level
+ *                                  descent fade (`0` binary `colorToAlphaThreshold`).
+ *  - `oliv-metar-aws-lightning`:   Worldwide antimeridian-safe `?bbox=` METARs rendered via
+ *                                  `2x` canvas-billboard pills (`0` missing `G`/`O`/`F` glyphs),
+ *                                  single-shell `height=9500 m` geodesic `ISIGMET` + WMO CAP
+ *                                  alert polygons, convective storm cells, and GOES/Meteosat
+ *                                  lightning strike clusters — all tappable via `entityInspector`.
  */
+
+import { installCloudAlphaShaderPool } from './cloudAlphaShader.mjs';
 
 export const WEATHER_LAYER_IDS = Object.freeze({
   RADAR: 'oliv-bom-rain-radar',
@@ -28,8 +34,13 @@ export const WEATHER_LAYER_IDS = Object.freeze({
 });
 
 export const WEATHER_SAME_ORIGIN_PREFIX = '/api/oliv/weather/';
+export const WEATHER_ATTRIBUTION =
+  'Data: LibreWXR (CC BY 4.0) / BoM / NOAA / NASA GIBS';
 export const RADAR_PIN_MAX_CAMERA_ALT_M = 350_000;
 export const RADAR_PIN_DEDUPE_KM = 35;
+export const BOM_DYNAMIC_MAX_DOMES = 12;
+export const BOM_DYNAMIC_MAX_DIST_KM = 1_400;
+export const BOM_LOCAL_64KM_ALT_THRESHOLD_M = 120_000;
 
 function getBridge() {
   return window.__olivRenderBridge || null;
@@ -50,9 +61,8 @@ function approxKm(lat1, lon1, lat2, lon2) {
 }
 
 /**
- * Deduplicate co-located BoM radar sites within `35 km` (e.g. `IDR643` 128 km
- * & `IDR642` 256 km at Adelaide Buckland Park) while preferring higher-zoom
- * 128 km domes.
+ * Deduplicate co-located BoM radar sites within `35 km` (e.g. `IDR644`/`IDR643`/
+ * `IDR642` at Adelaide Buckland Park) while preferring higher-resolution domes.
  */
 export function deduplicateRadarSites(
   domes = [],
@@ -73,6 +83,77 @@ export function deduplicateRadarSites(
     if (!tooClose) out.push(d);
   }
   return out;
+}
+
+/**
+ * Dynamically select up to `12` nearest active Australian BoM `.T.` Doppler
+ * domes intersecting or within `1,400 km` of the current camera position,
+ * swapping in `IDR644` (`64 km` high-zoom) over Mallala/Adelaide whenever
+ * camera altitude drops below `120 km`.
+ */
+export function selectActiveBomDomes(
+  domes = [],
+  {
+    cameraLat = -34.4385,
+    cameraLon = 138.5117,
+    cameraAltM = 250_000,
+    chips = new Set(['buckland-128k', 'au-capitals', 'global-z7']),
+    maxDomes = BOM_DYNAMIC_MAX_DOMES,
+    maxDistKm = BOM_DYNAMIC_MAX_DIST_KM,
+  } = {},
+) {
+  const list = Array.isArray(domes) ? domes : [];
+  const chipSet = chips instanceof Set ? chips : new Set(chips || []);
+  const wantSaLocal = chipSet.has('buckland-128k');
+  const wantAdl256 = chipSet.has('adelaide-256k');
+  const wantRegional = chipSet.has('au-capitals');
+  const lowAlt =
+    Number.isFinite(Number(cameraAltM)) &&
+    Number(cameraAltM) < BOM_LOCAL_64KM_ALT_THRESHOLD_M;
+
+  const candidates = [];
+  for (let i = 0; i < list.length; i += 1) {
+    const d = list[i];
+    if (!d?.id || !d.bounds) continue;
+    const distKm = approxKm(cameraLat, cameraLon, d.centerLat, d.centerLon);
+    const inRange = distKm <= maxDistKm + (Number(d.rangeKm) || 128);
+    if (!inRange) continue;
+
+    if (d.id === 'IDR644') {
+      if (!wantSaLocal || !lowAlt || distKm > 180) continue;
+    } else if (d.id === 'IDR643') {
+      if (!wantSaLocal) continue;
+      // Swap out 128 km Buckland Park when 64 km IDR644 takes over below 120 km right over SA
+      if (lowAlt && distKm <= 120 && list.some((x) => x.id === 'IDR644')) {
+        continue;
+      }
+    } else if (d.id === 'IDR642') {
+      if (!wantAdl256) continue;
+    } else if (d.id === 'IDR022') {
+      // Prefer 128 km IDR023 at close range, 256 km IDR022 at wider view
+      if (!wantRegional || lowAlt) continue;
+    } else {
+      if (!wantRegional) continue;
+    }
+
+    candidates.push({ dome: d, distKm });
+  }
+
+  candidates.sort(
+    (a, b) => a.distKm - b.distKm || a.dome.rangeKm - b.dome.rangeKm,
+  );
+
+  // Avoid double-stacking same-site domes unless user explicitly turned ADELAIDE 256K ON
+  const selected = [];
+  const chosenSites = new Set();
+  for (let i = 0; i < candidates.length && selected.length < maxDomes; i += 1) {
+    const { dome } = candidates[i];
+    const siteKey = `${dome.centerLat.toFixed(2)},${dome.centerLon.toFixed(2)}`;
+    if (chosenSites.has(siteKey) && dome.id !== 'IDR642') continue;
+    chosenSites.add(siteKey);
+    selected.push(dome);
+  }
+  return selected;
 }
 
 /**
@@ -118,7 +199,6 @@ function deriveCameraBboxQuery() {
     return '';
   }
   const h = Math.max(1_000, view.height);
-  // Macro / orbital view -> request worldwide 100+ hub catalog
   if (h >= 2_600_000) {
     return '?zoom=3';
   }
@@ -150,7 +230,11 @@ export function installRealtimeWeatherLayer() {
     [WEATHER_LAYER_IDS.METAR]: false,
   };
   const activeChips = {
-    [WEATHER_LAYER_IDS.RADAR]: new Set(['buckland-128k', 'global-z7']),
+    [WEATHER_LAYER_IDS.RADAR]: new Set([
+      'buckland-128k',
+      'au-capitals',
+      'global-z7',
+    ]),
     [WEATHER_LAYER_IDS.CLOUDS]: new Set(['himawari-ir']),
     [WEATHER_LAYER_IDS.METAR]: new Set([
       'airport-metar',
@@ -165,6 +249,7 @@ export function installRealtimeWeatherLayer() {
   let hazardsPayload = null;
   let pollTimer = null;
   let cameraMoveDebounceTimer = null;
+  let lastMountedDomeIdsKey = '';
 
   function anyActive() {
     return Object.values(active).some(Boolean);
@@ -182,8 +267,13 @@ export function installRealtimeWeatherLayer() {
     const bridge = getBridge();
     if (!bridge?.syncWeatherImageryOverlay) return;
     const layers = [];
+    const view = bridge?.isReady?.() ? bridge.getCameraView?.() : null;
+    const camLat = Number.isFinite(view?.lat) ? view.lat : -34.4385;
+    const camLon = Number.isFinite(view?.lon) ? view.lon : 138.5117;
+    const camAltM = Number.isFinite(view?.height) ? view.height : 250_000;
 
     if (active[WEATHER_LAYER_IDS.CLOUDS] && cloudsPayload) {
+      installCloudAlphaShaderPool();
       const chips = activeChips[WEATHER_LAYER_IDS.CLOUDS];
       if (chips.has('viirs-pass')) {
         const viirsUrl = toSameOriginWeatherUrl(
@@ -193,14 +283,15 @@ export function installRealtimeWeatherLayer() {
         layers.push({
           id: 'oliv-wx-viirs-noaa21',
           kind: 'urlTemplate',
+          weatherRole: 'cloud',
           url: viirsUrl,
-          maximumLevel: Math.min(
-            7,
-            Number(cloudsPayload.viirsTrueColor?.maximumLevel) || 7,
-          ),
-          alpha: Number(cloudsPayload.viirsTrueColor?.alpha) || 0.58,
-          colorToAlpha: true,
-          colorToAlphaThreshold: 0.22,
+          maximumLevel: 7,
+          tileWidth: 256,
+          tileHeight: 256,
+          alpha: Number(cloudsPayload.viirsTrueColor?.alpha) || 0.72,
+          cloudAlphaShade: true,
+          isGeostationary: false,
+          credit: WEATHER_ATTRIBUTION,
         });
       }
       if (chips.has('himawari-ir')) {
@@ -212,14 +303,15 @@ export function installRealtimeWeatherLayer() {
         layers.push({
           id: 'oliv-wx-global-ir',
           kind: 'urlTemplate',
+          weatherRole: 'cloud',
           url: irUrl,
-          maximumLevel: Math.min(
-            6,
-            Number(cloudsPayload.globalIr?.maximumLevel) || 6,
-          ),
-          alpha: Number(cloudsPayload.globalIr?.alpha) || 0.72,
-          colorToAlpha: true,
-          colorToAlphaThreshold: 0.22,
+          maximumLevel: 7,
+          tileWidth: 512,
+          tileHeight: 512,
+          alpha: Number(cloudsPayload.globalIr?.alpha) || 0.78,
+          cloudAlphaShade: true,
+          isGeostationary: true,
+          credit: WEATHER_ATTRIBUTION,
         });
       }
       if (chips.has('imerg-precip')) {
@@ -230,39 +322,70 @@ export function installRealtimeWeatherLayer() {
         layers.push({
           id: 'oliv-wx-imerg-precip',
           kind: 'urlTemplate',
+          weatherRole: 'radar',
           url: imergUrl,
           maximumLevel: 6,
+          tileWidth: 256,
+          tileHeight: 256,
           alpha: 0.68,
-          colorToAlpha: false,
+          cloudAlphaShade: false,
+          credit: WEATHER_ATTRIBUTION,
         });
       }
     }
 
+    let mountedDomes = [];
     if (active[WEATHER_LAYER_IDS.RADAR] && radarPayload) {
       const chips = activeChips[WEATHER_LAYER_IDS.RADAR];
+      const arrows = chips.has('motion-arrows');
       if (chips.has('global-z7')) {
-        const radarTileUrl = toSameOriginWeatherUrl(
-          radarPayload.rainViewer?.tileUrlTemplate,
+        const baseRadarUrl = toSameOriginWeatherUrl(
+          radarPayload.libreWxr?.tileUrlTemplate,
           '/api/oliv/weather/tiles/global-radar/{z}/{x}/{y}',
         );
+        const radarTileUrl = arrows
+          ? `${baseRadarUrl}${baseRadarUrl.includes('?') ? '&' : '?'}arrows=light`
+          : baseRadarUrl;
         layers.push({
           id: 'oliv-wx-global-radar',
           kind: 'urlTemplate',
+          weatherRole: 'radar',
           url: radarTileUrl,
-          maximumLevel: Number(radarPayload.rainViewer?.proxyMaximumLevel) || 9,
-          alpha: 0.68,
-          colorToAlpha: false,
+          maximumLevel: 10,
+          tileWidth: 512,
+          tileHeight: 512,
+          alpha: 0.72,
+          cloudAlphaShade: false,
+          credit: WEATHER_ATTRIBUTION,
         });
       }
-      const domes = Array.isArray(radarPayload.domes) ? radarPayload.domes : [];
-      for (let i = 0; i < domes.length; i += 1) {
-        const d = domes[i];
-        if (!d?.id || !d.bounds) continue;
-        const allow =
-          (d.id === 'IDR643' && chips.has('buckland-128k')) ||
-          (d.id === 'IDR642' && chips.has('adelaide-256k')) ||
-          (d.id !== 'IDR643' && d.id !== 'IDR642' && chips.has('au-capitals'));
-        if (!allow) continue;
+      if (chips.has('radar-nowcast')) {
+        const nowcastUrl = toSameOriginWeatherUrl(
+          radarPayload.libreWxr?.nowcastTileUrlTemplate,
+          '/api/oliv/weather/tiles/radar-nowcast/{z}/{x}/{y}?arrows=light',
+        );
+        layers.push({
+          id: 'oliv-wx-radar-nowcast',
+          kind: 'urlTemplate',
+          weatherRole: 'radar',
+          url: nowcastUrl,
+          maximumLevel: 10,
+          tileWidth: 512,
+          tileHeight: 512,
+          alpha: 0.64,
+          cloudAlphaShade: false,
+          credit: WEATHER_ATTRIBUTION,
+        });
+      }
+      mountedDomes = selectActiveBomDomes(radarPayload.domes || [], {
+        cameraLat: camLat,
+        cameraLon: camLon,
+        cameraAltM: camAltM,
+        chips,
+      });
+      lastMountedDomeIdsKey = mountedDomes.map((d) => d.id).join(',');
+      for (let i = 0; i < mountedDomes.length; i += 1) {
+        const d = mountedDomes[i];
         const frameUrl = toSameOriginWeatherUrl(
           d.frameUrl,
           `/api/oliv/weather/bom-radar/${encodeURIComponent(d.id)}.png`,
@@ -270,6 +393,7 @@ export function installRealtimeWeatherLayer() {
         layers.push({
           id: `bom-${d.id}`,
           kind: 'singleTile',
+          weatherRole: 'radar',
           url: frameUrl,
           tileWidth: Number(d.tileWidth) || 512,
           tileHeight: Number(d.tileHeight) || 512,
@@ -277,16 +401,64 @@ export function installRealtimeWeatherLayer() {
           south: d.bounds.south,
           east: d.bounds.east,
           north: d.bounds.north,
-          alpha: 0.74,
-          colorToAlpha: false,
+          alpha: 0.76,
+          cloudAlphaShade: false,
+          credit: WEATHER_ATTRIBUTION,
         });
       }
+    } else {
+      lastMountedDomeIdsKey = '';
     }
 
     if (layers.length === 0) {
       bridge.clearWeatherImageryOverlay?.();
     } else {
       bridge.syncWeatherImageryOverlay(layers);
+    }
+
+    // Register tappable BoM Doppler radar station pins below 350 km when radar is ON
+    if (active[WEATHER_LAYER_IDS.RADAR] && mountedDomes.length > 0) {
+      const deduped = deduplicateRadarSites(mountedDomes);
+      bridge.syncLivingWorldOverlay?.('wx-bom-radars', {
+        points: deduped.map((d) => ({
+          id: `bom-pin-${d.id}`,
+          lat: d.centerLat,
+          lon: d.centerLon,
+          altM: 120,
+          size: 7,
+          color: '#00E5FF',
+          // i18n-ignore: BoM Doppler product pin label
+          label: `BoM ${d.id} · ${d.rangeKm} km`,
+          isRadarPin: true,
+          labelMaxCameraAltM: RADAR_PIN_MAX_CAMERA_ALT_M,
+          labelMaxDistM: 450_000,
+          priority: 4,
+          inspect: {
+            layerId: WEATHER_LAYER_IDS.RADAR,
+            category: 'BOM DOPPLER RADAR',
+            provenance: 'BOM_DOPPLER',
+            title: `${d.name || d.id} (${d.id})`,
+            lat: d.centerLat,
+            lon: d.centerLon,
+            altM: 120,
+            color: '#00E5FF',
+            metrics: [
+              { k: 'Product ID', v: d.id },
+              { k: 'Region', v: d.region || 'AU' },
+              { k: 'Range Radius', v: `${d.rangeKm} km` },
+              { k: 'Tile Format', v: '512x512 .T. Radial PNG' },
+              { k: 'Cadence', v: '5-6 min UTC' },
+              {
+                k: 'Latest Frame',
+                v: d.latestTimestamp || 'Live Proxy',
+              },
+            ],
+            rawText: `BoM single-site radial Doppler ${d.id} (${d.siteName || d.name}) · Bounds [${d.bounds.south.toFixed(2)}, ${d.bounds.west.toFixed(2)}] to [${d.bounds.north.toFixed(2)}, ${d.bounds.east.toFixed(2)}]`,
+          },
+        })),
+      });
+    } else {
+      bridge.clearLivingWorldOverlay?.('wx-bom-radars');
     }
   }
 
@@ -308,14 +480,33 @@ export function installRealtimeWeatherLayer() {
       showHazards && Array.isArray(hazardsPayload?.hazards)
         ? hazardsPayload.hazards
         : [];
+    const rawStormCells =
+      showHazards && Array.isArray(hazardsPayload?.stormCells)
+        ? hazardsPayload.stormCells
+        : [];
+    const rawLightning =
+      showHazards && Array.isArray(hazardsPayload?.lightning)
+        ? hazardsPayload.lightning
+        : [];
 
-    if (rawStations.length === 0 && rawHazards.length === 0) {
+    if (
+      rawStations.length === 0 &&
+      rawHazards.length === 0 &&
+      rawStormCells.length === 0 &&
+      rawLightning.length === 0
+    ) {
       bridge.clearWeatherMetarOverlay?.();
       return;
     }
 
     const stations = rawStations.map((s) => {
       const { macroLabel, localLabel } = formatMetarBadgeTexts(s);
+      const col =
+        s.fltCat === 'LIFR' || s.fltCat === 'IFR'
+          ? '#f43f5e'
+          : s.fltCat === 'MVFR'
+            ? '#f59e0b'
+            : '#10b981';
       return {
         id: `metar-${s.icaoId}`,
         icaoId: s.icaoId,
@@ -325,25 +516,158 @@ export function installRealtimeWeatherLayer() {
         lon: s.lon,
         altM: (s.elevM || 20) + 45,
         tempC: s.tempC,
+        dewpC: s.dewpC,
         qnhHpa: s.qnhHpa,
         wdirDeg: s.wdirDeg,
         wdirRaw: s.wdirRaw,
         wspdKt: s.wspdKt,
+        wgstKt: s.wgstKt,
         windLabel: s.windLabel,
-        color:
-          s.fltCat === 'LIFR' || s.fltCat === 'IFR'
-            ? '#f43f5e'
-            : s.fltCat === 'MVFR'
-              ? '#f59e0b'
-              : '#10b981',
-        // Compact macro label (`YPAD 22°C · 1021 hPa`) + local label with wind below 350 km
+        rawOb: s.rawOb || '',
+        reportTime: s.reportTime || null,
+        provenance:
+          s.provenance || metarPayload?.provenance || 'LIVE_REMOTE_200',
+        color: col,
         macroLabel,
         localLabel,
         label: macroLabel,
+        inspect: {
+          layerId: WEATHER_LAYER_IDS.METAR,
+          category: 'SURFACE METAR / AWS',
+          provenance:
+            s.provenance || metarPayload?.provenance || 'LIVE_REMOTE_200',
+          title: `${s.icaoId} · ${s.name || s.icaoId}`,
+          lat: s.lat,
+          lon: s.lon,
+          altM: s.elevM || 0,
+          color: col,
+          metrics: [
+            { k: 'Flight Rules', v: s.fltCat || 'VFR' },
+            {
+              k: 'Temperature',
+              v: Number.isFinite(Number(s.tempC))
+                ? `${Number(s.tempC).toFixed(1)} °C`
+                : 'N/A',
+            },
+            {
+              k: 'Dew Point',
+              v: Number.isFinite(Number(s.dewpC))
+                ? `${Number(s.dewpC).toFixed(1)} °C`
+                : 'N/A',
+            },
+            {
+              k: 'QNH Pressure',
+              v: Number.isFinite(Number(s.qnhHpa))
+                ? `${Number(s.qnhHpa).toFixed(1)} hPa`
+                : 'N/A',
+            },
+            { k: 'Surface Wind', v: s.windLabel || 'Calm' },
+            {
+              k: 'Elevation',
+              v: `${Math.round(Number(s.elevM) || 0)} m`,
+            },
+            {
+              k: 'Observed UTC',
+              v: s.reportTime ? String(s.reportTime).slice(0, 19) : 'Live',
+            },
+          ],
+          rawText: s.rawOb || `${s.icaoId} ${localLabel}`,
+        },
       };
     });
 
-    bridge.syncWeatherMetarOverlay(stations, rawHazards);
+    const enrichedHazards = rawHazards.map((hz) => ({
+      ...hz,
+      inspect: {
+        layerId: WEATHER_LAYER_IDS.METAR,
+        category:
+          hz.source === 'WMO_CAP'
+            ? 'WMO CAP WEATHER ALERT'
+            : `${hz.source || 'ISIGMET'} HAZARD`,
+        provenance:
+          hz.source === 'WMO_CAP' ? 'LIBREWXR_CC_BY_4' : 'LIVE_REMOTE_200',
+        // i18n-ignore: O.L.I.V. telemetry dossier title
+        title: hz.label || hz.hazard || 'Severe Weather Advisory',
+        lat: hz.centerLat,
+        lon: hz.centerLon,
+        altM: 9_500,
+        color: hz.color || '#f59e0b',
+        metrics: [
+          { k: 'Hazard Type', v: hz.hazard || 'CONVECTIVE' },
+          { k: 'Source', v: hz.source || 'ISIGMET' },
+          { k: 'FIR / Area', v: hz.firName || hz.firId || 'Global' },
+          {
+            k: 'Top Altitude',
+            v: `FL${Math.round((Number(hz.maxAltM) || 9500) / 30.48)}`,
+          },
+          { k: 'Span Radius', v: `${hz.radiusKm || 60} km` },
+          {
+            k: 'Valid Until',
+            v: hz.validTo ? String(hz.validTo).slice(0, 19) : 'Active',
+          },
+        ],
+        rawText: hz.rawText || hz.label || '',
+      },
+    }));
+
+    const enrichedCells = rawStormCells.map((c) => ({
+      ...c,
+      inspect: {
+        layerId: WEATHER_LAYER_IDS.METAR,
+        category: 'CONVECTIVE STORM CELL',
+        provenance: 'LIBREWXR_CC_BY_4',
+        // i18n-ignore: O.L.I.V. telemetry dossier title
+        title: `Convective Cell ${c.id} · ${c.maxDbz} dBZ`,
+        lat: c.lat,
+        lon: c.lon,
+        altM: Math.round((c.topKm || 11) * 1000),
+        color: c.color || '#ef4444',
+        metrics: [
+          { k: 'Peak Reflectivity', v: `${c.maxDbz} dBZ` },
+          { k: 'Motion Speed', v: `${c.speedKmh} km/h` },
+          { k: 'Motion Heading', v: `${c.headingDeg}°` },
+          { k: 'Echo Top', v: `${c.topKm} km` },
+          { k: 'Hail Signature', v: c.hail ? 'DETECTED' : 'None' },
+          { k: 'Severity', v: c.severe ? 'SEVERE' : 'Active' },
+        ],
+        rawText: `LibreWXR Storm Cell ${c.id}: ${c.maxDbz} dBZ moving ${c.headingDeg}° at ${c.speedKmh} km/h (top ${c.topKm} km).`,
+      },
+    }));
+
+    const enrichedLightning = rawLightning.map((lt) => ({
+      ...lt,
+      inspect: {
+        layerId: WEATHER_LAYER_IDS.METAR,
+        category: 'SATELLITE LIGHTNING CLUSTER',
+        provenance: 'LIBREWXR_CC_BY_4',
+        // i18n-ignore: O.L.I.V. telemetry dossier title
+        title: `Lightning Cluster · ${lt.flashCount} Flashes`,
+        lat: lt.lat,
+        lon: lt.lon,
+        altM: 12_000,
+        color: '#facc15',
+        metrics: [
+          { k: 'Sensor', v: lt.sensor || 'GLM / MTG-LI' },
+          { k: 'Flash Count', v: String(lt.flashCount || 1) },
+          {
+            k: 'Peak Current',
+            v: Number.isFinite(lt.peakCurrentKa)
+              ? `${lt.peakCurrentKa} kA`
+              : 'Optical GLM',
+          },
+          {
+            k: 'Observed UTC',
+            v: lt.observedAt ? String(lt.observedAt).slice(0, 19) : 'Live',
+          },
+        ],
+        rawText: `LibreWXR ${lt.sensor} optical lightning cluster (${lt.flashCount} flashes) at ${lt.lat.toFixed(3)}, ${lt.lon.toFixed(3)}.`,
+      },
+    }));
+
+    bridge.syncWeatherMetarOverlay(stations, enrichedHazards, {
+      stormCells: enrichedCells,
+      lightning: enrichedLightning,
+    });
   }
 
   async function refreshActiveWeather() {
@@ -361,9 +685,9 @@ export function installRealtimeWeatherLayer() {
             const deduped = deduplicateRadarSites(data.domes || []);
             updateMenuBadge(
               WEATHER_LAYER_IDS.RADAR,
-              deduped.length || data.domes?.length || 9,
-              // i18n-ignore: global & BoM radar provenance subtitle
-              `Global Radar + BoM .T. · ${data.provenance || 'LIVE'}`,
+              deduped.length || data.domes?.length || 30,
+              // i18n-ignore: LibreWXR & 30-dome BoM radar provenance subtitle
+              `LibreWXR 512px + ${deduped.length || 30}-Dome BoM · ${data.provenance || 'LIVE'}`,
             );
           })
           .catch(() => {}),
@@ -380,7 +704,7 @@ export function installRealtimeWeatherLayer() {
               WEATHER_LAYER_IDS.CLOUDS,
               3,
               // i18n-ignore: 360 global cloud mosaic & NOAA-21 VIIRS subtitle
-              `360° Global IR · VIIRS NOAA-21 ${data.completedUtcDate || ''}`,
+              `360° Worker Clouds · VIIRS NOAA-21 ${data.completedUtcDate || ''}`,
             );
           })
           .catch(() => {}),
@@ -395,11 +719,14 @@ export function installRealtimeWeatherLayer() {
             if (!data) return;
             metarPayload = data;
             const yped = data.stations?.find((s) => s.icaoId === 'YPED');
-            const hazardCount = hazardsPayload?.count || 0;
+            const hazardCount =
+              (hazardsPayload?.count || 0) +
+              (hazardsPayload?.stormCellCount || 0) +
+              (hazardsPayload?.lightningCount || 0);
             updateMenuBadge(
               WEATHER_LAYER_IDS.METAR,
               (data.stationCount || 0) + hazardCount,
-              // i18n-ignore: global METAR & ISIGMET subtitle
+              // i18n-ignore: global METAR & ISIGMET/WMO CAP subtitle
               yped?.qnhHpa
                 ? `Global METAR · YPED ${yped.qnhHpa} hPa · ${data.provenance || 'LIVE'}`
                 : `Global METAR (${data.stationCount || 0}) · ${data.provenance || 'LIVE'}`,
@@ -483,33 +810,57 @@ export function installRealtimeWeatherLayer() {
   document.addEventListener('visibilitychange', onVisibility);
 
   const onCameraMoveEnd = () => {
-    if (!active[WEATHER_LAYER_IDS.METAR] || document.hidden) return;
+    if (document.hidden) return;
+    const needMetar = active[WEATHER_LAYER_IDS.METAR];
+    const needRadarDomes = active[WEATHER_LAYER_IDS.RADAR] && radarPayload;
+    if (!needMetar && !needRadarDomes) return;
     if (cameraMoveDebounceTimer !== null) {
       window.clearTimeout(cameraMoveDebounceTimer);
     }
     cameraMoveDebounceTimer = window.setTimeout(() => {
       cameraMoveDebounceTimer = null;
-      if (active[WEATHER_LAYER_IDS.METAR] && !document.hidden) {
+      if (document.hidden) return;
+      if (active[WEATHER_LAYER_IDS.RADAR] && radarPayload) {
+        const view = getBridge()?.isReady?.()
+          ? getBridge().getCameraView?.()
+          : null;
+        const nextDomes = selectActiveBomDomes(radarPayload.domes || [], {
+          cameraLat: Number.isFinite(view?.lat) ? view.lat : -34.4385,
+          cameraLon: Number.isFinite(view?.lon) ? view.lon : 138.5117,
+          cameraAltM: Number.isFinite(view?.height) ? view.height : 250_000,
+          chips: activeChips[WEATHER_LAYER_IDS.RADAR],
+        });
+        const nextKey = nextDomes.map((d) => d.id).join(',');
+        if (nextKey !== lastMountedDomeIdsKey) {
+          syncImagery();
+        }
+      }
+      if (active[WEATHER_LAYER_IDS.METAR]) {
         void refreshActiveWeather();
       }
-    }, 900);
+    }, 650);
   };
   window.addEventListener('oliv:camera-move-end', onCameraMoveEnd);
 
   const api = {
     WEATHER_LAYER_IDS,
+    WEATHER_ATTRIBUTION,
     setLayerEnabled,
     setLayerActive: setLayerEnabled,
     setChipFilter,
     refreshActiveWeather,
     deduplicateRadarSites,
+    selectActiveBomDomes,
     formatMetarBadgeTexts,
     getState: () => ({
       active: { ...active },
       radarSite: radarPayload?.primarySite || null,
+      radarDomeCount: radarPayload?.domes?.length || 0,
       cloudsDate: cloudsPayload?.completedUtcDate || null,
       metarCount: metarPayload?.stationCount || 0,
       hazardCount: hazardsPayload?.count || 0,
+      stormCellCount: hazardsPayload?.stormCellCount || 0,
+      lightningCount: hazardsPayload?.lightningCount || 0,
       sameOriginOnly: true,
     }),
     disconnect() {
@@ -525,6 +876,7 @@ export function installRealtimeWeatherLayer() {
       window.removeEventListener('oliv:camera-move-end', onCameraMoveEnd);
       getBridge()?.clearWeatherImageryOverlay?.();
       getBridge()?.clearWeatherMetarOverlay?.();
+      getBridge()?.clearLivingWorldOverlay?.('wx-bom-radars');
     },
   };
 

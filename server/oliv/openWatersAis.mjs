@@ -43,6 +43,8 @@ export const OPENWATERS_ATTRIBUTION =
 export const OPENWATERS_USER_AGENT = OLIV_PLANETARY_USER_AGENT;
 
 export const OPENWATERS_RESPONSE_DEADLINE_MS = 1_200;
+export const OPENWATERS_HARD_REQUEST_DEADLINE_MS = 3_200;
+export const OPENWATERS_SYNC_FETCH_TIMEOUT_MS = 2_700;
 export const OPENWATERS_UPSTREAM_TIMEOUT_MS = 6_000;
 export const OPENWATERS_TRACK_TIMEOUT_MS = 3_500;
 export const OPENWATERS_MAX_REQ_PER_MIN = 50;
@@ -58,6 +60,39 @@ export const OPENWATERS_WARM_SNAPSHOT_THROTTLE_MS = 60_000;
 export const OPENWATERS_STALE_HEADER_AGE_MS = 180_000;
 export const OPENWATERS_MOVING_SPEED_GUARD_KT = 2.2;
 export const AISSTREAM_SHUTDOWN_UTC_MS = Date.UTC(2026, 11, 31, 0, 0, 0);
+
+/**
+ * Phase 3B.4.2 (5A) — Staggered (`>= 1,600 ms`) background choke-point pre-warm
+ * sectors triggered lazily ONLY on the first `/api/vessels` request (`0` cold-boot
+ * traffic while Live Vessels is `OFF`).
+ */
+export const OPENWATERS_PREWARM_CHOKEPOINTS = Object.freeze([
+  Object.freeze({
+    id: 'sa_sydney',
+    name: 'SA Gulfs & Sydney Approaches',
+    bbox: Object.freeze([-37.5, 134.5, -32.0, 140.5]),
+  }),
+  Object.freeze({
+    id: 'suez_red_sea',
+    name: 'Suez Canal & Gulf of Suez',
+    bbox: Object.freeze([26.8, 32.0, 31.5, 35.4]),
+  }),
+  Object.freeze({
+    id: 'hormuz',
+    name: 'Strait of Hormuz & Fujairah',
+    bbox: Object.freeze([24.0, 54.0, 27.5, 58.0]),
+  }),
+  Object.freeze({
+    id: 'malacca',
+    name: 'Malacca & Singapore Strait',
+    bbox: Object.freeze([0.8, 100.0, 4.5, 105.0]),
+  }),
+  Object.freeze({
+    id: 'english_channel',
+    name: 'English Channel',
+    bbox: Object.freeze([49.0, -3.5, 51.8, 2.5]),
+  }),
+]);
 
 /**
  * Dec 31, 2026 permanent `aisstream.io` shutdown guard: returns true from
@@ -298,6 +333,93 @@ export function classifySpecialMmsi(mmsi) {
     });
   }
   return null;
+}
+
+/**
+ * Phase 3B.4.2 (5A) — High-Priority Navigable Chokepoint Waterway Whitelist
+ * evaluated BEFORE `isDeepInlandGhostAis` so vessels transiting narrow global
+ * straits, canals, and gulfs (Suez Canal & Great Bitter Lake, Gulf of Suez,
+ * Gulf of Aqaba, Red Sea & Bab el-Mandeb, Strait of Hormuz fairway & Fujairah
+ * offshore `lon >= 56.33°E`, Bosphorus/Marmara/Dardanelles, Malacca/Singapore,
+ * Panama Canal, Kiel Canal, SA Spencer Gulf / Gulf St Vincent / Port Adelaide)
+ * are NEVER falsely quarantined as inland desert ghosts, while keeping the
+ * inland UAE/Musandam Hajar mountain spoofing ring (`lat 24.4..25.9,
+ * lon 55.65..56.26`) strictly quarantined.
+ */
+export const NAVIGABLE_CHOKEPOINT_WATER_CORRIDORS = Object.freeze([
+  Object.freeze({
+    id: 'suez_canal_bitter_lake',
+    name: 'Suez Canal & Great Bitter Lake',
+    bounds: Object.freeze([29.85, 32.22, 31.35, 32.62]),
+  }),
+  Object.freeze({
+    id: 'gulf_of_suez',
+    name: 'Gulf of Suez',
+    bounds: Object.freeze([27.5, 32.42, 29.95, 34.08]),
+  }),
+  Object.freeze({
+    id: 'gulf_of_aqaba',
+    name: 'Gulf of Aqaba',
+    bounds: Object.freeze([27.9, 34.4, 29.6, 35.08]),
+  }),
+  Object.freeze({
+    id: 'red_sea_bab_el_mandeb',
+    name: 'Red Sea & Bab el-Mandeb',
+    bounds: Object.freeze([12.2, 33.7, 27.9, 43.9]),
+  }),
+  Object.freeze({
+    id: 'hormuz_navigable_fairway',
+    name: 'Strait of Hormuz Navigable Fairway',
+    bounds: Object.freeze([26.1, 54.0, 27.3, 57.6]),
+  }),
+  Object.freeze({
+    id: 'uae_persian_gulf_coast',
+    name: 'UAE Persian Gulf Coastal Anchorages',
+    bounds: Object.freeze([24.0, 51.5, 26.08, 55.54]),
+  }),
+  Object.freeze({
+    id: 'fujairah_khor_fakkan_offshore',
+    name: 'Fujairah / Khor Fakkan Offshore Anchorage',
+    bounds: Object.freeze([24.0, 56.33, 26.25, 58.6]),
+  }),
+  Object.freeze({
+    id: 'bosphorus_marmara_dardanelles',
+    name: 'Bosphorus / Sea of Marmara / Dardanelles',
+    bounds: Object.freeze([40.0, 26.05, 41.35, 29.35]),
+  }),
+  Object.freeze({
+    id: 'malacca_singapore_strait',
+    name: 'Malacca & Singapore Strait',
+    bounds: Object.freeze([0.8, 98.5, 6.5, 105.0]),
+  }),
+  Object.freeze({
+    id: 'panama_canal',
+    name: 'Panama Canal',
+    bounds: Object.freeze([8.84, -80.06, 9.46, -79.44]),
+  }),
+  Object.freeze({
+    id: 'kiel_canal',
+    name: 'Kiel Canal',
+    bounds: Object.freeze([53.8, 9.05, 54.44, 10.25]),
+  }),
+  Object.freeze({
+    id: 'sa_gulfs_port_adelaide',
+    name: 'SA Spencer Gulf / Gulf St Vincent / Port Adelaide River',
+    bounds: Object.freeze([-35.65, 136.75, -32.45, 138.65]),
+  }),
+]);
+
+export function isInNavigableChokepointWaterway(lat, lon) {
+  const nLat = finiteNum(lat);
+  const nLon = finiteNum(lon);
+  if (nLat === null || nLon === null) return false;
+  for (let i = 0; i < NAVIGABLE_CHOKEPOINT_WATER_CORRIDORS.length; i += 1) {
+    const b = NAVIGABLE_CHOKEPOINT_WATER_CORRIDORS[i].bounds;
+    if (nLat >= b[0] && nLat <= b[2] && nLon >= b[1] && nLon <= b[3]) {
+      return true;
+    }
+  }
+  return false;
 }
 
 // Phase 3B.3.1 (2A): Harbour, estuary, river & canal allowlist envelopes so
@@ -732,6 +854,10 @@ export function isDeepInlandGhostAis(lat, lon) {
   const nLon = finiteNum(lon);
   if (nLat === null || nLon === null) return false;
   if (Math.abs(nLat) > 90 || Math.abs(nLon) > 180) return false;
+  // Phase 3B.4.2 (5A): High-priority navigable chokepoint waterway whitelist
+  // (Suez Canal, Gulf of Suez, Gulf of Aqaba, Red Sea, Hormuz/Fujairah offshore,
+  // Bosphorus, Malacca, Panama, Kiel, SA Gulfs) ALWAYS clears before inland masks.
+  if (isInNavigableChokepointWaterway(nLat, nLon)) return false;
   // Navigable harbours, estuaries, rivers & canals always pass immediately
   for (let i = 0; i < NAVIGABLE_WATERWAY_ALLOWLIST.length; i += 1) {
     const b = NAVIGABLE_WATERWAY_ALLOWLIST[i];
@@ -2566,15 +2692,19 @@ function parseRetryAfterMs(response, fallbackMs) {
  */
 export function createOpenWatersVesselsMiddleware({
   env = () => process.env,
-  fetchImpl = (...args) => globalThis.fetch(...args),
+  fetchImpl = null,
   webSocketImpl = null,
   enableStream = false,
   now = () => Date.now(),
   cacheMs = DEFAULT_CACHE_MS,
   minIntervalMs = DEFAULT_MIN_INTERVAL_MS,
   timeoutMs = DEFAULT_TIMEOUT_MS,
+  syncFetchTimeoutMs = OPENWATERS_SYNC_FETCH_TIMEOUT_MS,
   trackTimeoutMs = OPENWATERS_TRACK_TIMEOUT_MS,
   responseDeadlineMs = OPENWATERS_RESPONSE_DEADLINE_MS,
+  hardRequestDeadlineMs = OPENWATERS_HARD_REQUEST_DEADLINE_MS,
+  enableChokepointPrewarm = null,
+  prewarmSpacingMs = 1_650,
   cooldownMs = DEFAULT_COOLDOWN_MS,
   maxReqPerMin = OPENWATERS_MAX_REQ_PER_MIN,
   warmStoreMax = OPENWATERS_WARM_STORE_MAX,
@@ -2590,6 +2720,21 @@ export function createOpenWatersVesselsMiddleware({
       t.unref?.();
     }),
 } = {}) {
+  const hasCustomFetch = typeof fetchImpl === 'function';
+  const activeFetchImpl = hasCustomFetch
+    ? fetchImpl
+    : (...args) => globalThis.fetch(...args);
+  const effectiveSyncFetchTimeoutMs = Math.max(
+    250,
+    Math.min(
+      Number(timeoutMs) || DEFAULT_TIMEOUT_MS,
+      Number(syncFetchTimeoutMs) || OPENWATERS_SYNC_FETCH_TIMEOUT_MS,
+    ),
+  );
+  const shouldPrewarmChokepoints =
+    enableChokepointPrewarm !== null
+      ? Boolean(enableChokepointPrewarm)
+      : !hasCustomFetch;
   const snapshotCache = new Map();
   const inFlight = new Map();
   const trackStore = new Map();
@@ -2601,9 +2746,11 @@ export function createOpenWatersVesselsMiddleware({
   const warmVesselStore = new Map();
   const sectorLastFetchedAt = new Map();
   const requestTimestamps = [];
-  const redis = upstashCache || createUpstashCache({ env, fetchImpl });
+  const redis =
+    upstashCache || createUpstashCache({ env, fetchImpl: activeFetchImpl });
   const trackRedis =
-    upstashTrackStore || createUpstashTrackStore({ env, fetchImpl });
+    upstashTrackStore ||
+    createUpstashTrackStore({ env, fetchImpl: activeFetchImpl });
   const effectiveTrackGuard =
     openWatersTrackGuard || trackGuard || createOpenWatersTrackGuard({ now });
 
@@ -2616,6 +2763,8 @@ export function createOpenWatersVesselsMiddleware({
   let lastWarmSnapshotWriteAt = -Infinity;
   let warmSnapshotLoadedFromRedis = false;
   let corridorCursor = 0;
+  let chokepointPrewarmStarted = false;
+  const chokepointPrewarmTimers = [];
 
   function tryConsumeRateToken(tsMs = now()) {
     const windowCutoff = tsMs - 60_000;
@@ -3293,7 +3442,7 @@ export function createOpenWatersVesselsMiddleware({
       try {
         await paceUpstream();
         const signal = AbortSignal.timeout(Math.min(timeoutMs, 3_500));
-        const upstream = await fetchImpl(url, { headers, signal });
+        const upstream = await activeFetchImpl(url, { headers, signal });
         if (!upstream.ok) {
           if (upstream.status === 429 || upstream.status >= 500) {
             cooldownUntil = now() + parseRetryAfterMs(upstream, cooldownMs);
@@ -3451,8 +3600,8 @@ export function createOpenWatersVesselsMiddleware({
               clampOpenWatersBboxForAuth(s, w, n, e, false),
             );
       const url = buildOpenWatersVesselsUrl(upstreamBboxes);
-      const signal = AbortSignal.timeout(timeoutMs);
-      const upstream = await fetchImpl(url, { headers, signal });
+      const signal = AbortSignal.timeout(effectiveSyncFetchTimeoutMs);
+      const upstream = await activeFetchImpl(url, { headers, signal });
       if (!upstream.ok) {
         if (upstream.status === 429 || upstream.status >= 500) {
           cooldownUntil = now() + parseRetryAfterMs(upstream, cooldownMs);
@@ -3621,7 +3770,7 @@ export function createOpenWatersVesselsMiddleware({
     } else {
       const outcome = await fetchOpenWatersVesselTrack24h(mmsi, {
         currentEnv,
-        fetchImpl,
+        fetchImpl: activeFetchImpl,
         trackGuard: effectiveTrackGuard,
         paceUpstream,
         timeoutMs: trackTimeoutMs,
@@ -3720,12 +3869,82 @@ export function createOpenWatersVesselsMiddleware({
     return undefined;
   };
 
+  function stopChokepointPrewarm() {
+    while (chokepointPrewarmTimers.length > 0) {
+      const t = chokepointPrewarmTimers.pop();
+      clearTimeout(t);
+    }
+  }
+
+  function scheduleChokepointPrewarm(currentEnv) {
+    if (chokepointPrewarmStarted || !shouldPrewarmChokepoints) return false;
+    if (
+      currentEnv?.OLIV_DISABLE_EXTERNAL_FEEDS === '1' ||
+      currentEnv?.OLIV_STATELESS_NO_CACHE === '1'
+    ) {
+      return false;
+    }
+    chokepointPrewarmStarted = true;
+    const spacing = Math.max(1_600, Number(prewarmSpacingMs) || 1_650);
+    for (let idx = 0; idx < OPENWATERS_PREWARM_CHOKEPOINTS.length; idx += 1) {
+      const cp = OPENWATERS_PREWARM_CHOKEPOINTS[idx];
+      const delayMs = spacing * (idx + 1);
+      const timer = setTimeout(async () => {
+        try {
+          if (now() < cooldownUntil) return;
+          if (!tryConsumeRateToken(now())) return;
+          const liveEnv = env() || currentEnv || {};
+          if (
+            liveEnv?.OLIV_DISABLE_EXTERNAL_FEEDS === '1' ||
+            liveEnv?.OLIV_STATELESS_NO_CACHE === '1'
+          ) {
+            return;
+          }
+          const { headers, authMode } = buildAuthHeaders(liveEnv);
+          const hasToken = authMode === 'token';
+          const [s, w, n, e] = cp.bbox;
+          const clamped = clampOpenWatersBboxForAuth(s, w, n, e, hasToken);
+          const url = buildOpenWatersVesselsUrl(clamped);
+          await paceUpstream();
+          const signal = AbortSignal.timeout(effectiveSyncFetchTimeoutMs);
+          const resp = await activeFetchImpl(url, { headers, signal });
+          if (!resp.ok) {
+            if (resp.status === 429 || resp.status >= 500) {
+              cooldownUntil = now() + parseRetryAfterMs(resp, cooldownMs);
+            }
+            void resp.body?.cancel?.().catch?.(() => {});
+            return;
+          }
+          const raw = await readResponseJsonCapped(
+            resp,
+            MAX_RESPONSE_BYTES,
+            signal,
+          );
+          const tsMs = now();
+          const normalized = normalizeOpenWatersPayload(raw, {
+            maxRows: 1_500,
+            nowMs: tsMs,
+          });
+          hydrateWarmStore(normalized.rows, tsMs);
+          recordTrackSamples(normalized.rows);
+        } catch {
+          /* non-fatal background choke-point pre-warm */
+        }
+      }, delayMs);
+      timer.unref?.();
+      chokepointPrewarmTimers.push(timer);
+    }
+    return true;
+  }
+
   /**
-   * Stage 3.0.9 / Phase 3B.2 Exact-Path `/api/vessels` BBox Snapshot Shield:
+   * Stage 3.0.9 / Phase 3B.2 / Phase 3B.4.2 Exact-Path `/api/vessels` BBox
+   * Snapshot Shield:
    * Handles ONLY exact `/api/vessels` (`/` when prefix-mounted) and
    * `POST /hibernate`, immediately calling `next()` for `/api/vessels/track`
-   * or ANY `/api/vessels/*` subpath (`0` prefix hijacks). Never falls through
-   * to dead `aisstream.io` from Dec 31, 2026 onward.
+   * or ANY `/api/vessels/*` subpath (`0` prefix hijacks). Enforces a hard
+   * `3,200 ms` `Promise.race` outer deadline + top-level `try/catch` so
+   * `/api/vessels` ALWAYS responds `200 OK` JSON (never `LOAD FAILED`).
    */
   const middleware = async (req, res, next) => {
     const currentEnv = env() || {};
@@ -3748,6 +3967,7 @@ export function createOpenWatersVesselsMiddleware({
       (cleanPath === '/hibernate' || cleanPath === '/api/vessels/hibernate') &&
       req.method === 'POST'
     ) {
+      stopChokepointPrewarm();
       if (streamIdleTimer) {
         clearTimeout(streamIdleTimer);
         streamIdleTimer = null;
@@ -3788,25 +4008,73 @@ export function createOpenWatersVesselsMiddleware({
       cameraCenter,
       cacheKey,
     } = resolveOpenWatersBboxes(incoming.searchParams);
-    let result;
+
+    // Trigger staggered background choke-point pre-warm lazily on the FIRST
+    // `/api/vessels` call (zero cold-boot traffic while Live Vessels is OFF).
+    scheduleChokepointPrewarm(currentEnv);
+
+    let result = null;
+    const HARD_DEADLINE_SENTINEL = Symbol('openwaters-hard-deadline');
+    const effectiveHardDeadlineMs = Math.max(
+      100,
+      Number(hardRequestDeadlineMs) || OPENWATERS_HARD_REQUEST_DEADLINE_MS,
+    );
+    let hardTimer = null;
     try {
-      result = await fetchSnapshotForArea(
+      const fetchPromise = fetchSnapshotForArea(
         bboxes,
         cacheKey,
         maxRows,
         currentEnv,
         { outgoingBboxes, isWideHemisphere, cameraCenter },
       );
+      fetchPromise.catch(() => {});
+      const hardDeadlinePromise = new Promise((resolve) => {
+        hardTimer = setTimeout(
+          () => resolve(HARD_DEADLINE_SENTINEL),
+          effectiveHardDeadlineMs,
+        );
+        hardTimer.unref?.();
+      });
+      const winner = await Promise.race([fetchPromise, hardDeadlinePromise]);
+      if (winner === HARD_DEADLINE_SENTINEL) {
+        result = await buildWarmFallbackEntry(
+          outgoingBboxes,
+          maxRows,
+          currentEnv,
+          snapshotCache.get(cacheKey),
+          warmVesselStore.size > 0 ? 'WARM-HARD-DEADLINE' : 'WARM-EMPTY',
+          { isWideHemisphere, cameraCenter },
+        );
+      } else {
+        result = winner;
+      }
     } catch {
-      result = await buildWarmFallbackEntry(
-        outgoingBboxes,
-        maxRows,
-        currentEnv,
-        snapshotCache.get(cacheKey),
-        warmVesselStore.size > 0 ? 'WARM-ABORT-FALLBACK' : 'WARM-EMPTY',
-        { isWideHemisphere, cameraCenter },
-      );
+      try {
+        result = await buildWarmFallbackEntry(
+          outgoingBboxes,
+          maxRows,
+          currentEnv,
+          snapshotCache.get(cacheKey),
+          warmVesselStore.size > 0 ? 'WARM-ABORT-FALLBACK' : 'WARM-EMPTY',
+          { isWideHemisphere, cameraCenter },
+        );
+      } catch {
+        const emptyBody = JSON.stringify(buildPayload([], null));
+        result = {
+          rows: [],
+          newestPositionAt: null,
+          body: emptyBody,
+          gzip: null,
+          cacheStatus: 'WARM-EMPTY',
+          authMode: buildAuthHeaders(currentEnv).authMode,
+          staleAgeMs: 0,
+        };
+      }
+    } finally {
+      if (hardTimer !== null) clearTimeout(hardTimer);
     }
+
     const encoded = encodedBody(req, result.body, result.gzip);
     const staleAgeMs = Number(result.staleAgeMs) || 0;
     res.writeHead(200, {
@@ -3837,6 +4105,7 @@ export function createOpenWatersVesselsMiddleware({
 
   middleware.trackHandler = trackHandler;
   middleware.rotateCorridors = rotateCorridors;
+  middleware.stopPrewarm = stopChokepointPrewarm;
   middleware.applyStaticVesselPatch = applyStaticVesselPatch;
   middleware.getRollingTrack = (mmsi) => {
     const key = String(mmsi || '')
@@ -3868,6 +4137,7 @@ export function createOpenWatersVesselsMiddleware({
     recentReqCount: requestTimestamps.length,
     maxReqPerMin,
     corridorsCount: OPENWATERS_MAJOR_CORRIDORS.length,
+    prewarmStarted: chokepointPrewarmStarted,
   });
   return middleware;
 }

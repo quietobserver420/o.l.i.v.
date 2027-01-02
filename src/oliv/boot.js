@@ -27,6 +27,7 @@ import { installChronosStudio } from './chronosStudio.js';
 import { installCraftTrails } from './craftTrails.mjs';
 import { installDiagnosticsModal } from './diagnosticsModal.mjs';
 import { createOlivNode } from './domKit.mjs';
+import { installEntityInspector } from './entityInspector.mjs';
 import { installH3ArchiveLayer } from './h3ArchiveLayer.mjs';
 import {
   HIBERNATE_DELAY_MS,
@@ -46,6 +47,7 @@ import {
 import { installOmniProbe } from './omniProbe.mjs';
 import { installOntologyDrawer } from './ontologyDrawer.mjs';
 import { installOverlayStabilizer } from './overlayStabilizer.mjs';
+import { installPillBillboardAtlas } from './pillBillboardAtlas.mjs';
 import { installPlacePinAnywhere } from './placePinAnywhere.mjs';
 import { installQuickGuideModal } from './quickGuideModal.mjs';
 import { installRealtimeWeatherLayer } from './realtimeWeatherLayer.mjs';
@@ -61,6 +63,7 @@ export {
   installChronosStudio,
   installCraftTrails,
   installDiagnosticsModal,
+  installEntityInspector,
   installH3ArchiveLayer,
   installHibernateGuard,
   installKinematicsBridge,
@@ -72,6 +75,7 @@ export {
   installOmniProbe,
   installOntologyDrawer,
   installOverlayStabilizer,
+  installPillBillboardAtlas,
   installPlacePinAnywhere,
   installQuickGuideModal,
   installRealtimeWeatherLayer,
@@ -2187,6 +2191,8 @@ export function bootOliv(targetWindow = globalThis) {
   const storyStudio = installStoryStudio(targetWindow);
   const ontologyDrawer = installOntologyDrawer(targetWindow);
   const livingWorldLayer = installLivingWorldLayer();
+  const pillBillboardAtlas = installPillBillboardAtlas();
+  const entityInspector = installEntityInspector();
   const rfSpectrumLayer = installRfSpectrumLayer();
   const realtimeWeatherLayer = installRealtimeWeatherLayer();
   const layersMenuIntegration = installLayersMenuIntegration(targetWindow);
@@ -2256,6 +2262,8 @@ export function bootOliv(targetWindow = globalThis) {
     storyStudio,
     ontologyDrawer,
     livingWorldLayer,
+    pillBillboardAtlas,
+    entityInspector,
     rfSpectrumLayer,
     realtimeWeatherLayer,
     layersMenuIntegration,
@@ -2274,6 +2282,8 @@ export function bootOliv(targetWindow = globalThis) {
       layersMenuIntegration?.disconnect();
       realtimeWeatherLayer?.disconnect();
       rfSpectrumLayer?.disconnect();
+      entityInspector?.disconnect();
+      pillBillboardAtlas?.clear?.();
       livingWorldLayer?.disconnect();
       ontologyDrawer?.disconnect();
       storyStudio?.disconnect();

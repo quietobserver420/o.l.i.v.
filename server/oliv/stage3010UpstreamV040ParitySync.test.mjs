@@ -1392,6 +1392,18 @@ test(
           contentType: 'text/plain; charset=utf-8',
           body: '',
         });
+      } else if (u.startsWith(`${baseUrl}/api/celestrak-satcat/`)) {
+        req.respond({
+          status: 200,
+          contentType: 'text/plain; charset=utf-8',
+          body: 'OBJECT_NAME,NORAD_CAT_ID\n',
+        });
+      } else if (u.startsWith(`${baseUrl}/api/celestrak/`)) {
+        req.respond({
+          status: 200,
+          contentType: 'application/json; charset=utf-8',
+          body: '[]',
+        });
       } else if (u.startsWith(baseUrl) || u.startsWith('data:') || u.startsWith('blob:')) {
         req.continue();
       } else if (u.includes('fonts.googleapis.com') || u.endsWith('.css')) {

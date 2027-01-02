@@ -160,27 +160,70 @@ export const SA1_SUBSTATIONS = Object.freeze([
 export const SA_ARTERIAL_CORRIDORS = Object.freeze([
   Object.freeze({
     id: 'a1-port-wakefield',
-    name: 'A1 Port Wakefield Hwy (Mallala / Two Wells)',
+    name: 'A1 Port Wakefield Hwy (Gepps Cross - Port Wakefield - Port Augusta)',
     aadtPeak: 28_400,
     speedLimitKmh: 110,
     points: Object.freeze([
-      [-34.845, 138.606],
-      [-34.725, 138.562],
-      [-34.594, 138.516],
-      [-34.442, 138.442],
-      [-34.185, 138.148],
+      [-34.8448, 138.6054], // Gepps Cross
+      [-34.8195, 138.5992], // Cavan
+      [-34.7932, 138.5918], // Dry Creek North
+      [-34.7654, 138.5844], // Bolivar South
+      [-34.7398, 138.5765], // Bolivar Treatment / River Rd
+      [-34.7145, 138.5678], // Waterloo Corner
+      [-34.6882, 138.5596], // Direk / M2 Interchange
+      [-34.6645, 138.5535], // Virginia Bypass South
+      [-34.6392, 138.5458], // Virginia Bypass Mid
+      [-34.6148, 138.5326], // Buckland Park / Port Gawler Rd
+      [-34.5944, 138.5162], // Two Wells Bypass
+      [-34.5672, 138.4974], // Lewiston West
+      [-34.5396, 138.4812], // Lower Light South
+      [-34.5138, 138.4648], // Lower Light
+      [-34.4822, 138.4508], // Dublin South
+      [-34.4514, 138.4384], // Dublin
+      [-34.4268, 138.4232], // Mallala Rd Jct (Windsor)
+      [-34.3915, 138.3958], // Wild Horse Plains
+      [-34.3492, 138.3562], // Proof Range North
+      [-34.2948, 138.3016], // Inkerman South
+      [-34.2426, 138.2344], // Inkerman
+      [-34.1856, 138.1484], // Port Wakefield Overpass
+      [-34.0924, 138.1652], // Beaufort / Nantawarra
+      [-33.9465, 138.1748], // Lochiel (Lake Bumbunga)
+      [-33.7798, 138.2124], // Snowtown Bypass
+      [-33.5416, 138.2212], // Redhill
+      [-33.3504, 138.2046], // Crystal Brook East / Augusta Hwy
+      [-33.2412, 138.1088], // Warnertown / Port Pirie Turnoff
+      [-32.8384, 137.9886], // Mambray Creek
+      [-32.5176, 137.8264], // Stirling North
+      [-32.4958, 137.7685], // Port Augusta
     ]),
   }),
   Object.freeze({
     id: 'm2-northern-expy',
-    name: 'M2 Northern Expressway (Gawler - Waterloo Cnr)',
+    name: 'M2 Northern Expressway (Waterloo Cnr - Gawler Bypass)',
     aadtPeak: 46_200,
     speedLimitKmh: 110,
     points: Object.freeze([
-      [-34.742, 138.609],
-      [-34.678, 138.662],
-      [-34.614, 138.716],
-      [-34.596, 138.751],
+      [-34.7145, 138.5678], // Waterloo Corner Interchange
+      [-34.7068, 138.5796], // Burton North
+      [-34.6994, 138.5924], // Port Wakefield / M2 Ramp
+      [-34.6922, 138.6068], // Penfield Gardens
+      [-34.6854, 138.6206], // Heaslip Rd Interchange
+      [-34.6796, 138.6348], // Macdonald Park
+      [-34.6738, 138.6492], // Stebonheath Rd
+      [-34.6682, 138.6626], // Curtis Rd Interchange
+      [-34.6612, 138.6744], // Munno Para West
+      [-34.6534, 138.6858], // Angle Vale Rd Overpass
+      [-34.6458, 138.6962], // Munno Para Downs
+      [-34.6376, 138.7056], // Kudla West
+      [-34.6292, 138.7138], // Evanston Gardens
+      [-34.6216, 138.7204], // Two Wells Rd / Jack Cooper Dr
+      [-34.6142, 138.7248], // Gawler River Crossing
+      [-34.6074, 138.7286], // Gawler Bypass South
+      [-34.6012, 138.7324], // Gawler West / Angle Vale Rd
+      [-34.5958, 138.7368], // Gawler Bypass North-West
+      [-34.5912, 138.7426], // Willaston Bypass
+      [-34.5882, 138.7498], // Main North Rd Interchange
+      [-34.5854, 138.7586], // Gawler Belt / Sturt Hwy Merge
     ]),
   }),
   Object.freeze({
@@ -189,11 +232,27 @@ export const SA_ARTERIAL_CORRIDORS = Object.freeze([
     aadtPeak: 54_800,
     speedLimitKmh: 80,
     points: Object.freeze([
-      [-34.842, 138.608],
-      [-34.775, 138.645],
-      [-34.716, 138.672],
-      [-34.661, 138.704],
-      [-34.599, 138.745],
+      [-34.8448, 138.6054], // Gepps Cross
+      [-34.8352, 138.6108], // Pooraka South
+      [-34.8256, 138.6164], // Pooraka / Bridge Rd
+      [-34.8154, 138.6226], // Mawson Lakes South
+      [-34.8058, 138.6288], // Mawson Lakes Interchange
+      [-34.7956, 138.6348], // Parafield Airport
+      [-34.7852, 138.6406], // Kings Rd / Parafield
+      [-34.7746, 138.6462], // Salisbury South
+      [-34.7634, 138.6518], // Brahma Lodge
+      [-34.7524, 138.6572], // Salisbury Park
+      [-34.7408, 138.6626], // Elizabeth Vale
+      [-34.7286, 138.6678], // Elizabeth South
+      [-34.7164, 138.6728], // Elizabeth City Centre
+      [-34.7038, 138.6782], // Elizabeth Park
+      [-34.6914, 138.6838], // Elizabeth Downs / Craigmore
+      [-34.6792, 138.6902], // Smithfield
+      [-34.6668, 138.6974], // Munno Para / Curtis Rd
+      [-34.6534, 138.7062], // Blakeview / Kudla
+      [-34.6388, 138.7168], // Evanston Park
+      [-34.6224, 138.7316], // Evanston / Gawler South
+      [-34.6022, 138.7454], // Gawler Town Centre
     ]),
   }),
   Object.freeze({
@@ -202,10 +261,27 @@ export const SA_ARTERIAL_CORRIDORS = Object.freeze([
     aadtPeak: 22_600,
     speedLimitKmh: 110,
     points: Object.freeze([
-      [-34.595, 138.752],
-      [-34.544, 138.868],
-      [-34.478, 138.985],
-      [-34.409, 139.124],
+      [-34.5854, 138.7586], // Gawler Belt Interchange
+      [-34.5802, 138.7748], // Ward Belt
+      [-34.5734, 138.7924], // Roseworthy South
+      [-34.5648, 138.8112], // Shea-Oak Log West
+      [-34.5556, 138.8304], // Shea-Oak Log
+      [-34.5468, 138.8498], // Daveyston West
+      [-34.5382, 138.8692], // Daveyston
+      [-34.5284, 138.8886], // Greenock West
+      [-34.5176, 138.9068], // Greenock Interchange
+      [-34.5062, 138.9242], // Seppeltsfield Rd
+      [-34.4948, 138.9436], // Nuriootpa West
+      [-34.4832, 138.9648], // Nuriootpa Bypass
+      [-34.4728, 138.9854], // Light Pass North
+      [-34.4624, 139.0056], // Stockwell West
+      [-34.4518, 139.0268], // Stockwell
+      [-34.4416, 139.0484], // Ebenezer Rd
+      [-34.4322, 139.0702], // Truro West Approach
+      [-34.4228, 139.0924], // Truro Hill
+      [-34.4136, 139.1142], // Truro Township
+      [-34.4058, 139.1368], // Dutton Rd
+      [-34.3982, 139.1642], // Accommodation Hill
     ]),
   }),
   Object.freeze({
@@ -214,10 +290,28 @@ export const SA_ARTERIAL_CORRIDORS = Object.freeze([
     aadtPeak: 61_500,
     speedLimitKmh: 110,
     points: Object.freeze([
-      [-34.956, 138.642],
-      [-35.004, 138.724],
-      [-35.064, 138.862],
-      [-35.125, 139.274],
+      [-34.9564, 138.6422], // Glen Osmond Tollgate
+      [-34.9648, 138.6542], // Mount Osmond
+      [-34.9742, 138.6678], // Eagle on the Hill
+      [-34.9838, 138.6826], // Heysen Tunnels West
+      [-34.9918, 138.6982], // Heysen Tunnels East
+      [-34.9986, 138.7124], // Crafers Interchange
+      [-35.0044, 138.7278], // Stirling
+      [-35.0112, 138.7464], // Aldgate / Bridgewater West
+      [-35.0184, 138.7652], // Bridgewater
+      [-35.0266, 138.7848], // Verdun Interchange
+      [-35.0358, 138.8062], // Hahndorf North
+      [-35.0462, 138.8288], // Totness
+      [-35.0574, 138.8534], // Mt Barker Interchange
+      [-35.0686, 138.8826], // Bald Hills Rd
+      [-35.0794, 138.9212], // Nairne South
+      [-35.0912, 138.9688], // Dawesley / Kanmantoo
+      [-35.1038, 139.0246], // Callington Hill
+      [-35.1142, 139.0764], // Callington Interchange
+      [-35.1208, 139.1342], // Monarto South
+      [-35.1254, 139.1968], // Monarto Safari Park
+      [-35.1286, 139.2424], // Murray Bridge West
+      [-35.1342, 139.2862], // Swanport Bridge / Murray River
     ]),
   }),
 ]);
@@ -864,20 +958,48 @@ export function decodeGtfsRtDebugText(text) {
 
 export const ARTC_STANDARD_GAUGE_CORRIDOR = Object.freeze([
   [-34.9382, 138.5878], // Adelaide Parklands Terminal (Keswick)
+  [-34.9186, 138.5844], // Mile End / Torrens Junction
+  [-34.8942, 138.5812], // Bowden / Ovingham
+  [-34.8696, 138.5818], // Islington Freight Terminal
+  [-34.8414, 138.5832], // Regency Park / Kilburn
   [-34.8124, 138.5842], // Dry Creek Freight Yard
-  [-34.6218, 138.5458], // Virginia / Two Wells Crossing Loop
+  [-34.7768, 138.5864], // Bolivar Crossing
+  [-34.7392, 138.5824], // Waterloo Corner Rail Bridge
+  [-34.7024, 138.5762], // Penfield Crossing Loop
+  [-34.6668, 138.5678], // Virginia South
+  [-34.6346, 138.5594], // Virginia Station / Loop
+  [-34.5978, 138.5482], // Two Wells East
+  [-34.5582, 138.5364], // Korunye Crossing Loop
+  [-34.5164, 138.5248], // Lower Light East
+  [-34.4778, 138.5142], // Mallala South
   [-34.4396, 138.5042], // Mallala Crossing Loop
+  [-34.3742, 138.4586], // Long Plains Crossing Loop
+  [-34.3118, 138.4042], // Calomba
+  [-34.2364, 138.3428], // Bowmans South
   [-34.1618, 138.2852], // Bowmans Intermodal Rail Hub
+  [-34.0942, 138.2586], // Saints / Balaklava West
+  [-34.0186, 138.2348], // Nantawarra East
+  [-33.9324, 138.2216], // Condowie
   [-33.8355, 138.2094], // Snowtown
-  [-33.3472, 138.0155], // Crystal Brook Junction (Melbourne / Perth / Darwin)
+  [-33.6884, 138.1862], // Burnsfield
+  [-33.5392, 138.1648], // Redhill East
+  [-33.4386, 138.1124], // Merriton
+  [-33.3472, 138.0598], // Crystal Brook Junction (Melbourne / Perth / Darwin)
+  [-33.2498, 138.0484], // Warnertown / Napperby
+  [-33.1924, 138.0362], // Port Pirie Coonamia
+  [-33.0382, 138.0186], // Port Germein Inland Rail Bed
+  [-32.8396, 137.9894], // Mambray Creek
+  [-32.6814, 137.9126], // Nectar Brook
+  [-32.5218, 137.8294], // Stirling North Junction
   [-32.4952, 137.7658], // Port Augusta Yards
 ]);
 
 export const ARTC_MAINLINE_CONSIST_TEMPLATES = Object.freeze([
   Object.freeze({
-    id: 'artc-ghan-1ad8',
-    code: '1AD8',
+    id: 'artc-ghan-1gp2',
+    code: '1GP2',
     name: 'The Ghan (Adelaide - Alice Springs - Darwin)',
+    pillTitle: '1GP2 The Ghan',
     operator: 'Journey Beyond / ARTC',
     category: 'passenger_interstate',
     gauge: '1435mm Standard',
@@ -888,6 +1010,7 @@ export const ARTC_MAINLINE_CONSIST_TEMPLATES = Object.freeze([
     id: 'artc-indian-pacific-3ap8',
     code: '3AP8',
     name: 'Indian Pacific (Sydney - Adelaide - Perth)',
+    pillTitle: '3AP8 Indian Pacific',
     operator: 'Journey Beyond / ARTC',
     category: 'passenger_interstate',
     gauge: '1435mm Standard',
@@ -897,7 +1020,8 @@ export const ARTC_MAINLINE_CONSIST_TEMPLATES = Object.freeze([
   Object.freeze({
     id: 'artc-bowmans-intermodal-4mp5',
     code: '4MP5',
-    name: 'ARTC Bowmans - Port Adelaide Intermodal Freight',
+    name: 'ARTC Bowmans – Port Adelaide Intermodal',
+    pillTitle: '4MP5 ARTC Bowmans – Port Adelaide Intermodal',
     operator: 'Pacific National / ARTC',
     category: 'freight_intermodal',
     gauge: '1435mm Standard',
@@ -907,7 +1031,8 @@ export const ARTC_MAINLINE_CONSIST_TEMPLATES = Object.freeze([
   Object.freeze({
     id: 'artc-adelaide-melbourne-5am4',
     code: '5AM4',
-    name: 'ARTC Adelaide - Melbourne Superfreighter',
+    name: 'ARTC Adelaide – Melbourne Superfreighter',
+    pillTitle: '5AM4 ARTC Adelaide – Melbourne Superfreighter',
     operator: 'SCT Logistics / ARTC',
     category: 'freight_intermodal',
     gauge: '1435mm Standard',
@@ -1001,6 +1126,7 @@ export function computeSaArterialFlow(nowMs = Date.now()) {
     acdtHour: Math.round(acdtHour * 100) / 100,
     diurnalFactor: Math.round(diurnalFactor * 100) / 100,
     corridorCount: SA_ARTERIAL_CORRIDORS.length,
+    corridors: SA_ARTERIAL_CORRIDORS,
     vehicles,
   };
 }

@@ -1,41 +1,46 @@
 /**
- * Phase 3B.4.1 — Same-Origin Worldwide Live Weather Tile Proxy, Radial-Only
- * Cosine-Exact BoM `.T.` Radar, NOAA `nowCOAST` OGC GeoServer WMS `1.3.0`,
- * Hash-Path RainViewer v2 Color-2, NASA GIBS `VIIRS_NOAA21` & `IMERG`,
+ * Phase 3B.4.2 — Same-Origin Worldwide Live Weather Tile Proxy, 30-Dome
+ * Suffix-Exact Regional & Capital AU BoM `.T.` Doppler Network, `LibreWXR`
+ * (`api.librewxr.net`, CC-BY-4.0, `z<=12` `512px`, `0` Watermarked RainViewer),
+ * NOAA `nowCOAST` OGC GeoServer WMS `1.3.0` (`±20,012.5 km` Antimeridian Inset),
+ * NASA GIBS `VIIRS_NOAA21` & `IMERG`, Pure-Node Parent-Tile Overzoom Cropping,
  * Antimeridian-Safe Global `bbox` METARs (`inHg->hPa` & `VRB`-safe) &
- * Worldwide `ISIGMET` Hazards (`server/oliv/weather/realtimeAuWeather.mjs`).
+ * Worldwide `ISIGMET` + WMO CAP Alerts + Storm Cells + GOES/Meteosat Lightning
+ * (`server/oliv/weather/realtimeAuWeather.mjs`).
  *
  * Mounted identically at `/api/oliv/weather` in BOTH Vite dev/preview
  * (`server/oliv/viteConfig.mjs`) AND production `server/oliv/cloudrunServer.mjs`
  * behind `cloudAuthGate` + defense-in-depth `sameSiteGated` and
  * `OLIV_CLOUD_AUTH_VERIFIED`:
- *  - `GET /tiles/:layer/:z/:x/:y` — Same-origin `600`-entry `5m` LRU proxy for:
- *      * `global-ir`       (NOAA `nowCOAST` GeoServer `observations/satellite/ows`
- *                           WMS `1.3.0` + IEM `goes-ir-4km-900913` Americas +
- *                           NASA GIBS `Himawari` / `GOES-West` / `GOES-East` IR
- *                           + `VIIRS_NOAA21` per-tile fallback, `z <= 6`)
+ *  - `GET /tiles/:layer/:z/:x/:y` — Same-origin `600`-entry `5m` LRU proxy with
+ *    parent-tile overzoom cropping (never blank `1×1` PNG on `z > maxLayerZ`) for:
+ *      * `global-radar`    (`LibreWXR` `512px` NEXRAD scheme `6` `1_1.png`
+ *                           `z = 1..10`, optional `?arrows=light`, watermark-free
+ *                           fallbacks: NOAA `nowCOAST`, IEM NEXRAD, GIBS `IMERG`)
+ *      * `radar-nowcast`   (`LibreWXR` `+60m` radar+NWP forecast `z = 1..10`
+ *                           with `?arrows=light`)
+ *      * `global-ir`       (NOAA `nowCOAST` `global_longwave_imagery_mosaic`
+ *                           antimeridian-inset `[-20012500, +20012500]` +
+ *                           `LibreWXR` satellite `/512/{z}/{x}/{y}/0/0_0.png` +
+ *                           IEM GOES IR + NASA GIBS IR + `VIIRS_NOAA21`, `z = 1..7`)
  *      * `viirs-truecolor` (NASA GIBS `VIIRS_NOAA21_CorrectedReflectance_TrueColor`
  *                           completed pass `now - 28h`, fallback `VIIRS_NOAA20`,
  *                           `z <= 7`, zero retired Suomi-NPP refs)
  *      * `imerg-precip`    (NASA GIBS `IMERG_Precipitation_Rate` `60°N–60°S`, `z <= 6`)
- *      * `global-radar`    (RainViewer v2 verbatim hash `frame.path` color `2` `z <= 7`
- *                           + NOAA `nowCOAST` `observations/weather_radar/ows` / IEM
- *                           `nexrad-n0q-900913` `z <= 9` + `IMERG` offshore fallback)
  *  - `GET /bom-radar/:siteId.png` — Same-origin `512×512` BoM `.T.` radial frame
  *                                   resolving latest `.T.\d{12}\.png` from
  *                                   `reg.bom.gov.au/products/{siteId}.loop.shtml`
- *                                   (`3m` TTL + 18-minute rounded 5/6m UTC probe)
- *  - `GET /bom-radar`             — Radial-only cosine-exact dome metadata
- *                                   (`IDR00004` permanently excluded) with
- *                                   same-origin `/api/oliv/weather/...` URLs
+ *  - `GET /bom-radar`             — 30-dome suffix-exact radial dome metadata
+ *                                   (`IDR00004` permanently excluded) + `LibreWXR`
  *  - `GET /clouds`                — Worldwide satellite cloud layer catalog
  *  - `GET /metar`                 — Antimeridian-safe `?bbox=` & 100+ worldwide
  *                                   hub METARs (`inHg->hPa`, `VRB`-safe,
  *                                   `HTTP 204`-safe, batched Open-Meteo backfill)
- *  - `GET /hazards`               — Worldwide `ISIGMET` + `AIRSIGMET` polygons
+ *  - `GET /hazards`               — Worldwide `ISIGMET` + `AIRSIGMET` + `LibreWXR`
+ *                                   WMO CAP alerts + storm cells + lightning
  */
 
-import { deflateSync } from 'node:zlib';
+import { deflateSync, inflateSync } from 'node:zlib';
 import { sameSiteGated } from '../../providers/common/same-site.js';
 import { OLIV_PLANETARY_USER_AGENT } from '../adsbFeedShield.mjs';
 import {
@@ -45,18 +50,37 @@ import {
 import { haversineKm } from '../h3PlanetaryGrid.mjs';
 
 export const WEATHER_USER_AGENT = OLIV_PLANETARY_USER_AGENT;
+export const WEATHER_ATTRIBUTION =
+  'Data: LibreWXR (CC BY 4.0) / BoM / NOAA / NASA GIBS';
 export const BOM_BROWSER_USER_AGENT =
   'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/134.0.0.0 Safari/537.36';
 export const WEATHER_CACHE_TTL_MS = 3 * 60_000;
 export const WEATHER_METAR_TTL_MS = 5 * 60_000;
 export const WEATHER_HAZARDS_TTL_MS = 5 * 60_000;
-export const RAINVIEWER_MAPS_TTL_MS = 2 * 60_000;
+export const LIBREWXR_MAPS_TTL_MS = 2 * 60_000;
 export const TILE_LRU_MAX_ENTRIES = 600;
 export const TILE_LRU_TTL_MS = 5 * 60_000;
 export const WEB_MERCATOR_HALF_WORLD_M = 20037508.342789244;
+export const NOWCOAST_X_INSET_MAX_M = 20_012_500;
 
-export const RAINVIEWER_MAPS_URL =
-  'https://api.rainviewer.com/public/weather-maps.json';
+export const LIBREWXR_HOST = 'https://api.librewxr.net';
+export const LIBREWXR_MAPS_URL =
+  'https://api.librewxr.net/v2/weather-maps.json';
+export const LIBREWXR_MAPS_FALLBACK_URL =
+  'https://api.librewxr.net/public/weather-maps.json';
+export const LIBREWXR_ALERTS_URL = 'https://api.librewxr.net/v2/alerts';
+export const LIBREWXR_STORM_CELLS_URL =
+  'https://api.librewxr.net/v2/storm-cells?format=json';
+export const LIBREWXR_LIGHTNING_URL = 'https://api.librewxr.net/v2/lightning';
+
+export const WEATHER_LAYER_MAX_ZOOM = Object.freeze({
+  'global-radar': 10,
+  'radar-nowcast': 10,
+  'global-ir': 7,
+  'viirs-truecolor': 7,
+  'imerg-precip': 6,
+});
+
 export const NOWCOAST_SATELLITE_OWS_URL =
   'https://nowcoast.noaa.gov/geoserver/observations/satellite/ows';
 export const NOWCOAST_RADAR_OWS_URL =
@@ -88,101 +112,96 @@ export const AVIATION_WEATHER_METAR_IDS = Object.freeze([
 export const AVIATION_WEATHER_METAR_URL = `https://aviationweather.gov/api/data/metar?ids=${AVIATION_WEATHER_METAR_IDS.join(',')}&hours=3&format=json`;
 
 /**
- * Strictly centered single-site `512×512` BoM `.T.` radial Doppler radar domes.
- * Non-radial national composites (`IDR00004`) are permanently excluded so radial
- * `rangeKm` geometry is always mathematically exact.
+ * Enforce BoM's exact product-ID suffix-to-range rule:
+ *   `'4' -> 64 km`, `'3' -> 128 km`, `'2' -> 256 km`, `'1' -> 512 km`.
+ */
+export function resolveBomRangeKmFromId(siteId) {
+  const id = String(siteId || '')
+    .trim()
+    .toUpperCase();
+  if (!/^IDR\d{3}$/.test(id) || id === 'IDR00004') return null;
+  const suffix = id.slice(-1);
+  if (suffix === '4') return 64;
+  if (suffix === '3') return 128;
+  if (suffix === '2') return 256;
+  if (suffix === '1') return 512;
+  return null;
+}
+
+function makeBomRadialDome(id, siteName, region, centerLat, centerLon) {
+  const rangeKm = resolveBomRangeKmFromId(id);
+  if (!rangeKm) {
+    throw new Error(`Invalid BoM radial radar product ID: ${id}`);
+  }
+  const minZoom = rangeKm <= 64 ? 9 : rangeKm <= 128 ? 7 : 6;
+  const maxZoom = rangeKm <= 64 ? 15 : rangeKm <= 128 ? 14 : 12;
+  return Object.freeze({
+    id,
+    name: `${siteName} (${rangeKm} km)`,
+    siteName,
+    region,
+    centerLat,
+    centerLon,
+    rangeKm,
+    minZoom,
+    maxZoom,
+  });
+}
+
+/**
+ * Suffix-exact 30-site (35 product domes) Regional & Capital Australian BoM `.T.`
+ * single-site `512×512` radial Doppler radar network (`IDR00004` permanently
+ * excluded; every `rangeKm` strictly matches its product suffix digit:
+ * `4 -> 64 km`, `3 -> 128 km`, `2 -> 256 km`, `1 -> 512 km`).
+ * `IDR643` remains at index `0` as the primary Adelaide Buckland Park dome.
  */
 export const BOM_RADIAL_RADARS = Object.freeze([
-  Object.freeze({
-    id: 'IDR643',
-    name: 'Adelaide Buckland Park (128 km)',
-    region: 'SA',
-    centerLat: -34.6169,
-    centerLon: 138.4689,
-    rangeKm: 128,
-    minZoom: 7,
-    maxZoom: 14,
-  }),
-  Object.freeze({
-    id: 'IDR642',
-    name: 'Adelaide Buckland Park (256 km)',
-    region: 'SA',
-    centerLat: -34.6169,
-    centerLon: 138.4689,
-    rangeKm: 256,
-    minZoom: 6,
-    maxZoom: 12,
-  }),
-  Object.freeze({
-    id: 'IDR023',
-    name: 'Melbourne Laverton (128 km)',
-    region: 'VIC',
-    centerLat: -37.8553,
-    centerLon: 144.7555,
-    rangeKm: 128,
-    minZoom: 7,
-    maxZoom: 14,
-  }),
-  Object.freeze({
-    id: 'IDR713',
-    name: 'Sydney Terrey Hills (128 km)',
-    region: 'NSW',
-    centerLat: -33.7008,
-    centerLon: 151.2094,
-    rangeKm: 128,
-    minZoom: 7,
-    maxZoom: 14,
-  }),
-  Object.freeze({
-    id: 'IDR663',
-    name: 'Brisbane Mt Stapylton (128 km)',
-    region: 'QLD',
-    centerLat: -27.7178,
-    centerLon: 153.24,
-    rangeKm: 128,
-    minZoom: 7,
-    maxZoom: 14,
-  }),
-  Object.freeze({
-    id: 'IDR703',
-    name: 'Perth Serpentine (128 km)',
-    region: 'WA',
-    centerLat: -32.3917,
-    centerLon: 115.867,
-    rangeKm: 128,
-    minZoom: 7,
-    maxZoom: 14,
-  }),
-  Object.freeze({
-    id: 'IDR633',
-    name: 'Darwin Berrimah (128 km)',
-    region: 'NT',
-    centerLat: -12.4572,
-    centerLon: 130.9253,
-    rangeKm: 128,
-    minZoom: 7,
-    maxZoom: 14,
-  }),
-  Object.freeze({
-    id: 'IDR763',
-    name: 'Hobart Mt Koonya (128 km)',
-    region: 'TAS',
-    centerLat: -43.1122,
-    centerLon: 147.8058,
-    rangeKm: 128,
-    minZoom: 7,
-    maxZoom: 14,
-  }),
-  Object.freeze({
-    id: 'IDR403',
-    name: 'Canberra Captains Flat (128 km)',
-    region: 'ACT',
-    centerLat: -35.6614,
-    centerLon: 149.5122,
-    rangeKm: 128,
-    minZoom: 7,
-    maxZoom: 14,
-  }),
+  // SA (5 sites, 7 domes including 64 km Mallala/Adelaide high-zoom IDR644)
+  makeBomRadialDome('IDR643', 'Adelaide Buckland Park', 'SA', -34.617, 138.469),
+  makeBomRadialDome('IDR644', 'Adelaide Buckland Park', 'SA', -34.617, 138.469),
+  makeBomRadialDome('IDR642', 'Adelaide Buckland Park', 'SA', -34.617, 138.469),
+  makeBomRadialDome('IDR463', 'Adelaide Sellicks Hill', 'SA', -35.33, 138.503),
+  makeBomRadialDome('IDR332', 'Ceduna', 'SA', -32.13, 133.696),
+  makeBomRadialDome('IDR272', 'Woomera', 'SA', -31.156, 136.804),
+  makeBomRadialDome('IDR142', 'Mt Gambier', 'SA', -37.748, 140.774),
+  // VIC / TAS (6 sites, 7 domes)
+  makeBomRadialDome('IDR023', 'Melbourne Laverton', 'VIC', -37.855, 144.756),
+  makeBomRadialDome('IDR022', 'Melbourne Laverton', 'VIC', -37.855, 144.756),
+  makeBomRadialDome('IDR302', 'Mildura', 'VIC', -34.236, 142.086),
+  makeBomRadialDome('IDR492', 'Yarrawonga', 'VIC', -36.03, 146.023),
+  makeBomRadialDome('IDR682', 'Bairnsdale', 'VIC', -37.888, 147.576),
+  makeBomRadialDome('IDR763', 'Hobart Mt Koonya', 'TAS', -43.113, 147.806),
+  makeBomRadialDome('IDR522', 'West Takone', 'TAS', -41.181, 145.579),
+  // NSW / ACT (6 sites, 6 domes)
+  makeBomRadialDome('IDR713', 'Sydney Terrey Hills', 'NSW', -33.701, 151.21),
+  makeBomRadialDome(
+    'IDR403',
+    'Canberra Captains Flat',
+    'ACT',
+    -35.661,
+    149.512,
+  ),
+  makeBomRadialDome('IDR042', 'Newcastle', 'NSW', -32.73, 152.025),
+  makeBomRadialDome('IDR282', 'Grafton', 'NSW', -29.622, 152.951),
+  makeBomRadialDome('IDR552', 'Wagga Wagga', 'NSW', -35.158, 147.456),
+  makeBomRadialDome('IDR692', 'Namoi', 'NSW', -31.024, 150.191),
+  // QLD (7 sites, 7 domes)
+  makeBomRadialDome('IDR663', 'Brisbane Mt Stapylton', 'QLD', -27.718, 153.24),
+  makeBomRadialDome('IDR192', 'Cairns', 'QLD', -16.818, 145.683),
+  makeBomRadialDome('IDR732', 'Townsville', 'QLD', -19.42, 146.551),
+  makeBomRadialDome('IDR222', 'Mackay', 'QLD', -21.117, 149.217),
+  makeBomRadialDome('IDR232', 'Gladstone', 'QLD', -23.855, 151.263),
+  makeBomRadialDome('IDR782', 'Weipa', 'QLD', -12.666, 141.925),
+  makeBomRadialDome('IDR722', 'Emerald', 'QLD', -23.549, 148.239),
+  // WA / NT (8 sites, 8 domes)
+  makeBomRadialDome('IDR703', 'Perth Serpentine', 'WA', -32.392, 115.867),
+  makeBomRadialDome('IDR172', 'Broome', 'WA', -17.948, 122.235),
+  makeBomRadialDome('IDR162', 'Port Hedland', 'WA', -20.372, 118.632),
+  makeBomRadialDome('IDR152', 'Dampier', 'WA', -20.654, 116.683),
+  makeBomRadialDome('IDR482', 'Kalgoorlie', 'WA', -30.784, 121.455),
+  makeBomRadialDome('IDR312', 'Albany', 'WA', -34.942, 117.816),
+  makeBomRadialDome('IDR632', 'Darwin Berrimah', 'NT', -12.457, 130.925),
+  makeBomRadialDome('IDR252', 'Alice Springs', 'NT', -23.795, 133.889),
 ]);
 
 export const AU_METAR_STATION_CATALOG = Object.freeze({
@@ -456,6 +475,255 @@ export const TRANSPARENT_1X1_PNG = buildTransparentPng(1, 1);
 export const TRANSPARENT_512X512_PNG = buildTransparentPng(512, 512);
 
 /* -------------------------------------------------------------------------- */
+/*  Pure-Node PNG Overzoom Decoder / Cropper / Encoder (Zero Native Deps)     */
+/* -------------------------------------------------------------------------- */
+
+function paethPredictor(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+/**
+ * Decode an 8-bit non-interlaced PNG buffer (color types 0, 2, 3, 4, 6) into
+ * raw RGBA pixels `{ width, height, rgba }`, or `null` if unsupported.
+ */
+export function decodePngToRgba(pngBuf) {
+  if (!Buffer.isBuffer(pngBuf) || pngBuf.byteLength < 33) return null;
+  if (
+    pngBuf[0] !== 0x89 ||
+    pngBuf[1] !== 0x50 ||
+    pngBuf[2] !== 0x4e ||
+    pngBuf[3] !== 0x47
+  ) {
+    return null;
+  }
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = 0;
+  let interlace = 0;
+  let plte = null;
+  let trns = null;
+  const idatParts = [];
+  let offset = 8;
+  while (offset + 12 <= pngBuf.byteLength) {
+    const len = pngBuf.readUInt32BE(offset);
+    const type = pngBuf.toString('ascii', offset + 4, offset + 8);
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + len;
+    if (dataEnd + 4 > pngBuf.byteLength) break;
+    if (type === 'IHDR' && len >= 13) {
+      width = pngBuf.readUInt32BE(dataStart);
+      height = pngBuf.readUInt32BE(dataStart + 4);
+      bitDepth = pngBuf[dataStart + 8];
+      colorType = pngBuf[dataStart + 9];
+      interlace = pngBuf[dataStart + 12];
+    } else if (type === 'PLTE') {
+      plte = pngBuf.subarray(dataStart, dataEnd);
+    } else if (type === 'tRNS') {
+      trns = pngBuf.subarray(dataStart, dataEnd);
+    } else if (type === 'IDAT') {
+      idatParts.push(pngBuf.subarray(dataStart, dataEnd));
+    } else if (type === 'IEND') {
+      break;
+    }
+    offset = dataEnd + 4;
+  }
+  if (
+    width < 1 ||
+    height < 1 ||
+    width > 2048 ||
+    height > 2048 ||
+    bitDepth !== 8 ||
+    interlace !== 0 ||
+    idatParts.length === 0
+  ) {
+    return null;
+  }
+  const bppByType = { 0: 1, 2: 3, 3: 1, 4: 2, 6: 4 };
+  const bpp = bppByType[colorType];
+  if (!bpp) return null;
+
+  let inflated;
+  try {
+    inflated = inflateSync(Buffer.concat(idatParts));
+  } catch {
+    return null;
+  }
+  const stride = width * bpp;
+  if (inflated.byteLength < height * (1 + stride)) return null;
+
+  const recon = new Uint8Array(height * stride);
+  for (let y = 0; y < height; y += 1) {
+    const srcRow = y * (1 + stride);
+    const dstRow = y * stride;
+    const filter = inflated[srcRow];
+    for (let x = 0; x < stride; x += 1) {
+      const raw = inflated[srcRow + 1 + x];
+      const a = x >= bpp ? recon[dstRow + x - bpp] : 0;
+      const b = y > 0 ? recon[dstRow - stride + x] : 0;
+      const c = x >= bpp && y > 0 ? recon[dstRow - stride + x - bpp] : 0;
+      let val = raw;
+      if (filter === 1) val = (raw + a) & 255;
+      else if (filter === 2) val = (raw + b) & 255;
+      else if (filter === 3) val = (raw + ((a + b) >> 1)) & 255;
+      else if (filter === 4) val = (raw + paethPredictor(a, b, c)) & 255;
+      recon[dstRow + x] = val;
+    }
+  }
+
+  const rgba = new Uint8Array(width * height * 4);
+  for (let y = 0; y < height; y += 1) {
+    const srcRow = y * stride;
+    const dstRow = y * width * 4;
+    for (let x = 0; x < width; x += 1) {
+      const di = dstRow + x * 4;
+      const si = srcRow + x * bpp;
+      if (colorType === 6) {
+        rgba[di] = recon[si];
+        rgba[di + 1] = recon[si + 1];
+        rgba[di + 2] = recon[si + 2];
+        rgba[di + 3] = recon[si + 3];
+      } else if (colorType === 2) {
+        rgba[di] = recon[si];
+        rgba[di + 1] = recon[si + 1];
+        rgba[di + 2] = recon[si + 2];
+        rgba[di + 3] = 255;
+      } else if (colorType === 4) {
+        const g = recon[si];
+        rgba[di] = g;
+        rgba[di + 1] = g;
+        rgba[di + 2] = g;
+        rgba[di + 3] = recon[si + 1];
+      } else if (colorType === 0) {
+        const g = recon[si];
+        rgba[di] = g;
+        rgba[di + 1] = g;
+        rgba[di + 2] = g;
+        rgba[di + 3] = 255;
+      } else if (colorType === 3 && plte) {
+        const idx = recon[si];
+        const pi = idx * 3;
+        rgba[di] = pi + 2 < plte.byteLength ? plte[pi] : 0;
+        rgba[di + 1] = pi + 2 < plte.byteLength ? plte[pi + 1] : 0;
+        rgba[di + 2] = pi + 2 < plte.byteLength ? plte[pi + 2] : 0;
+        rgba[di + 3] = trns && idx < trns.byteLength ? trns[idx] : 255;
+      }
+    }
+  }
+  return { width, height, rgba };
+}
+
+/**
+ * Encode raw RGBA pixel buffer into a valid 8-bit RGBA PNG `Buffer`.
+ */
+export function encodeRgbaToPng(width, height, rgba) {
+  const w = Math.max(1, Math.min(2048, Math.floor(width)));
+  const h = Math.max(1, Math.min(2048, Math.floor(height)));
+  const sig = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(w, 0);
+  ihdr.writeUInt32BE(h, 4);
+  ihdr[8] = 8;
+  ihdr[9] = 6;
+  ihdr[10] = 0;
+  ihdr[11] = 0;
+  ihdr[12] = 0;
+  const rowBytes = w * 4;
+  const raw = Buffer.alloc(h * (1 + rowBytes));
+  for (let y = 0; y < h; y += 1) {
+    const dst = y * (1 + rowBytes);
+    raw[dst] = 0;
+    const src = y * rowBytes;
+    raw.set(rgba.subarray(src, src + rowBytes), dst + 1);
+  }
+  const compressed = deflateSync(raw, { level: 4 });
+  return Buffer.concat([
+    sig,
+    pngChunk('IHDR', ihdr),
+    pngChunk('IDAT', compressed),
+    pngChunk('IEND', Buffer.alloc(0)),
+  ]);
+}
+
+/**
+ * Crop & bilinearly upscale a sub-quadrant `(subX, subY)` of a parent PNG tile
+ * (`shift = z - parentZ >= 1`) so overzoom tile requests never return blank `1×1`.
+ */
+export function cropAndUpscalePngTile(
+  parentPng,
+  shift,
+  subX,
+  subY,
+  outSize = 256,
+) {
+  const decoded = decodePngToRgba(parentPng);
+  if (!decoded || decoded.width <= 1 || decoded.height <= 1) return null;
+  const div = 1 << Math.max(1, Math.min(6, Math.floor(shift)));
+  const sx = Math.max(0, Math.min(div - 1, Math.floor(subX)));
+  const sy = Math.max(0, Math.min(div - 1, Math.floor(subY)));
+  const { width: pw, height: ph, rgba: src } = decoded;
+  const cropX0 = (sx * pw) / div;
+  const cropY0 = (sy * ph) / div;
+  const cropW = pw / div;
+  const cropH = ph / div;
+  const size = Math.max(16, Math.min(512, Math.floor(outSize) || 256));
+  const out = new Uint8Array(size * size * 4);
+
+  for (let y = 0; y < size; y += 1) {
+    const fy = cropY0 + ((y + 0.5) / size) * cropH - 0.5;
+    const y0 = Math.max(0, Math.min(ph - 1, Math.floor(fy)));
+    const y1 = Math.max(0, Math.min(ph - 1, y0 + 1));
+    const wy = Math.max(0, Math.min(1, fy - y0));
+    const row0 = y0 * pw * 4;
+    const row1 = y1 * pw * 4;
+    const outRow = y * size * 4;
+    for (let x = 0; x < size; x += 1) {
+      const fx = cropX0 + ((x + 0.5) / size) * cropW - 0.5;
+      const x0 = Math.max(0, Math.min(pw - 1, Math.floor(fx)));
+      const x1 = Math.max(0, Math.min(pw - 1, x0 + 1));
+      const wx = Math.max(0, Math.min(1, fx - x0));
+      const i00 = row0 + x0 * 4;
+      const i10 = row0 + x1 * 4;
+      const i01 = row1 + x0 * 4;
+      const i11 = row1 + x1 * 4;
+      const w00 = (1 - wx) * (1 - wy);
+      const w10 = wx * (1 - wy);
+      const w01 = (1 - wx) * wy;
+      const w11 = wx * wy;
+      const oi = outRow + x * 4;
+      out[oi] = Math.round(
+        src[i00] * w00 + src[i10] * w10 + src[i01] * w01 + src[i11] * w11,
+      );
+      out[oi + 1] = Math.round(
+        src[i00 + 1] * w00 +
+          src[i10 + 1] * w10 +
+          src[i01 + 1] * w01 +
+          src[i11 + 1] * w11,
+      );
+      out[oi + 2] = Math.round(
+        src[i00 + 2] * w00 +
+          src[i10 + 2] * w10 +
+          src[i01 + 2] * w01 +
+          src[i11 + 2] * w11,
+      );
+      out[oi + 3] = Math.round(
+        src[i00 + 3] * w00 +
+          src[i10 + 3] * w10 +
+          src[i01 + 3] * w01 +
+          src[i11 + 3] * w11,
+      );
+    }
+  }
+  return encodeRgbaToPng(size, size, out);
+}
+
+/* -------------------------------------------------------------------------- */
 /*  Coordinate & Slippy Tile Math Helpers                                     */
 /* -------------------------------------------------------------------------- */
 
@@ -491,10 +759,29 @@ export function slippyTileCenterLonLat(z, x, y) {
 
 /**
  * Build OGC WMS `1.3.0` `EPSG:3857` GetMap URL for NOAA `nowCOAST` GeoServer
- * (OGC WMS endpoint only; never legacy ArcGIS REST).
+ * (OGC WMS endpoint only; never legacy ArcGIS REST), clamping `EPSG:3857` `x`
+ * strictly inside `[-20012500, +20012500]` so GeoServer never wraps across `±180°`.
  */
 export function buildNowCoastWmsUrl(baseOwsUrl, layers, styles, z, x, y) {
-  const { bboxParam } = slippyTileToMercatorBbox(z, x, y);
+  const raw = slippyTileToMercatorBbox(z, x, y);
+  let minX = Math.max(
+    -NOWCOAST_X_INSET_MAX_M,
+    Math.min(NOWCOAST_X_INSET_MAX_M, raw.minX),
+  );
+  let maxX = Math.max(
+    -NOWCOAST_X_INSET_MAX_M,
+    Math.min(NOWCOAST_X_INSET_MAX_M, raw.maxX),
+  );
+  if (maxX <= minX) {
+    if (minX >= NOWCOAST_X_INSET_MAX_M) {
+      minX = NOWCOAST_X_INSET_MAX_M - 1000;
+      maxX = NOWCOAST_X_INSET_MAX_M;
+    } else {
+      minX = -NOWCOAST_X_INSET_MAX_M;
+      maxX = -NOWCOAST_X_INSET_MAX_M + 1000;
+    }
+  }
+  const bboxParam = `${minX.toFixed(3)},${raw.minY.toFixed(3)},${maxX.toFixed(3)},${raw.maxY.toFixed(3)}`;
   const params = new URLSearchParams({
     SERVICE: 'WMS',
     VERSION: '1.3.0',
@@ -586,10 +873,20 @@ export function buildRecentBomUtcTimestamps(nowMs = Date.now()) {
 }
 
 /**
- * Construct RainViewer v2 tile URL strictly using verbatim `frame.path`
- * (NO double slash, NEVER `frame.time`, strictly color `2`, `z <= 7`).
+ * Construct watermark-free `LibreWXR` (CC-BY-4.0) `512px` tile URL:
+ *  - Radar / Nowcast (`kind = 'radar'`):
+ *      `${host}${framePath}/512/${z}/${x}/${y}/6/1_1.png${arrows ? '?arrows=light' : ''}` (`z <= 12`)
+ *  - Satellite IR (`kind = 'satellite'`):
+ *      `${host}${framePath}/512/${z}/${x}/${y}/0/0_0.png` (`z <= 7`)
  */
-export function buildRainViewerTileUrl(host, framePath, z, x, y) {
+export function buildLibreWxrTileUrl(
+  host,
+  framePath,
+  z,
+  x,
+  y,
+  { kind = 'radar', arrows = false, size = 512 } = {},
+) {
   if (
     !framePath ||
     typeof framePath !== 'string' ||
@@ -597,19 +894,23 @@ export function buildRainViewerTileUrl(host, framePath, z, x, y) {
   ) {
     return null;
   }
+  const isSat = kind === 'satellite';
   const zoom = Math.floor(Number(z));
-  if (!Number.isFinite(zoom) || zoom < 0 || zoom > 7) return null;
-  const cleanHost = String(host || 'https://tilecache.rainviewer.com').replace(
-    /\/+$/,
-    '',
-  );
-  return `${cleanHost}${framePath}/256/${zoom}/${x}/${y}/2/1_1.png`;
+  const maxZ = isSat ? 7 : 12;
+  if (!Number.isFinite(zoom) || zoom < 0 || zoom > maxZ) return null;
+  const cleanHost = String(host || LIBREWXR_HOST).replace(/\/+$/, '');
+  const tileSize = size === 256 ? 256 : 512;
+  if (isSat) {
+    return `${cleanHost}${framePath}/${tileSize}/${zoom}/${x}/${y}/0/0_0.png`;
+  }
+  return `${cleanHost}${framePath}/${tileSize}/${zoom}/${x}/${y}/6/1_1.png${arrows ? '?arrows=light' : ''}`;
 }
 
 /**
  * Build worldwide satellite cloud & precipitation layer configs with same-origin
  * `/api/oliv/weather/tiles/...` proxy templates and `VIIRS_NOAA21` (zero retired
- * Suomi-NPP references).
+ * Suomi-NPP references; uses `OffscreenCanvas` Worker chroma/thermal cloud alpha
+ * shading instead of binary `colorToAlphaThreshold`).
  */
 export function buildGibsCloudLayerConfigs(nowMs = Date.now()) {
   const completedUtcDate = new Date(nowMs - 28 * 3_600_000)
@@ -618,13 +919,16 @@ export function buildGibsCloudLayerConfigs(nowMs = Date.now()) {
   return {
     generatedAtUtc: new Date(nowMs).toISOString(),
     completedUtcDate,
+    attribution: WEATHER_ATTRIBUTION,
     globalIr: {
       id: 'global_longwave_imagery_mosaic',
       label:
-        'Worldwide 360° IR Cloud Mosaic (NOAA nowCOAST + IEM + GIBS Himawari/GOES)',
+        'Worldwide 360° IR Cloud Mosaic (NOAA nowCOAST + LibreWXR + GIBS Himawari/GOES)',
       timeToken: 'default',
-      maximumLevel: 6,
-      alpha: 0.72,
+      maximumLevel: WEATHER_LAYER_MAX_ZOOM['global-ir'],
+      alpha: 0.78,
+      cloudAlphaShade: true,
+      isGeostationary: true,
       colorToAlpha: false,
       proxyUrlTemplate: '/api/oliv/weather/tiles/global-ir/{z}/{x}/{y}',
       urlTemplate: '/api/oliv/weather/tiles/global-ir/{z}/{x}/{y}',
@@ -632,11 +936,13 @@ export function buildGibsCloudLayerConfigs(nowMs = Date.now()) {
     himawariIr: {
       id: 'Himawari_AHI_Band13_Clean_Infrared',
       label:
-        'Worldwide IR Cloud Mosaic (NOAA nowCOAST + Himawari-9 / GOES Band 13)',
+        'Worldwide IR Cloud Mosaic (NOAA nowCOAST + LibreWXR + Himawari-9 / GOES Band 13)',
       timeToken: 'default',
       tileMatrixSet: 'GoogleMapsCompatible_Level6',
       maximumLevel: 6,
-      alpha: 0.72,
+      alpha: 0.78,
+      cloudAlphaShade: true,
+      isGeostationary: true,
       colorToAlpha: false,
       proxyUrlTemplate: '/api/oliv/weather/tiles/global-ir/{z}/{x}/{y}',
       urlTemplate:
@@ -647,10 +953,12 @@ export function buildGibsCloudLayerConfigs(nowMs = Date.now()) {
       label: `VIIRS NOAA-21 TrueColor Completed Pass (${completedUtcDate})`,
       timeToken: completedUtcDate,
       tileMatrixSet: 'GoogleMapsCompatible_Level9',
-      maximumLevel: 7,
+      maximumLevel: WEATHER_LAYER_MAX_ZOOM['viirs-truecolor'],
       upstreamMaximumLevel: 9,
-      alpha: 0.58,
-      colorToAlpha: true,
+      alpha: 0.72,
+      cloudAlphaShade: true,
+      isGeostationary: false,
+      colorToAlpha: false,
       proxyUrlTemplate: '/api/oliv/weather/tiles/viirs-truecolor/{z}/{x}/{y}',
       urlTemplate: `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_NOAA21_CorrectedReflectance_TrueColor/default/${completedUtcDate}/GoogleMapsCompatible_Level9/{z}/{y}/{x}.jpg`,
       fallbackLayerId: 'VIIRS_NOAA20_CorrectedReflectance_TrueColor',
@@ -660,8 +968,9 @@ export function buildGibsCloudLayerConfigs(nowMs = Date.now()) {
       label: 'NASA GIBS IMERG Global 30-Min Rain/Snow Rate (60°N–60°S)',
       timeToken: 'default',
       tileMatrixSet: 'GoogleMapsCompatible_Level6',
-      maximumLevel: 6,
+      maximumLevel: WEATHER_LAYER_MAX_ZOOM['imerg-precip'],
       alpha: 0.68,
+      cloudAlphaShade: false,
       colorToAlpha: false,
       proxyUrlTemplate: '/api/oliv/weather/tiles/imerg-precip/{z}/{x}/{y}',
       urlTemplate:
@@ -995,6 +1304,317 @@ export function normalizeWeatherHazards(rawList = [], sourceKind = 'ISIGMET') {
   return out;
 }
 
+/**
+ * Safely parse any JSON response (`204`/`503`/empty-body safe -> `null`).
+ */
+async function parseJsonResponseSafe(resp) {
+  if (!resp || resp.status === 204 || !resp.ok) {
+    void resp?.body?.cancel?.().catch?.(() => {});
+    return null;
+  }
+  try {
+    const text = (await resp.text()).trim();
+    if (!text) return null;
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+function extractGeoJsonOuterRing(geom) {
+  if (!geom || typeof geom !== 'object') return [];
+  let rawRing = null;
+  if (geom.type === 'Polygon' && Array.isArray(geom.coordinates?.[0])) {
+    rawRing = geom.coordinates[0];
+  } else if (
+    geom.type === 'MultiPolygon' &&
+    Array.isArray(geom.coordinates?.[0]?.[0])
+  ) {
+    rawRing = geom.coordinates[0][0];
+  }
+  if (!Array.isArray(rawRing)) return [];
+  const ring = [];
+  for (let i = 0; i < rawRing.length; i += 1) {
+    const pt = rawRing[i];
+    const lon = Number(pt?.[0]);
+    const lat = Number(pt?.[1]);
+    if (
+      Number.isFinite(lat) &&
+      Number.isFinite(lon) &&
+      lat >= -90 &&
+      lat <= 90 &&
+      lon >= -180 &&
+      lon <= 180
+    ) {
+      ring.push({
+        lat: Math.round(lat * 1e4) / 1e4,
+        lon: Math.round(lon * 1e4) / 1e4,
+      });
+    }
+  }
+  return ring;
+}
+
+/**
+ * Normalize `LibreWXR` `/v2/alerts` WMO CAP severe weather alert polygons
+ * (supports GeoJSON FeatureCollection, `{ alerts: [...] }`, or plain arrays).
+ */
+export function normalizeWmoCapAlerts(rawPayload) {
+  const features = Array.isArray(rawPayload?.features)
+    ? rawPayload.features
+    : Array.isArray(rawPayload?.alerts)
+      ? rawPayload.alerts
+      : Array.isArray(rawPayload)
+        ? rawPayload
+        : [];
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < features.length && out.length < 80; i += 1) {
+    const item = features[i];
+    if (!item || typeof item !== 'object') continue;
+    const props = item.properties || item;
+    let ring = extractGeoJsonOuterRing(item.geometry || props.geometry);
+    if (ring.length < 3 && Array.isArray(props.coords)) {
+      ring = props.coords
+        .map((pt) => ({
+          lat: Number(pt?.lat ?? pt?.[1]),
+          lon: Number(pt?.lon ?? pt?.[0]),
+        }))
+        .filter(
+          (p) =>
+            Number.isFinite(p.lat) &&
+            Number.isFinite(p.lon) &&
+            p.lat >= -90 &&
+            p.lat <= 90 &&
+            p.lon >= -180 &&
+            p.lon <= 180,
+        );
+    }
+    if (ring.length < 3) continue;
+
+    const id = String(
+      item.id || props.id || props.identifier || `WMO-CAP-${i}`,
+    );
+    if (seen.has(id)) continue;
+    seen.add(id);
+
+    const severity = String(props.severity || 'Moderate').trim();
+    const eventName = String(
+      props.event || props.headline || props.category || 'Severe Weather Alert',
+    ).trim();
+    const sevUp = severity.toUpperCase();
+    const color =
+      sevUp === 'EXTREME'
+        ? '#ef4444'
+        : sevUp === 'SEVERE'
+          ? '#f97316'
+          : '#f59e0b';
+
+    let sumLat = 0;
+    let sumLon = 0;
+    for (let j = 0; j < ring.length; j += 1) {
+      sumLat += ring[j].lat;
+      sumLon += ring[j].lon;
+    }
+    const centerLat = Math.round((sumLat / ring.length) * 1e4) / 1e4;
+    const centerLon = Math.round((sumLon / ring.length) * 1e4) / 1e4;
+    let maxRadiusKm = 40;
+    for (let j = 0; j < ring.length; j += 1) {
+      const d = haversineKm(centerLat, centerLon, ring[j].lat, ring[j].lon);
+      if (d > maxRadiusKm) maxRadiusKm = d;
+    }
+
+    out.push({
+      id,
+      source: 'WMO_CAP',
+      hazard: sevUp === 'EXTREME' || sevUp === 'SEVERE' ? 'SEVERE' : 'ALERT',
+      severity,
+      event: eventName,
+      qualifier: String(props.urgency || '').trim() || null,
+      firId:
+        String(props.senderName || props.areaDesc || '').slice(0, 48) || null,
+      firName:
+        String(props.areaDesc || props.senderName || '').slice(0, 64) || null,
+      label: `${eventName}`.slice(0, 64),
+      color,
+      minAltM: 0,
+      maxAltM: 9_500,
+      validFrom: props.onset || props.effective || null,
+      validTo: props.expires || null,
+      centerLat,
+      centerLon,
+      radiusKm: Math.round(maxRadiusKm * 10) / 10,
+      ring,
+      rawText: String(
+        props.headline || props.description || eventName || '',
+      ).slice(0, 320),
+    });
+  }
+  return out;
+}
+
+/**
+ * Normalize `LibreWXR` `/v2/storm-cells?format=json` convective storm cell
+ * centroids, reflectivity (dBZ), and storm motion vectors.
+ */
+export function normalizeLibreWxrStormCells(rawPayload) {
+  const rows = Array.isArray(rawPayload?.cells)
+    ? rawPayload.cells
+    : Array.isArray(rawPayload?.features)
+      ? rawPayload.features
+      : Array.isArray(rawPayload?.stormCells)
+        ? rawPayload.stormCells
+        : Array.isArray(rawPayload)
+          ? rawPayload
+          : [];
+  const out = [];
+  const seen = new Set();
+  for (let i = 0; i < rows.length && out.length < 120; i += 1) {
+    const r = rows[i];
+    if (!r || typeof r !== 'object') continue;
+    const props = r.properties || r;
+    const coords =
+      r.geometry?.type === 'Point' && Array.isArray(r.geometry.coordinates)
+        ? r.geometry.coordinates
+        : null;
+    const lat = Number(
+      props.lat ?? props.latitude ?? props.centroid?.lat ?? coords?.[1],
+    );
+    const lon = Number(
+      props.lon ??
+        props.lng ??
+        props.longitude ??
+        props.centroid?.lon ??
+        coords?.[0],
+    );
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lon) ||
+      lat < -90 ||
+      lat > 90 ||
+      lon < -180 ||
+      lon > 180
+    ) {
+      continue;
+    }
+    const id = String(r.id || props.id || props.cellId || `CELL-${i}`);
+    if (seen.has(id)) continue;
+    seen.add(id);
+
+    const dbz = Number(
+      props.maxDbz ??
+        props.max_dbz ??
+        props.dbz ??
+        props.reflectivity ??
+        props.intensity ??
+        45,
+    );
+    const speedKmh = Number(
+      props.speedKmh ??
+        props.speed_kmh ??
+        (Number.isFinite(Number(props.speedKt))
+          ? Number(props.speedKt) * 1.852
+          : (props.speed ?? 0)),
+    );
+    const headingDeg = Number(
+      props.headingDeg ??
+        props.heading_deg ??
+        props.heading ??
+        props.direction ??
+        props.azimuth ??
+        0,
+    );
+    const topKm = Number(
+      props.echoTopKm ?? props.echo_top_km ?? props.topKm ?? props.top_km ?? 11,
+    );
+    const severe =
+      (Number.isFinite(dbz) && dbz >= 55) ||
+      Boolean(props.hail || props.mesocyclone || props.severe);
+    out.push({
+      id,
+      source: 'LIBREWXR_STORM_CELL',
+      lat: Math.round(lat * 1e4) / 1e4,
+      lon: Math.round(lon * 1e4) / 1e4,
+      maxDbz: Number.isFinite(dbz) ? Math.round(dbz * 10) / 10 : 45,
+      speedKmh: Number.isFinite(speedKmh) ? Math.round(speedKmh * 10) / 10 : 0,
+      headingDeg: Number.isFinite(headingDeg)
+        ? Math.round(((headingDeg % 360) + 360) % 360)
+        : 0,
+      topKm: Number.isFinite(topKm) ? Math.round(topKm * 10) / 10 : 11,
+      hail: Boolean(props.hail),
+      severe,
+      color: severe ? '#ef4444' : '#f59e0b',
+      label: `CELL ${Number.isFinite(dbz) ? Math.round(dbz) : 45} dBZ`,
+      observedAt: props.time || props.timestamp || null,
+    });
+  }
+  return out;
+}
+
+/**
+ * Normalize `LibreWXR` `/v2/lightning` GOES-18/19 GLM & Meteosat-12 lightning
+ * strike clusters (bounded <= 120 clusters, `204`/`503`-safe).
+ */
+export function normalizeLibreWxrLightning(rawPayload) {
+  const rows = Array.isArray(rawPayload?.strikes)
+    ? rawPayload.strikes
+    : Array.isArray(rawPayload?.clusters)
+      ? rawPayload.clusters
+      : Array.isArray(rawPayload?.features)
+        ? rawPayload.features
+        : Array.isArray(rawPayload)
+          ? rawPayload
+          : [];
+  const out = [];
+  for (let i = 0; i < rows.length && out.length < 120; i += 1) {
+    const r = rows[i];
+    if (!r || typeof r !== 'object') continue;
+    const props = r.properties || r;
+    const coords =
+      r.geometry?.type === 'Point' && Array.isArray(r.geometry.coordinates)
+        ? r.geometry.coordinates
+        : null;
+    const lat = Number(props.lat ?? props.latitude ?? coords?.[1]);
+    const lon = Number(
+      props.lon ?? props.lng ?? props.longitude ?? coords?.[0],
+    );
+    if (
+      !Number.isFinite(lat) ||
+      !Number.isFinite(lon) ||
+      lat < -90 ||
+      lat > 90 ||
+      lon < -180 ||
+      lon > 180
+    ) {
+      continue;
+    }
+    const count = Math.max(
+      1,
+      Math.round(Number(props.count ?? props.flashes ?? 1)),
+    );
+    const sensor = String(
+      props.sensor || props.satellite || props.source || 'GLM / MTG-LI',
+    ).trim();
+    out.push({
+      id: String(r.id || props.id || `LTG-${i}`),
+      source: 'LIBREWXR_LIGHTNING',
+      sensor,
+      lat: Math.round(lat * 1e4) / 1e4,
+      lon: Math.round(lon * 1e4) / 1e4,
+      flashCount: count,
+      peakCurrentKa: Number.isFinite(
+        Number(props.peakCurrentKa ?? props.amplitude),
+      )
+        ? Number(props.peakCurrentKa ?? props.amplitude)
+        : null,
+      observedAt: props.time || props.timestamp || null,
+      color: '#facc15',
+      label: `LTG ${count}x · ${sensor}`.slice(0, 32),
+    });
+  }
+  return out;
+}
+
 function sendJson(res, status, payload, extraHeaders = {}) {
   if (res.destroyed || res.writableEnded) return;
   res.statusCode = status;
@@ -1032,7 +1652,7 @@ export function createRealtimeAuWeatherMiddleware({
   now = () => Date.now(),
 } = {}) {
   let radarCache = { atMs: 0, data: null };
-  let rainViewerMetaCache = { atMs: 0, data: null };
+  let libreWxrMetaCache = { atMs: 0, data: null };
   const bomSiteLoopCache = new Map();
   const metarQueryCache = new Map();
   let lastGlobalMetarStations = [];
@@ -1104,69 +1724,113 @@ export function createRealtimeAuWeatherMiddleware({
     }
   }
 
-  async function getRainViewerMeta(currentEnv) {
+  async function getLibreWxrMeta(currentEnv) {
     const tsMs = now();
     if (
-      rainViewerMetaCache.data &&
-      tsMs - rainViewerMetaCache.atMs < RAINVIEWER_MAPS_TTL_MS
+      libreWxrMetaCache.data &&
+      tsMs - libreWxrMetaCache.atMs < LIBREWXR_MAPS_TTL_MS
     ) {
-      return rainViewerMetaCache.data;
+      return libreWxrMetaCache.data;
     }
     const empty = {
       available: false,
-      maxNativeZoom: 7,
-      proxyMaximumLevel: 9,
-      host: 'https://tilecache.rainviewer.com',
+      provider: 'LibreWXR',
+      license: 'CC-BY-4.0',
+      attribution: WEATHER_ATTRIBUTION,
+      maxNativeZoom: 12,
+      proxyMaximumLevel: WEATHER_LAYER_MAX_ZOOM['global-radar'],
+      tileWidth: 512,
+      tileHeight: 512,
+      host: LIBREWXR_HOST,
       framePath: null,
+      nowcastFramePath: null,
+      satelliteFramePath: null,
       tileUrlTemplate: '/api/oliv/weather/tiles/global-radar/{z}/{x}/{y}',
+      nowcastTileUrlTemplate:
+        '/api/oliv/weather/tiles/radar-nowcast/{z}/{x}/{y}?arrows=light',
       upstreamTileUrlTemplate: null,
       frameTimeUtc: null,
+      nowcastTimeUtc: null,
       provenance: 'REFERENCE_BASELINE',
     };
     if (currentEnv?.OLIV_DISABLE_EXTERNAL_FEEDS === '1') {
       return empty;
     }
-    try {
-      const resp = await fetchImpl(RAINVIEWER_MAPS_URL, {
-        headers: {
-          Accept: 'application/json',
-          'User-Agent': WEATHER_USER_AGENT,
-        },
-        signal: AbortSignal.timeout(3_500),
-      });
-      if (!resp || !resp.ok) {
-        void resp?.body?.cancel?.().catch?.(() => {});
-        return empty;
+    const urls = [LIBREWXR_MAPS_URL, LIBREWXR_MAPS_FALLBACK_URL];
+    for (let uIdx = 0; uIdx < urls.length; uIdx += 1) {
+      try {
+        const resp = await fetchImpl(urls[uIdx], {
+          headers: {
+            Accept: 'application/json',
+            'User-Agent': WEATHER_USER_AGENT,
+          },
+          signal: AbortSignal.timeout(3_200),
+        });
+        if (!resp || !resp.ok) {
+          void resp?.body?.cancel?.().catch?.(() => {});
+          continue;
+        }
+        const lw = await resp.json();
+        const host = String(lw?.host || LIBREWXR_HOST).replace(/\/+$/, '');
+        const past = Array.isArray(lw?.radar?.past) ? lw.radar.past : [];
+        const nowcast = Array.isArray(lw?.radar?.nowcast)
+          ? lw.radar.nowcast
+          : [];
+        const satIrKey = 'infrared';
+        const satList = Array.isArray(lw?.satellite?.[satIrKey])
+          ? lw.satellite[satIrKey]
+          : [];
+        const latestPast = past.at(-1);
+        const latestNowcast = nowcast.at(-1);
+        const latestSat = satList.at(-1);
+        if (
+          latestPast &&
+          typeof latestPast.path === 'string' &&
+          latestPast.path.startsWith('/')
+        ) {
+          const nowcastPath =
+            latestNowcast &&
+            typeof latestNowcast.path === 'string' &&
+            latestNowcast.path.startsWith('/')
+              ? latestNowcast.path
+              : null;
+          const satPath =
+            latestSat &&
+            typeof latestSat.path === 'string' &&
+            latestSat.path.startsWith('/')
+              ? latestSat.path
+              : null;
+          const meta = {
+            available: true,
+            provider: 'LibreWXR',
+            license: 'CC-BY-4.0',
+            attribution: WEATHER_ATTRIBUTION,
+            maxNativeZoom: 12,
+            proxyMaximumLevel: WEATHER_LAYER_MAX_ZOOM['global-radar'],
+            tileWidth: 512,
+            tileHeight: 512,
+            host,
+            framePath: latestPast.path,
+            nowcastFramePath: nowcastPath,
+            satelliteFramePath: satPath,
+            tileUrlTemplate: '/api/oliv/weather/tiles/global-radar/{z}/{x}/{y}',
+            nowcastTileUrlTemplate:
+              '/api/oliv/weather/tiles/radar-nowcast/{z}/{x}/{y}?arrows=light',
+            upstreamTileUrlTemplate: `${host}${latestPast.path}/512/{z}/{x}/{y}/6/1_1.png`,
+            frameTimeUtc: Number.isFinite(Number(latestPast.time))
+              ? new Date(Number(latestPast.time) * 1000).toISOString()
+              : null,
+            nowcastTimeUtc: Number.isFinite(Number(latestNowcast?.time))
+              ? new Date(Number(latestNowcast.time) * 1000).toISOString()
+              : null,
+            provenance: 'LIBREWXR_CC_BY_4',
+          };
+          libreWxrMetaCache = { atMs: tsMs, data: meta };
+          return meta;
+        }
+      } catch {
+        /* try fallback URL */
       }
-      const rv = await resp.json();
-      const host = String(
-        rv?.host || 'https://tilecache.rainviewer.com',
-      ).replace(/\/+$/, '');
-      const past = Array.isArray(rv?.radar?.past) ? rv.radar.past : [];
-      const latest = past.at(-1);
-      if (
-        latest &&
-        typeof latest.path === 'string' &&
-        latest.path.startsWith('/')
-      ) {
-        const meta = {
-          available: true,
-          maxNativeZoom: 7,
-          proxyMaximumLevel: 9,
-          host,
-          framePath: latest.path,
-          tileUrlTemplate: '/api/oliv/weather/tiles/global-radar/{z}/{x}/{y}',
-          upstreamTileUrlTemplate: `${host}${latest.path}/256/{z}/{x}/{y}/2/1_1.png`,
-          frameTimeUtc: Number.isFinite(Number(latest.time))
-            ? new Date(Number(latest.time) * 1000).toISOString()
-            : null,
-          provenance: 'LIVE_REMOTE_200',
-        };
-        rainViewerMetaCache = { atMs: tsMs, data: meta };
-        return meta;
-      }
-    } catch {
-      /* non-fatal */
     }
     return empty;
   }
@@ -1204,7 +1868,14 @@ export function createRealtimeAuWeatherMiddleware({
     return entry;
   }
 
-  async function handleTileProxy(layerRaw, zStr, xStr, yStr, currentEnv) {
+  async function handleTileProxy(
+    layerRaw,
+    zStr,
+    xStr,
+    yStr,
+    currentEnv,
+    { arrows = false } = {},
+  ) {
     const layer = String(layerRaw || '')
       .trim()
       .toLowerCase();
@@ -1237,10 +1908,11 @@ export function createRealtimeAuWeatherMiddleware({
     const normLayer =
       layer === 'himawari-ir'
         ? 'global-ir'
-        : layer === 'rainviewer'
+        : layer === 'librewxr-radar'
           ? 'global-radar'
           : layer;
-    const cacheKey = `${normLayer}:${z}:${x}:${y}`;
+    const arrowsFlag = Boolean(arrows);
+    const cacheKey = `${normLayer}:${z}:${x}:${y}:${arrowsFlag ? 'a1' : 'a0'}`;
     const hit = lruGet(cacheKey);
     if (hit) {
       return { ...hit, cached: true };
@@ -1257,6 +1929,77 @@ export function createRealtimeAuWeatherMiddleware({
       return fallbackTransparent('external-disabled');
     }
 
+    // Overzoom guard: if z exceeds the layer's true max rendered zoom, crop &
+    // upscale the parent (maxLayerZ, x >> shift, y >> shift) tile instead of
+    // returning a blank 1x1 transparent PNG.
+    const maxLayerZ = WEATHER_LAYER_MAX_ZOOM[normLayer];
+    if (Number.isInteger(maxLayerZ) && z > maxLayerZ) {
+      // VIIRS NOAA-21 natively serves up to Level9 on NASA GIBS before cropping
+      if (normLayer === 'viirs-truecolor' && z <= 9) {
+        const completedPassDate = new Date(now() - 28 * 3_600_000)
+          .toISOString()
+          .slice(0, 10);
+        const directUrl = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_NOAA21_CorrectedReflectance_TrueColor/default/${completedPassDate}/GoogleMapsCompatible_Level9/${z}/${y}/${x}.jpg`;
+        const directImg = await fetchImageBuffer(directUrl, {
+          timeoutMs: 2_500,
+        });
+        if (directImg) {
+          const directRes = {
+            ...directImg,
+            fallback: false,
+            source: 'gibs-viirs-noaa21-l9',
+          };
+          lruSet(cacheKey, directRes);
+          return directRes;
+        }
+      }
+      const shift = z - maxLayerZ;
+      const parentX = x >> shift;
+      const parentY = y >> shift;
+      const subX = x - (parentX << shift);
+      const subY = y - (parentY << shift);
+      const parent = await handleTileProxy(
+        normLayer,
+        String(maxLayerZ),
+        String(parentX),
+        String(parentY),
+        currentEnv,
+        { arrows: arrowsFlag },
+      );
+      if (!parent || parent.fallback) {
+        return parent || fallbackTransparent('overzoom-parent-miss');
+      }
+      if (parent.contentType === 'image/png') {
+        const cropped = cropAndUpscalePngTile(
+          parent.bytes,
+          shift,
+          subX,
+          subY,
+          256,
+        );
+        if (cropped) {
+          const ozRes = {
+            bytes: cropped,
+            contentType: 'image/png',
+            fallback: false,
+            source: `${parent.source}-overzoom-z${maxLayerZ}`,
+            overzoomFromZ: maxLayerZ,
+          };
+          lruSet(cacheKey, ozRes);
+          return ozRes;
+        }
+      }
+      const passthroughRes = {
+        bytes: parent.bytes,
+        contentType: parent.contentType,
+        fallback: false,
+        source: `${parent.source}-parent-z${maxLayerZ}`,
+        overzoomFromZ: maxLayerZ,
+      };
+      lruSet(cacheKey, passthroughRes);
+      return passthroughRes;
+    }
+
     const completedPassDate = new Date(now() - 28 * 3_600_000)
       .toISOString()
       .slice(0, 10);
@@ -1265,7 +2008,6 @@ export function createRealtimeAuWeatherMiddleware({
     const inNorthAmerica = lon >= -170 && lon <= -50 && lat >= 10 && lat <= 72;
 
     if (normLayer === 'viirs-truecolor') {
-      if (z > 7) return fallbackTransparent('max-zoom-exceeded');
       const noaa21Url = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_NOAA21_CorrectedReflectance_TrueColor/default/${completedPassDate}/GoogleMapsCompatible_Level9/${z}/${y}/${x}.jpg`;
       let img = await fetchImageBuffer(noaa21Url, { timeoutMs: 2_500 });
       let source = 'gibs-viirs-noaa21';
@@ -1281,7 +2023,6 @@ export function createRealtimeAuWeatherMiddleware({
     }
 
     if (normLayer === 'imerg-precip') {
-      if (z > 6) return fallbackTransparent('max-zoom-exceeded');
       const imergUrl = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/IMERG_Precipitation_Rate/default/default/GoogleMapsCompatible_Level6/${z}/${y}/${x}.png`;
       const img = await fetchImageBuffer(imergUrl, { timeoutMs: 3_500 });
       if (!img) return fallbackTransparent('imerg-miss');
@@ -1291,8 +2032,8 @@ export function createRealtimeAuWeatherMiddleware({
     }
 
     if (normLayer === 'global-ir') {
-      if (z > 6) return fallbackTransparent('max-zoom-exceeded');
-      // 1. Primary: NOAA nowCOAST OGC GeoServer WMS 1.3.0 global IR cloud mosaic
+      // 1. Primary: NOAA nowCOAST OGC GeoServer WMS 1.3.0 pure longwave IR cloud mosaic
+      //    (EPSG:3857 x clamped inside [-20012500, +20012500] so GeoServer never wraps ±180°)
       const nowCoastUrl = buildNowCoastWmsUrl(
         NOWCOAST_SATELLITE_OWS_URL,
         'global_longwave_imagery_mosaic',
@@ -1304,17 +2045,36 @@ export function createRealtimeAuWeatherMiddleware({
       let img = await fetchImageBuffer(nowCoastUrl, { timeoutMs: 2_500 });
       let source = 'nowcoast-global-ir';
 
-      // 2. Supplement over Americas via Iowa State IEM GOES IR
-      if (!img && inAmericas) {
+      // 2. LibreWXR 512px global satellite composite (/0/0_0.png)
+      if (!img) {
+        const lwMeta = await getLibreWxrMeta(currentEnv);
+        if (lwMeta.available && lwMeta.satelliteFramePath) {
+          const lwSatUrl = buildLibreWxrTileUrl(
+            lwMeta.host,
+            lwMeta.satelliteFramePath,
+            z,
+            x,
+            y,
+            { kind: 'satellite', size: 512 },
+          );
+          if (lwSatUrl) {
+            img = await fetchImageBuffer(lwSatUrl, { timeoutMs: 2_500 });
+            if (img) source = 'librewxr-satellite-ir';
+          }
+        }
+      }
+
+      // 3. Supplement over Americas via Iowa State IEM GOES IR (z <= 6)
+      if (!img && inAmericas && z <= 6) {
         const iemUrl = IEM_GOES_IR_TEMPLATE.replace('{z}', String(z))
           .replace('{x}', String(x))
           .replace('{y}', String(y));
         img = await fetchImageBuffer(iemUrl, { timeoutMs: 2_200 });
-        source = 'iem-goes-ir';
+        if (img) source = 'iem-goes-ir';
       }
 
-      // 3. Fast 2.5s-bounded NASA GIBS geostationary IR (TileRow = y BEFORE TileCol = x)
-      if (!img) {
+      // 4. Fast 2.5s-bounded NASA GIBS geostationary IR (z <= 6, TileRow = y BEFORE TileCol = x)
+      if (!img && z <= 6) {
         const gibsLayer =
           lon >= 80 || lon <= -140
             ? 'Himawari_AHI_Band13_Clean_Infrared'
@@ -1323,14 +2083,14 @@ export function createRealtimeAuWeatherMiddleware({
               : 'GOES-East_ABI_Band13_Clean_Infrared';
         const gibsUrl = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/${gibsLayer}/default/default/GoogleMapsCompatible_Level6/${z}/${y}/${x}.png`;
         img = await fetchImageBuffer(gibsUrl, { timeoutMs: 2_500 });
-        source = `gibs-${gibsLayer}`;
+        if (img) source = `gibs-${gibsLayer}`;
       }
 
-      // 4. Per-tile fallback to VIIRS_NOAA21 so slow GIBS on-demand tiles never leave blank sectors
+      // 5. Per-tile fallback to pre-rendered VIIRS_NOAA21 (z <= 7)
       if (!img) {
         const noaa21Url = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/VIIRS_NOAA21_CorrectedReflectance_TrueColor/default/${completedPassDate}/GoogleMapsCompatible_Level9/${z}/${y}/${x}.jpg`;
         img = await fetchImageBuffer(noaa21Url, { timeoutMs: 2_000 });
-        source = 'gibs-viirs-noaa21-fallback';
+        if (img) source = 'gibs-viirs-noaa21-fallback';
       }
 
       if (!img) return fallbackTransparent('global-ir-miss');
@@ -1339,29 +2099,55 @@ export function createRealtimeAuWeatherMiddleware({
       return res;
     }
 
-    if (normLayer === 'global-radar') {
-      if (z > 9) return fallbackTransparent('max-zoom-exceeded');
-      let img = null;
-      let source = 'rainviewer-v2';
-
-      if (z <= 7) {
-        const rvMeta = await getRainViewerMeta(currentEnv);
-        if (rvMeta.available && rvMeta.framePath) {
-          const rvUrl = buildRainViewerTileUrl(
-            rvMeta.host,
-            rvMeta.framePath,
-            z,
-            x,
-            y,
-          );
-          if (rvUrl) {
-            img = await fetchImageBuffer(rvUrl, { timeoutMs: 2_500 });
+    if (normLayer === 'radar-nowcast') {
+      const lwMeta = await getLibreWxrMeta(currentEnv);
+      const framePath = lwMeta.nowcastFramePath || lwMeta.framePath;
+      if (lwMeta.available && framePath) {
+        const ncUrl = buildLibreWxrTileUrl(lwMeta.host, framePath, z, x, y, {
+          kind: 'radar',
+          arrows: true,
+          size: 512,
+        });
+        if (ncUrl) {
+          const img = await fetchImageBuffer(ncUrl, { timeoutMs: 2_800 });
+          if (img) {
+            const res = {
+              ...img,
+              fallback: false,
+              source: lwMeta.nowcastFramePath
+                ? 'librewxr-nowcast-60m'
+                : 'librewxr-radar-fallback',
+            };
+            lruSet(cacheKey, res);
+            return res;
           }
         }
       }
+      return fallbackTransparent('radar-nowcast-miss');
+    }
 
-      // z = 8..9 OR North America/Pacific high-res supplement via NOAA nowCOAST GeoServer / IEM NEXRAD
-      if (!img && (z >= 8 || inNorthAmerica)) {
+    if (normLayer === 'global-radar') {
+      let img = null;
+      let source = 'librewxr-v2';
+
+      // 1. Primary: Watermark-free LibreWXR CC-BY-4.0 512px NEXRAD scheme 6 (z = 1..10)
+      const lwMeta = await getLibreWxrMeta(currentEnv);
+      if (lwMeta.available && lwMeta.framePath) {
+        const lwUrl = buildLibreWxrTileUrl(
+          lwMeta.host,
+          lwMeta.framePath,
+          z,
+          x,
+          y,
+          { kind: 'radar', arrows: arrowsFlag, size: 512 },
+        );
+        if (lwUrl) {
+          img = await fetchImageBuffer(lwUrl, { timeoutMs: 2_800 });
+        }
+      }
+
+      // 2. Clean watermark-free fallback ONLY on non-200/timeout: NOAA nowCOAST GeoServer (x clamped)
+      if (!img) {
         const wmsUrl = buildNowCoastWmsUrl(
           NOWCOAST_RADAR_OWS_URL,
           'conus_base_reflectivity_mosaic',
@@ -1371,21 +2157,23 @@ export function createRealtimeAuWeatherMiddleware({
           y,
         );
         img = await fetchImageBuffer(wmsUrl, { timeoutMs: 2_500 });
-        source = 'nowcoast-weather-radar';
-        if (!img && inNorthAmerica) {
-          const iemUrl = IEM_NEXRAD_TEMPLATE.replace('{z}', String(z))
-            .replace('{x}', String(x))
-            .replace('{y}', String(y));
-          img = await fetchImageBuffer(iemUrl, { timeoutMs: 2_200 });
-          source = 'iem-nexrad';
-        }
+        if (img) source = 'nowcoast-weather-radar';
       }
 
-      // Offshore / global fallback at z <= 6 -> NASA GIBS IMERG Precipitation Rate
+      // 3. Clean North America fallback: IEM NEXRAD
+      if (!img && inNorthAmerica) {
+        const iemUrl = IEM_NEXRAD_TEMPLATE.replace('{z}', String(z))
+          .replace('{x}', String(x))
+          .replace('{y}', String(y));
+        img = await fetchImageBuffer(iemUrl, { timeoutMs: 2_200 });
+        if (img) source = 'iem-nexrad';
+      }
+
+      // 4. Offshore / global fallback at z <= 6 -> NASA GIBS IMERG Precipitation Rate
       if (!img && z <= 6) {
         const imergUrl = `https://gibs.earthdata.nasa.gov/wmts/epsg3857/best/IMERG_Precipitation_Rate/default/default/GoogleMapsCompatible_Level6/${z}/${y}/${x}.png`;
         img = await fetchImageBuffer(imergUrl, { timeoutMs: 2_500 });
-        source = 'gibs-imerg-radar-fallback';
+        if (img) source = 'gibs-imerg-radar-fallback';
       }
 
       if (!img) return fallbackTransparent('global-radar-miss');
@@ -1501,7 +2289,7 @@ export function createRealtimeAuWeatherMiddleware({
       }
     }
 
-    const rainViewer = await getRainViewerMeta(currentEnv);
+    const libreWxr = await getLibreWxrMeta(currentEnv);
 
     let precipFallback = null;
     if (!disableExternal && bomTimestamps.length === 0) {
@@ -1559,12 +2347,20 @@ export function createRealtimeAuWeatherMiddleware({
       ok: true,
       timestampUtc: new Date(tsMs).toISOString(),
       cacheTtlSec: WEATHER_CACHE_TTL_MS / 1000,
+      attribution: WEATHER_ATTRIBUTION,
       primarySite: activeRadar.id,
       radialOnly: true,
       excludedNonRadial: ['IDR00004'],
       provenance: bomProvenance,
+      domeCount: domes.length,
       domes,
-      rainViewer,
+      libreWxr,
+      // Legacy metadata alias pointing to LibreWXR (zero watermarked RainViewer runtime calls)
+      rainViewer: {
+        ...libreWxr,
+        maxNativeZoom: 7,
+        replacedBy: 'libreWxr',
+      },
       precipFallback,
       cached: false,
     };
@@ -1836,33 +2632,58 @@ export function createRealtimeAuWeatherMiddleware({
       return { ...hazardsCache.data, cached: true };
     }
     let hazards = [];
+    let stormCells = [];
+    let lightning = [];
+    let alertCount = 0;
     let provenance = 'CLEAR_SKY_0_HAZARDS';
     if (currentEnv?.OLIV_DISABLE_EXTERNAL_FEEDS !== '1') {
-      const [isigmetRows, airsigmetRows] = await Promise.all([
-        fetchImpl(AVIATION_WEATHER_ISIGMET_URL, {
-          headers: {
-            Accept: 'application/json',
-            'User-Agent': WEATHER_USER_AGENT,
-          },
-          signal: AbortSignal.timeout(3_500),
-        })
-          .then((r) => parseMetarResponseSafe(r))
-          .catch(() => []),
-        fetchImpl(AVIATION_WEATHER_AIRSIGMET_URL, {
-          headers: {
-            Accept: 'application/json',
-            'User-Agent': WEATHER_USER_AGENT,
-          },
-          signal: AbortSignal.timeout(3_500),
-        })
-          .then((r) => parseMetarResponseSafe(r))
-          .catch(() => []),
-      ]);
+      const jsonHeaders = {
+        Accept: 'application/json',
+        'User-Agent': WEATHER_USER_AGENT,
+      };
+      const [isigmetRows, airsigmetRows, alertsRaw, cellsRaw, lightningRaw] =
+        await Promise.all([
+          fetchImpl(AVIATION_WEATHER_ISIGMET_URL, {
+            headers: jsonHeaders,
+            signal: AbortSignal.timeout(3_500),
+          })
+            .then((r) => parseMetarResponseSafe(r))
+            .catch(() => []),
+          fetchImpl(AVIATION_WEATHER_AIRSIGMET_URL, {
+            headers: jsonHeaders,
+            signal: AbortSignal.timeout(3_500),
+          })
+            .then((r) => parseMetarResponseSafe(r))
+            .catch(() => []),
+          fetchImpl(LIBREWXR_ALERTS_URL, {
+            headers: jsonHeaders,
+            signal: AbortSignal.timeout(3_200),
+          })
+            .then((r) => parseJsonResponseSafe(r))
+            .catch(() => null),
+          fetchImpl(LIBREWXR_STORM_CELLS_URL, {
+            headers: jsonHeaders,
+            signal: AbortSignal.timeout(3_200),
+          })
+            .then((r) => parseJsonResponseSafe(r))
+            .catch(() => null),
+          fetchImpl(LIBREWXR_LIGHTNING_URL, {
+            headers: jsonHeaders,
+            signal: AbortSignal.timeout(3_200),
+          })
+            .then((r) => parseJsonResponseSafe(r))
+            .catch(() => null),
+        ]);
+      const wmoAlerts = normalizeWmoCapAlerts(alertsRaw);
+      alertCount = wmoAlerts.length;
       hazards = [
         ...normalizeWeatherHazards(isigmetRows, 'ISIGMET'),
         ...normalizeWeatherHazards(airsigmetRows, 'AIRSIGMET'),
-      ].slice(0, 120);
-      if (hazards.length > 0) {
+        ...wmoAlerts,
+      ].slice(0, 140);
+      stormCells = normalizeLibreWxrStormCells(cellsRaw);
+      lightning = normalizeLibreWxrLightning(lightningRaw);
+      if (hazards.length > 0 || stormCells.length > 0 || lightning.length > 0) {
         provenance = 'LIVE_REMOTE_200';
       }
     }
@@ -1870,9 +2691,15 @@ export function createRealtimeAuWeatherMiddleware({
       ok: true,
       timestampUtc: new Date(tsMs).toISOString(),
       cacheTtlSec: WEATHER_HAZARDS_TTL_MS / 1000,
+      attribution: WEATHER_ATTRIBUTION,
       provenance,
       count: hazards.length,
+      alertCount,
       hazards,
+      stormCellCount: stormCells.length,
+      stormCells,
+      lightningCount: lightning.length,
+      lightning,
       cached: false,
     };
     hazardsCache = { atMs: tsMs, data: packed };
@@ -1988,24 +2815,36 @@ export function createRealtimeAuWeatherMiddleware({
     const parsedUrl = new URL(req.url || '/', 'http://127.0.0.1');
     const pathname = parsedUrl.pathname.replace(/\/+$/, '') || '/';
 
-    // Same-origin worldwide tile proxy: /tiles/:layer/:z/:x/:y[.png|.jpg]
+    // Same-origin worldwide tile proxy: /tiles/:layer/:z/:x/:y[.png|.jpg][?arrows=light]
     const tileMatch =
       /^\/tiles\/([a-z0-9_-]+)\/(\d+)\/(\d+)\/(\d+)(?:\.(?:png|jpe?g))?$/i.exec(
         pathname,
       );
     if (tileMatch) {
+      const arrowsParam = String(
+        parsedUrl.searchParams.get('arrows') || '',
+      ).toLowerCase();
+      const arrows =
+        arrowsParam === 'light' ||
+        arrowsParam === 'dark' ||
+        arrowsParam === '1' ||
+        arrowsParam === 'true';
       const result = await handleTileProxy(
         tileMatch[1],
         tileMatch[2],
         tileMatch[3],
         tileMatch[4],
         currentEnv,
+        { arrows },
       );
       return sendImage(res, method, result.bytes, result.contentType, {
         'Cache-Control': result.fallback
           ? 'public, max-age=45'
           : 'public, max-age=300',
         'X-Oliv-Tile-Source': String(result.source || 'proxy'),
+        ...(Number.isInteger(result.overzoomFromZ)
+          ? { 'X-Oliv-Overzoom-From': String(result.overzoomFromZ) }
+          : {}),
       });
     }
 

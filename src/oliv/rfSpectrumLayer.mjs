@@ -492,6 +492,54 @@ export function installRfSpectrumLayer() {
     const ionosondes = [];
     const schumannChimneys = [];
 
+    const makeTxInspect = (tx, categoryLabel, accentColor) => {
+      const groundM = Number(tx.groundElevM) || 0;
+      const mastM = Number(tx.mastHeightM ?? tx.heightM) || 36;
+      const totalAslM = groundM + mastM;
+      return {
+        layerId:
+          tx.category === 'cell' ? RF_LAYER_IDS.CELL : RF_LAYER_IDS.MICROWAVE,
+        category: categoryLabel,
+        provenance: 'ACMA_RRL',
+        title: formatRfTowerLabel(tx),
+        lat: tx.lat,
+        lon: tx.lon,
+        altM: totalAslM,
+        color: accentColor,
+        metrics: [
+          { k: 'Carrier / Licensee', v: tx.carrier || 'ACMA Site' },
+          { k: 'RFNSA Site ID', v: tx.rfnsaId || tx.id || '--' },
+          { k: 'Ground Elev', v: `${groundM} m ASL` },
+          {
+            k: 'Mast Height',
+            v: `${mastM} m AGL (${totalAslM} m ASL)`,
+          },
+          {
+            k: 'RAT / Bands',
+            v:
+              Array.isArray(tx.bands) && tx.bands.length > 0
+                ? tx.bands.join(', ')
+                : Array.isArray(tx.rat)
+                  ? tx.rat.join(', ')
+                  : '--',
+          },
+          {
+            k: 'Frequencies',
+            v:
+              Array.isArray(tx.frequenciesMHz) && tx.frequenciesMHz.length > 0
+                ? `${tx.frequenciesMHz.slice(0, 4).join('/')} MHz`
+                : '--',
+          },
+          {
+            k: 'EIRP Power',
+            v: Number.isFinite(Number(tx.eirpW)) ? `${tx.eirpW} W` : '--',
+          },
+          { k: 'Locality', v: tx.locality || 'South Australia' },
+        ],
+        rawText: `ACMA RRL ${tx.id} (RFNSA ${tx.rfnsaId || '--'}) · ${tx.siteName} · Ground ${groundM}m + Mast ${mastM}m = ${totalAslM}m ASL · ${tx.rfnsaUrl || ''}`,
+      };
+    };
+
     // 1. Cell Towers & Mobile Spectrum ONLY — ZERO P2P beams, ZERO SAGRN/Broadcast/Radar
     if (active[RF_LAYER_IDS.CELL] && transmittersData) {
       const list = Array.isArray(transmittersData.transmitters)
@@ -500,24 +548,34 @@ export function installRfSpectrumLayer() {
       for (let i = 0; i < list.length; i += 1) {
         const tx = list[i];
         if (tx.category !== 'cell' || !matchesCellChips(tx)) continue;
+        const groundElevM = Number(tx.groundElevM) || 0;
+        const mastHeightM = Number(tx.mastHeightM ?? tx.heightM) || 36;
+        const color = CARRIER_COLORS[tx.carrier] || '#38bdf8';
         towers.push({
           id: `rf-cell-${tx.id}`,
           category: 'cell',
           lat: tx.lat,
           lon: tx.lon,
-          altM: (tx.heightM || 35) + 12,
-          color: CARRIER_COLORS[tx.carrier] || '#38bdf8',
+          groundElevM,
+          mastHeightM,
+          altM: groundElevM + mastHeightM,
+          drawMastStem: true,
+          useCanvasPill: true,
+          entityMaxCameraAltM: 650_000,
+          color,
           size: 8,
           name: formatRfTowerLabel(tx),
           label: formatRfTowerLabel(tx),
           labelMaxCameraAltM: 18_000,
           labelMaxDistM: 35_000,
+          inspect: makeTxInspect(tx, 'ACMA CELL TOWER', color),
         });
       }
     }
 
     // 2. Microwave Backhaul & SAGRN — independent of Cell Towers toggle; resolves all
-    //    7 paired 6–23 GHz P2P links against the full unfiltered ACMA site dictionary.
+    //    7 paired 6–23 GHz P2P links at true 3D ground+mast elevation (Mt Lofty 822m!)
+    //    and draws compact relay junction pips at all P2P endpoints even when Cell Towers is OFF.
     if (active[RF_LAYER_IDS.MICROWAVE] && transmittersData) {
       const chips = activeChips[RF_LAYER_IDS.MICROWAVE];
       const allSites = Array.isArray(transmittersData.transmitters)
@@ -525,25 +583,91 @@ export function installRfSpectrumLayer() {
         : [];
       const siteById = new Map();
       const siteByName = new Map();
+      const siteByCoord = new Map();
       for (let i = 0; i < allSites.length; i += 1) {
         const s = allSites[i];
         if (s?.id) siteById.set(s.id, s);
         if (s?.siteName) siteByName.set(String(s.siteName).toLowerCase(), s);
+        if (Number.isFinite(s?.lat) && Number.isFinite(s?.lon)) {
+          siteByCoord.set(`${s.lat.toFixed(3)},${s.lon.toFixed(3)}`, s);
+        }
       }
 
       if (chips.has('p2p-beams')) {
         const links = Array.isArray(transmittersData.p2pMicrowaveLinks)
           ? transmittersData.p2pMicrowaveLinks
           : [];
+        const relayPipCoords = new Set();
+        const addRelayPip = (
+          siteLabel,
+          lat,
+          lon,
+          groundElevM,
+          mastHeightM,
+          linkRef,
+        ) => {
+          const coordKey = `${lat.toFixed(3)},${lon.toFixed(3)}`;
+          if (relayPipCoords.has(coordKey)) return;
+          relayPipCoords.add(coordKey);
+          const totalAslM = groundElevM + mastHeightM;
+          towers.push({
+            id: `rf-relay-${coordKey.replace(/[^0-9a-z-]/gi, '_')}`,
+            category: 'p2p_relay',
+            isRelayPip: true,
+            lat,
+            lon,
+            groundElevM,
+            mastHeightM,
+            altM: totalAslM,
+            drawMastStem: true,
+            entityMaxCameraAltM: 650_000,
+            color: '#c084fc',
+            size: 6,
+            name: `${siteLabel} · P2P Relay (${totalAslM} m ASL)`,
+            label: '',
+            inspect: {
+              layerId: RF_LAYER_IDS.MICROWAVE,
+              category: 'P2P MICROWAVE RELAY',
+              provenance: 'ACMA_RRL',
+              // i18n-ignore: O.L.I.V. telemetry dossier title
+              title: `${siteLabel} · Microwave Relay Mast`,
+              lat,
+              lon,
+              altM: totalAslM,
+              color: '#c084fc',
+              metrics: [
+                { k: 'Ground Elev', v: `${groundElevM} m ASL` },
+                { k: 'Mast Height', v: `${mastHeightM} m AGL` },
+                { k: 'Masthead ASL', v: `${totalAslM} m ASL` },
+                {
+                  k: 'Sample Link',
+                  v: `${linkRef.frequencyMHz ? `${(linkRef.frequencyMHz / 1000).toFixed(2)} GHz` : 'P2P'}`,
+                },
+                { k: 'Licence No', v: linkRef.licenceNo || '--' },
+                { k: 'Licensee', v: linkRef.licensee || 'ACMA RRL' },
+              ],
+              rawText: `ACMA P2P Relay Endpoint ${siteLabel} (${groundElevM}m ground + ${mastHeightM}m mast = ${totalAslM}m ASL) · Licence ${linkRef.licenceNo || '--'}`,
+            },
+          });
+        };
+
         for (let i = 0; i < links.length; i += 1) {
           const l = links[i];
           const fromSite =
             (l.fromSiteId && siteById.get(l.fromSiteId)) ||
             (l.fromSite && siteByName.get(String(l.fromSite).toLowerCase())) ||
+            (Number.isFinite(l.fromLat) && Number.isFinite(l.fromLon)
+              ? siteByCoord.get(
+                  `${l.fromLat.toFixed(3)},${l.fromLon.toFixed(3)}`,
+                )
+              : null) ||
             null;
           const toSite =
             (l.toSiteId && siteById.get(l.toSiteId)) ||
             (l.toSite && siteByName.get(String(l.toSite).toLowerCase())) ||
+            (Number.isFinite(l.toLat) && Number.isFinite(l.toLon)
+              ? siteByCoord.get(`${l.toLat.toFixed(3)},${l.toLon.toFixed(3)}`)
+              : null) ||
             null;
           const fromLat = Number(l.fromLat ?? fromSite?.lat);
           const fromLon = Number(l.fromLon ?? fromSite?.lon);
@@ -557,21 +681,89 @@ export function installRfSpectrumLayer() {
           ) {
             continue;
           }
-          beams.push({
-            id: `rf-p2p-${l.id}`,
-            label: `${l.fromSite || 'A'} -> ${l.toSite || 'B'} (${l.frequencyMHz ? `${(l.frequencyMHz / 1000).toFixed(1)} GHz` : 'P2P'})`,
+          const fromGroundM = Number(
+            l.fromGroundElevM ?? fromSite?.groundElevM ?? 20,
+          );
+          const fromMastM = Number(
+            l.fromMastHeightM ??
+              fromSite?.mastHeightM ??
+              fromSite?.heightM ??
+              36,
+          );
+          const toGroundM = Number(
+            l.toGroundElevM ?? toSite?.groundElevM ?? 20,
+          );
+          const toMastM = Number(
+            l.toMastHeightM ?? toSite?.mastHeightM ?? toSite?.heightM ?? 36,
+          );
+          const fromAltM = fromGroundM + fromMastM;
+          const toAltM = toGroundM + toMastM;
+          const freqGhz = l.frequencyMHz
+            ? `${(l.frequencyMHz / 1000).toFixed(2)} GHz`
+            : 'P2P';
+          addRelayPip(
+            l.fromSite || 'Relay A',
             fromLat,
             fromLon,
+            fromGroundM,
+            fromMastM,
+            l,
+          );
+          addRelayPip(
+            l.toSite || 'Relay B',
             toLat,
             toLon,
-            peakAltM: 280,
+            toGroundM,
+            toMastM,
+            l,
+          );
+          beams.push({
+            id: `rf-p2p-${l.id}`,
+            label: `${l.fromSite || 'A'} -> ${l.toSite || 'B'} (${freqGhz})`,
+            fromLat,
+            fromLon,
+            fromGroundElevM: fromGroundM,
+            fromMastHeightM: fromMastM,
+            fromAltM,
+            toLat,
+            toLon,
+            toGroundElevM: toGroundM,
+            toMastHeightM: toMastM,
+            toAltM,
+            peakAltM: 22,
             color: '#c084fc',
-            width: 2.2,
+            width: 2.3,
+            inspect: {
+              layerId: RF_LAYER_IDS.MICROWAVE,
+              category: 'ACMA P2P MICROWAVE LINK',
+              provenance: 'ACMA_RRL',
+              title: `${l.fromSite || 'A'} -> ${l.toSite || 'B'}`,
+              lat: (fromLat + toLat) * 0.5,
+              lon: (fromLon + toLon) * 0.5,
+              altM: Math.round((fromAltM + toAltM) * 0.5),
+              color: '#c084fc',
+              metrics: [
+                { k: 'Frequency', v: freqGhz },
+                { k: 'Bandwidth', v: `${l.bandwidthMHz || '--'} MHz` },
+                { k: 'Path Distance', v: `${l.linkDistKm || '--'} km` },
+                { k: 'Azimuth', v: `${l.azimuthDeg ?? '--'}°` },
+                {
+                  k: 'Endpoint Elev',
+                  v: `${fromAltM} m -> ${toAltM} m ASL`,
+                },
+                { k: 'Licence No', v: l.licenceNo || '--' },
+                { k: 'Licensee', v: l.licensee || 'ACMA RRL' },
+              ],
+              rawText: `ACMA P2P ${l.licenceNo || l.id} (${l.licensee || '--'}) · ${l.fromSite} (${fromAltM}m ASL) -> ${l.toSite} (${toAltM}m ASL) · ${l.frequencyMHz} MHz / ${l.bandwidthMHz} MHz BW`,
+            },
           });
         }
       }
       for (let i = 0; i < allSites.length; i += 1) {
         const tx = allSites[i];
+        const groundElevM = Number(tx.groundElevM) || 0;
+        const mastHeightM = Number(tx.mastHeightM ?? tx.heightM) || 46;
+        const totalAslM = groundElevM + mastHeightM;
         if (tx.category === 'sagrn' && chips.has('sagrn-400m')) {
           const lbl = formatRfTowerLabel(tx);
           towers.push({
@@ -579,13 +771,19 @@ export function installRfSpectrumLayer() {
             category: 'sagrn',
             lat: tx.lat,
             lon: tx.lon,
-            altM: 60,
+            groundElevM,
+            mastHeightM,
+            altM: totalAslM,
+            drawMastStem: true,
+            useCanvasPill: true,
+            entityMaxCameraAltM: 650_000,
             color: '#34d399',
             size: 8,
             name: lbl,
             label: lbl,
-            labelMaxCameraAltM: 18_000,
-            labelMaxDistM: 35_000,
+            labelMaxCameraAltM: 22_000,
+            labelMaxDistM: 42_000,
+            inspect: makeTxInspect(tx, 'SAGRN 400 MHZ TRUNK', '#34d399'),
           });
         } else if (
           tx.category === 'broadcast' &&
@@ -600,14 +798,24 @@ export function installRfSpectrumLayer() {
             category: 'broadcast',
             lat: tx.lat,
             lon: tx.lon,
-            altM: 90,
+            groundElevM,
+            mastHeightM,
+            altM: totalAslM,
+            drawMastStem: true,
+            useCanvasPill: true,
+            entityMaxCameraAltM: 650_000,
             color: '#f97316',
             size: 9,
             name: lbl,
             label: lbl,
             isRadarPin,
-            labelMaxCameraAltM: 18_000,
-            labelMaxDistM: 35_000,
+            labelMaxCameraAltM: 24_000,
+            labelMaxDistM: 48_000,
+            inspect: makeTxInspect(
+              tx,
+              isRadarPin ? 'BOM S-BAND RADAR' : 'BROADCAST / SAGRN MAST',
+              '#f97316',
+            ),
           });
         }
       }
@@ -649,6 +857,8 @@ export function installRfSpectrumLayer() {
       for (let i = 0; i < top40.length; i += 1) {
         const p = top40[i];
         const bandMHz = Number(p.bandMHz) || 14;
+        const col =
+          bandMHz >= 21 ? '#fbbf24' : bandMHz >= 14 ? '#00e5ff' : '#34d399';
         skipArcs.push({
           id: `rf-wspr-${p.id}`,
           // i18n-ignore: WSPR HF telemetry callsign/SNR label
@@ -659,34 +869,110 @@ export function installRfSpectrumLayer() {
           rxLon: p.rxLon,
           peakAltM: 280_000,
           alpha: 0.36,
-          color:
-            bandMHz >= 21 ? '#fbbf24' : bandMHz >= 14 ? '#00e5ff' : '#34d399',
+          color: col,
           width: 1.7,
+          inspect: {
+            layerId: RF_LAYER_IDS.WSPR,
+            category: 'WSPR HF SKIP ARC',
+            provenance: ionosphereData.wspr?.provenance || 'LIVE_REMOTE_200',
+            title: `${p.txSign || 'TX'} -> ${p.rxSign || 'RX'} (${p.band || 'HF'})`,
+            lat: (p.txLat + p.rxLat) * 0.5,
+            lon: (p.txLon + p.rxLon) * 0.5,
+            altM: 280_000,
+            color: col,
+            metrics: [
+              {
+                k: 'Frequency',
+                v: `${p.frequencyMHz ?? '--'} MHz (${p.band || 'HF'})`,
+              },
+              { k: 'SNR', v: `${p.snrDb ?? '--'} dB` },
+              { k: 'TX Power', v: `${p.powerDbm ?? '--'} dBm` },
+              { k: 'Path Distance', v: `${p.distanceKm ?? '--'} km` },
+              { k: 'Azimuth', v: `${p.azimuthDeg ?? '--'}°` },
+              {
+                k: 'Grids',
+                v: `${p.txLoc || '--'} -> ${p.rxLoc || '--'}`,
+              },
+            ],
+            rawText: `WSPR ${p.time || 'Live'} · TX ${p.txSign} (${p.txLoc}) -> RX ${p.rxSign} (${p.rxLoc}) · ${p.frequencyMHz} MHz · ${p.powerDbm} dBm · SNR ${p.snrDb} dB · ${p.distanceKm} km`,
+          },
         });
       }
     }
 
     // 4. Handset / SDR Link & Schumann ELF -> Full 3-Sublayer Render:
-    //    (a) 3D RSRP Serving/Neighbor Beams, (b) AU & Asia-Pacific GIRO Ionosondes,
-    //    (c) 3 Global Tropical Schumann ELF Lightning Chimneys + Cumiana ELF Station
+    //    (a) 3D Fresnel LOS RSRP Beams + Full Untruncated Mallala Handset Lock Pill,
+    //    (b) All ~60 Global Tappable GIRO Ionosonde Stations worldwide (<4500km AU ref),
+    //    (c) 3 Global Tropical Schumann ELF Lightning Chimneys at 65 km D-region height + Cumiana
     if (active[RF_LAYER_IDS.HANDSET_ELF]) {
       const chips = activeChips[RF_LAYER_IDS.HANDSET_ELF];
       if (chips.has('handset-beam') && handsetTelemetry?.beams?.length) {
+        const sc = handsetTelemetry.servingCell;
+        const handsetGroundM = Number(handsetTelemetry.groundElevM) || 42;
+        const handsetPillText = sc
+          ? `Mallala 5G/4G Lock · ${sc.carrier || 'Telstra'} ${sc.band || 'n78'} ${sc.rsrpDbm ?? -82} dBm`
+          : `${handsetTelemetry.deviceLabel || 'Mallala 5G/4G Lock'}`;
         towers.push({
           id: 'rf-handset-origin',
           category: 'handset',
           lat: handsetTelemetry.lat,
           lon: handsetTelemetry.lon,
-          altM: 18,
+          groundElevM: handsetGroundM,
+          mastHeightM: 1.8,
+          altM: handsetGroundM + 1.8,
+          drawMastStem: false,
+          useCanvasPill: true,
+          pillForeground: true,
           color: '#10b981',
           size: 9,
-          name: `${handsetTelemetry.deviceLabel || 'Handset'} (${handsetTelemetry.servingCell?.band || 'n78'})`,
-          label: `${handsetTelemetry.deviceLabel || 'Handset'} (${handsetTelemetry.servingCell?.band || 'n78'})`,
-          labelMaxCameraAltM: 85_000,
-          labelMaxDistM: 120_000,
+          name: handsetPillText,
+          label: handsetPillText,
+          labelMaxCameraAltM: 120_000,
+          labelMaxDistM: 160_000,
+          priority: 14,
+          inspect: {
+            layerId: RF_LAYER_IDS.HANDSET_ELF,
+            category: '3GPP HANDSET RF LOCK',
+            provenance: 'LIVE_HANDSET_3GPP',
+            title: handsetPillText,
+            lat: handsetTelemetry.lat,
+            lon: handsetTelemetry.lon,
+            altM: Math.round(handsetGroundM + 1.8),
+            color: '#10b981',
+            metrics: [
+              {
+                k: 'Device',
+                v: handsetTelemetry.deviceLabel || 'S26 Ultra',
+              },
+              {
+                k: 'Serving Cell',
+                v: sc ? `${sc.carrier} ${sc.rat} ${sc.band}` : '--',
+              },
+              {
+                k: 'Frequency',
+                v: sc?.freqMHz ? `${sc.freqMHz} MHz` : '--',
+              },
+              {
+                k: 'RSRP / SINR',
+                v: sc ? `${sc.rsrpDbm} dBm / ${sc.sinrDb ?? '--'} dB` : '--',
+              },
+              {
+                k: 'Serving Site',
+                v: sc?.matchedTower?.siteName || 'ACMA RRL Match',
+              },
+              {
+                k: 'Active Beams',
+                v: String(handsetTelemetry.beams.length),
+              },
+            ],
+            rawText: `3GPP Handset Lock at ${handsetTelemetry.lat}, ${handsetTelemetry.lon} · ${handsetPillText} · Serving ${sc?.matchedTower?.siteName || '--'} (${sc?.matchedTower?.distanceKm ?? '--'} km)`,
+          },
         });
         for (let i = 0; i < handsetTelemetry.beams.length; i += 1) {
           const b = handsetTelemetry.beams[i];
+          const fromGroundM = Number(b.fromGroundElevM) || handsetGroundM;
+          const toGroundM = Number(b.toGroundElevM) || 42;
+          const toMastM = Number(b.toMastHeightM) || 36;
           const beamLabel =
             // i18n-ignore: 3GPP handset carrier/band/RSRP telemetry label
             `${b.carrier || ''} ${b.band || ''} (${b.freqMHz ?? '--'} MHz, ${b.rsrpDbm ?? '--'} dBm)`.trim();
@@ -695,12 +981,46 @@ export function installRfSpectrumLayer() {
             label: beamLabel,
             fromLat: b.fromLat,
             fromLon: b.fromLon,
+            fromGroundElevM: fromGroundM,
+            fromAltM: fromGroundM + 1.8,
             toLat: b.toLat,
             toLon: b.toLon,
+            toGroundElevM: toGroundM,
+            toMastHeightM: toMastM,
+            towerAltM: toGroundM + toMastM,
             serving: b.role === 'SERVING',
-            peakAltM: b.role === 'SERVING' ? 220 : 140,
+            // Subtle realistic 3D Fresnel clearance (+8..18m), zero sky-high mortar arcs
+            peakAltM: b.role === 'SERVING' ? 14 : 10,
             color: b.color || '#10b981',
-            width: b.role === 'SERVING' ? 3.2 : 1.8,
+            width: b.role === 'SERVING' ? 3.0 : 1.8,
+            inspect: {
+              layerId: RF_LAYER_IDS.HANDSET_ELF,
+              category:
+                b.role === 'SERVING'
+                  ? '3GPP SERVING FRESNEL BEAM'
+                  : '3GPP NEIGHBOR FRESNEL BEAM',
+              provenance: 'LIVE_HANDSET_3GPP',
+              title: `${beamLabel} -> ${b.siteName || 'ACMA Tower'}`,
+              lat: (b.fromLat + b.toLat) * 0.5,
+              lon: (b.fromLon + b.toLon) * 0.5,
+              altM: Math.round((fromGroundM + 1.8 + toGroundM + toMastM) * 0.5),
+              color: b.color || '#10b981',
+              metrics: [
+                { k: 'Role', v: b.role || 'SERVING' },
+                {
+                  k: 'Carrier / Band',
+                  v: `${b.carrier || '--'} ${b.band || '--'}`,
+                },
+                { k: 'Frequency', v: `${b.freqMHz ?? '--'} MHz` },
+                { k: 'RSRP', v: `${b.rsrpDbm ?? '--'} dBm` },
+                { k: 'Target Mast', v: b.siteName || 'ACMA Site' },
+                {
+                  k: 'Masthead Elev',
+                  v: `${toGroundM + toMastM} m ASL`,
+                },
+              ],
+              rawText: `3GPP Fresnel LOS Beam (${b.role}) · ${beamLabel} -> ${b.siteName || '--'}`,
+            },
           });
         }
       }
@@ -712,7 +1032,8 @@ export function installRfSpectrumLayer() {
             : ionosphereData.giro.nearestStation
               ? [ionosphereData.giro.nearestStation]
               : [];
-        for (let i = 0; i < rawStations.length && i < 12; i += 1) {
+        const refCode = ionosphereData.giro.nearestStation?.code || null;
+        for (let i = 0; i < rawStations.length && i < 96; i += 1) {
           const g = rawStations[i];
           if (
             !Number.isFinite(Number(g?.lat)) ||
@@ -731,13 +1052,54 @@ export function installRfSpectrumLayer() {
           const lbl =
             g.displayLabel ||
             `${g.code} ${shortName} · foF2 ${fof2Str} MHz`.trim();
+          const isRef = Boolean(refCode && g.code === refCode);
           ionosondes.push({
             id: `rf-giro-${g.code}`,
             code: g.code,
             lat: g.lat,
             lon: g.lon,
+            isReference: isRef,
+            useCanvasPill: true,
+            priority: isRef ? 15 : 8,
             // i18n-ignore: GIRO ionosonde foF2 telemetry label
             label: lbl,
+            inspect: {
+              layerId: RF_LAYER_IDS.HANDSET_ELF,
+              category: 'GIRO IONOSONDE',
+              provenance: ionosphereData.giro?.provenance || 'LIVE_REMOTE_200',
+              title: `${g.code} ${g.name || shortName}`,
+              lat: g.lat,
+              lon: g.lon,
+              altM: (Number(g.hmf2Km) || 295) * 1000,
+              color: isRef ? '#00E5FF' : '#38BDF8',
+              metrics: [
+                { k: 'URSI Code', v: g.code },
+                { k: 'foF2 Critical', v: `${fof2Str} MHz` },
+                { k: 'MUF(3000)F2', v: `${g.mufdMHz ?? '--'} MHz` },
+                {
+                  k: 'hmF2 Peak Height',
+                  v: g.hmf2Km ? `${g.hmf2Km} km` : '~295 km',
+                },
+                {
+                  k: 'Confidence (CS)',
+                  v:
+                    g.confidence !== null && g.confidence !== undefined
+                      ? String(g.confidence)
+                      : 'ASWFC',
+                },
+                {
+                  k: 'Distance',
+                  v: Number.isFinite(Number(g.distanceKm))
+                    ? `${g.distanceKm} km`
+                    : '--',
+                },
+                {
+                  k: 'Observed UTC',
+                  v: g.time ? String(g.time).slice(0, 19) : 'Live',
+                },
+              ],
+              rawText: `KC2G GIRO ${g.code} (${g.name || shortName}) · foF2 ${fof2Str} MHz · MUF(3000) ${g.mufdMHz ?? '--'} MHz · CS ${g.confidence ?? 'null'} · ${g.time || ''}`,
+            },
           });
         }
       }
@@ -747,16 +1109,63 @@ export function installRfSpectrumLayer() {
           ionosphereData.schumann.chimneys.length > 0
             ? ionosphereData.schumann.chimneys
             : DEFAULT_SCHUMANN_CHIMNEYS;
+        const modes = ionosphereData?.schumann?.modesHz || {
+          f1: 7.83,
+          f2: 14.3,
+          f3: 20.8,
+          f4: 27.3,
+        };
         for (let i = 0; i < chList.length; i += 1) {
           const ch = chList[i];
+          const isObservatory = ch.kind === 'observatory';
           schumannChimneys.push({
             id: ch.id || `elf-${i}`,
             name: ch.name,
             label: ch.label || ch.name,
             lat: ch.lat,
             lon: ch.lon,
+            // Render Schumann wave rings at 65 km D-region lower-ionosphere cavity height
+            altitudeM: 65_000,
             radiusM: ch.radiusM || 680_000,
+            ringCount: isObservatory ? 2 : 3,
             color: ch.color || '#a78bfa',
+            useCanvasPill: true,
+            inspect: {
+              layerId: RF_LAYER_IDS.HANDSET_ELF,
+              category: isObservatory
+                ? 'SCHUMANN ELF OBSERVATORY'
+                : 'SCHUMANN 7.83 HZ CHIMNEY',
+              provenance:
+                ionosphereData?.schumann?.cumiana?.provenance ||
+                'REFERENCE_BASELINE',
+              // i18n-ignore: O.L.I.V. telemetry dossier title
+              title: ch.name || 'Schumann ELF Cavity',
+              lat: ch.lat,
+              lon: ch.lon,
+              altM: 65_000,
+              color: ch.color || '#a78bfa',
+              metrics: [
+                { k: 'Cavity Layer', v: '65 km D-Region Ionosphere' },
+                { k: 'F1 Fundamental', v: `${modes.f1} Hz` },
+                {
+                  k: 'F2 / F3 / F4',
+                  v: `${modes.f2} / ${modes.f3} / ${modes.f4} Hz`,
+                },
+                {
+                  k: 'Activity Index',
+                  v: ch.activityIndex != null ? String(ch.activityIndex) : '--',
+                },
+                {
+                  k: 'Peak UTC',
+                  v:
+                    ch.peakUtcHour != null
+                      ? `${ch.peakUtcHour}:00 UTC`
+                      : 'Continuous',
+                },
+                { k: 'AC Mains Guard', v: '50 Hz AU Notch Active' },
+              ],
+              rawText: `${ch.name} · Earth-Ionosphere waveguide (65 km D-region) · F1 ${modes.f1} Hz · Dominant: ${ionosphereData?.schumann?.dominantChimney || 'Tropical Chimneys'}`,
+            },
           });
         }
       }
@@ -913,10 +1322,24 @@ export function installRfSpectrumLayer() {
     return transmittersData;
   }
 
-  async function refreshIonosphere() {
+  let lastIonosphereQuery = { lat: -34.437, lon: 138.513 };
+
+  async function refreshIonosphere({ lat, lon } = {}) {
     try {
+      const cam = getBridge()?.getCameraView?.();
+      const qLat = Number.isFinite(Number(lat))
+        ? Number(lat)
+        : Number.isFinite(Number(cam?.lat))
+          ? Number(cam.lat)
+          : -34.437;
+      const qLon = Number.isFinite(Number(lon))
+        ? Number(lon)
+        : Number.isFinite(Number(cam?.lon))
+          ? Number(cam.lon)
+          : 138.513;
+      lastIonosphereQuery = { lat: qLat, lon: qLon };
       const resp = await fetch(
-        '/api/oliv/rf/ionosphere?lat=-34.4385&lon=138.5117',
+        `/api/oliv/rf/ionosphere?lat=${qLat.toFixed(3)}&lon=${qLon.toFixed(3)}`,
         {
           credentials: 'same-origin',
         },
@@ -946,6 +1369,23 @@ export function installRfSpectrumLayer() {
     return ionosphereData;
   }
 
+  async function fetchStoredHandsetTelemetry() {
+    try {
+      const resp = await fetch('/api/oliv/rf/cell-telemetry', {
+        credentials: 'same-origin',
+      });
+      if (resp.ok) {
+        const json = await resp.json();
+        if (json?.hasTelemetry && json?.telemetry) {
+          handsetTelemetry = json.telemetry;
+        }
+      }
+    } catch {
+      /* non-fatal */
+    }
+    return handsetTelemetry;
+  }
+
   async function hydrateMallalaHandsetTelemetry() {
     try {
       const resp = await fetch('/api/oliv/rf/cell-telemetry', {
@@ -955,6 +1395,7 @@ export function installRfSpectrumLayer() {
         body: JSON.stringify({
           lat: -34.4385,
           lon: 138.5117,
+          groundElevM: 42,
           deviceLabel: 'Mallala HQ S26 Ultra 5G/4G Lock',
           servingCell: {
             mcc: 505,
@@ -1303,7 +1744,16 @@ export function installRfSpectrumLayer() {
     const el = ensureDrawer();
     el.hidden = false;
     renderDrawerContent();
-    await Promise.all([ensureTransmitters(), refreshIonosphere()]);
+    await Promise.all([
+      ensureTransmitters(),
+      refreshIonosphere(),
+      handsetTelemetry
+        ? Promise.resolve(handsetTelemetry)
+        : fetchStoredHandsetTelemetry(),
+    ]);
+    if (!handsetTelemetry) {
+      await hydrateMallalaHandsetTelemetry();
+    }
     renderDrawerContent();
   }
 
@@ -1342,7 +1792,9 @@ export function installRfSpectrumLayer() {
         await Promise.all([
           handsetTelemetry
             ? Promise.resolve(handsetTelemetry)
-            : hydrateMallalaHandsetTelemetry(),
+            : fetchStoredHandsetTelemetry().then(
+                (t) => t || hydrateMallalaHandsetTelemetry(),
+              ),
           refreshIonosphere(),
         ]);
       } else {
@@ -1350,6 +1802,7 @@ export function installRfSpectrumLayer() {
       }
     }
     renderRfOverlay();
+    renderDrawerContent();
     syncPollingLoop();
     return active[layerId];
   }
@@ -1367,6 +1820,20 @@ export function installRfSpectrumLayer() {
     syncPollingLoop();
   };
   document.addEventListener('visibilitychange', onVisibility);
+
+  const onCameraMoveEnd = (ev) => {
+    if (!active[RF_LAYER_IDS.HANDSET_ELF] || document.hidden) return;
+    const lat = Number(ev?.detail?.lat);
+    const lon = Number(ev?.detail?.lon);
+    if (!Number.isFinite(lat) || !Number.isFinite(lon)) return;
+    if (
+      Math.abs(lat - lastIonosphereQuery.lat) >= 6 ||
+      Math.abs(lon - lastIonosphereQuery.lon) >= 6
+    ) {
+      void refreshIonosphere({ lat, lon }).then(() => renderRfOverlay());
+    }
+  };
+  window.addEventListener('oliv:camera-move-end', onCameraMoveEnd);
 
   const api = {
     RF_LAYER_IDS,
@@ -1394,6 +1861,7 @@ export function installRfSpectrumLayer() {
         pollTimer = null;
       }
       document.removeEventListener('visibilitychange', onVisibility);
+      window.removeEventListener('oliv:camera-move-end', onCameraMoveEnd);
       closeDrawer();
       getBridge()?.clearRfSpectrumOverlay?.();
     },

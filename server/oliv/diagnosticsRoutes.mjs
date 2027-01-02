@@ -86,6 +86,55 @@ const NOAA_SCALES_PROBE_URL =
   'https://services.swpc.noaa.gov/products/noaa-scales.json';
 
 /**
+ * Phase 3B.4.2 (5B) — Read-only Weather, RF & Regional Telemetry Probes
+ * surfaced under `telemetryProbes` in `/api/oliv/diagnostics` & `/ping`.
+ */
+export const WEATHER_RF_REGIONAL_PROBE_SPECS = Object.freeze([
+  Object.freeze({
+    id: 'librewxr_global_radar',
+    label: 'LibreWXR Global Radar/Nowcast',
+    url: 'https://api.librewxr.net/v2/weather-maps.json',
+    detailOk: 'LIBREWXR_CC_BY_4_OK',
+  }),
+  Object.freeze({
+    id: 'bom_30_dome_doppler',
+    label: 'BoM 30-Dome Radial Doppler',
+    url: 'https://reg.bom.gov.au/products/IDR643.loop.shtml',
+    detailOk: 'BOM_30_DOME_OK',
+  }),
+  Object.freeze({
+    id: 'aviationweather_metar_isigmet',
+    label: 'AviationWeather Global METAR/ISIGMET',
+    url: 'https://aviationweather.gov/api/data/metar?ids=YPAD&format=json',
+    detailOk: 'AWC_METAR_ISIGMET_OK',
+  }),
+  Object.freeze({
+    id: 'kc2g_giro_global',
+    label: 'KC2G GIRO (~60 Global / AU <4500km)',
+    url: 'https://prop.kc2g.com/api/stations.json',
+    detailOk: 'KC2G_GIRO_OK',
+  }),
+  Object.freeze({
+    id: 'wspr_live_clickhouse',
+    label: 'WSPR Live ClickHouse',
+    url: 'https://db1.wspr.live/?query=SELECT%201%20FORMAT%20JSON',
+    detailOk: 'WSPR_CLICKHOUSE_OK',
+  }),
+  Object.freeze({
+    id: 'adelaide_metro_gtfs_rt',
+    label: 'Adelaide Metro GTFS-RT',
+    url: 'https://gtfs.adelaidemetro.com.au/v1/realtime/vehicle_positions',
+    detailOk: 'ADELAIDE_METRO_GTFS_OK',
+  }),
+  Object.freeze({
+    id: 'aemo_nem_sa1',
+    label: 'AEMO NEM SA1',
+    url: 'https://visualisations.aemo.com.au/aemo/apps/api/report/ELEC_NEM_SUMMARY',
+    detailOk: 'AEMO_NEM_SA1_OK',
+  }),
+]);
+
+/**
  * Honest HTTP status classification for live feed diagnostics:
  *  - Only HTTP `2xx` (`200..299`) is marked `reachable: true` / `badge: 'OK'`.
  *  - `403` is marked `reachable: false` / `badge: 'WAF_BLOCKED'`.
@@ -515,6 +564,16 @@ export async function runLiveFeedDiagnostics({
           detail: 'STATELESS_OFFLINE_DRY_RUN',
         },
       ],
+      telemetryProbes: WEATHER_RF_REGIONAL_PROBE_SPECS.map((spec) => ({
+        id: spec.id,
+        label: spec.label,
+        reachable: false,
+        status: null,
+        badge: 'OFFLINE',
+        severity: 'missing',
+        latencyMs: 0,
+        detail: 'STATELESS_OFFLINE_DRY_RUN',
+      })),
     };
   }
 
@@ -1259,6 +1318,36 @@ export async function runLiveFeedDiagnostics({
     ),
   ]);
 
+  const telemetryProbes = await Promise.all(
+    WEATHER_RF_REGIONAL_PROBE_SPECS.map((spec) =>
+      timedProbe(spec.id, spec.label, async () => {
+        const resp = await activeFetch(spec.url, {
+          method: 'GET',
+          headers: {
+            Accept: 'application/json, text/html, */*',
+            'User-Agent': DIAG_USER_AGENT,
+          },
+          signal: AbortSignal.timeout(Math.min(3_200, timeoutMs)),
+        });
+        void resp.body?.cancel?.().catch?.(() => {});
+        const cls = classifyDiagnosticHttpStatus(resp.status);
+        return {
+          reachable: cls.reachable,
+          status: resp.status,
+          badge: cls.badge,
+          severity: cls.severity,
+          detail: cls.reachable
+            ? spec.detailOk
+            : resp.status === 429
+              ? 'RATE_LIMITED'
+              : resp.status === 403
+                ? 'WAF_BLOCKED'
+                : `HTTP_${resp.status}`,
+        };
+      }),
+    ),
+  );
+
   return {
     ok: true,
     checkedAt: new Date().toISOString(),
@@ -1271,6 +1360,7 @@ export async function runLiveFeedDiagnostics({
     waterfallStatus,
     feeds: probes,
     traceRelay: [passiveTapFeedRow, ...traceRelay],
+    telemetryProbes,
   };
 }
 
@@ -1306,7 +1396,7 @@ export function createDiagnosticsMiddleware({
     const parsedUrl = new URL(req.url || '/', 'http://localhost');
     const pathname = parsedUrl.pathname.replace(/\/+$/, '') || '/';
 
-    if (pathname === '/ping') {
+    if (pathname === '/ping' || pathname === '/') {
       if (method !== 'GET' && method !== 'POST') {
         res.setHeader('Allow', 'GET, POST');
         return sendJson(res, 405, { error: 'Method not allowed' });

@@ -720,8 +720,12 @@ test('Phase 3B.4 Gate 3: ACMA RRL HTTP 206 PMTiles, BeaconDB POST + nr/404 fallb
       ],
       { refLat: -34.4385, refLon: 138.5117, nowMs: refNow },
     );
-    assert.equal(giroParsed.activeCount, 2);
+    assert.equal(giroParsed.activeCount, 3);
     assert.equal(giroParsed.nearestStation.code, 'CA53J');
+    assert.equal(
+      giroParsed.stations.some((s) => s.code === 'FUTURE'),
+      false,
+    );
     const hiStation = giroParsed.stations.find((s) => s.code === 'HI221');
     assert.equal(hiStation.lon, -158);
 
